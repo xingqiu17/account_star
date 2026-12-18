@@ -1,0 +1,33 @@
+# IDE and local settings
+.idea/
+*.iml
+local.properties
+.gradle/
+.kotlin/
+build/
+out/
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+*.log
+
+# Signing and generated packages
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+*.apk
+*.aab
+*.apks
+.env
+.env.*
+
+# Personal data (Room schema JSON stays tracked)
+*.accountbook
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
