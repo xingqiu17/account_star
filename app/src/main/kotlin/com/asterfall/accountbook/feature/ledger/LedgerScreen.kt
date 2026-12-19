@@ -1,8 +1,9 @@
 package com.asterfall.accountbook.feature.ledger
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,20 +28,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,31 +53,36 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.feature.backup.CopyWarning
+import com.asterfall.accountbook.feature.backup.ProtectionViewModel
+import com.asterfall.accountbook.feature.chart.ChartScreen
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
 import java.time.YearMonth
 
-internal val headerColor @Composable get() = if (isSystemInDarkTheme()) {
-    Color(
-        0xFF554020
-    )
-} else {
-    Color(0xFFFFE195)
-}
-internal val headerInk @Composable get() = if (isSystemInDarkTheme()) {
-    Color(
-        0xFFFFF3D9
-    )
-} else {
-    Color(0xFF32250D)
-}
+internal val headerColor @Composable get() = LocalAccountBookColors.current.headerStart
+internal val headerInk @Composable get() = LocalAccountBookColors.current.headerInk
+
+internal class MainActions(
+    val handle: LedgerHandle,
+    val protection: ProtectionViewModel,
+    val entry: (Long?) -> Unit,
+    val search: (ExpenseFilter) -> Unit
+)
 
 @Composable
 internal fun LedgerScreen(
     model: LedgerViewModel,
     feed: MonthFeed,
     today: LocalDate,
-    add: () -> Unit
+    actions: MainActions,
+    settingsContent: @Composable () -> Unit
 ) {
+    var page by rememberSaveable { mutableIntStateOf(R.string.ledger) }
+    val holder = rememberSaveableStateHolder()
+    BackHandler(page != R.string.ledger) { page = R.string.ledger }
     val snackbar = remember { SnackbarHostState() }
     val notice by model.notice.collectAsStateWithLifecycle()
     notice?.let { month ->
@@ -83,65 +93,124 @@ internal fun LedgerScreen(
             if (snackbar.showSnackbar(message, action) ==
                 SnackbarResult.ActionPerformed
             ) {
+                page = R.string.ledger
                 model.select(month)
             }
             model.notice.value = null
         }
     }
     Scaffold(
-        topBar = { MonthBar(feed.month, YearMonth.from(today), model::select) },
-        bottomBar = { LedgerBottomBar(add) },
+        topBar = {
+            if (page != R.string.settings) {
+                MonthBar(feed.month, YearMonth.from(today), model::select)
+            }
+        },
+        bottomBar = { LedgerBottomBar(page, { page = it }, actions) },
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
-        Box(
-            Modifier.padding(padding).fillMaxSize().pointerInput(feed.month) {
-                var distance = 0f
-                val threshold = 72.dp.toPx()
-                detectHorizontalDragGestures(
-                    onDragStart = { distance = 0f },
-                    onDragEnd = {
-                        if (distance > threshold) model.select(feed.month.minusMonths(1))
-                        if (distance < -threshold) model.select(feed.month.plusMonths(1))
+        Box(Modifier.padding(padding)) {
+            holder.SaveableStateProvider(page) {
+                if (page == R.string.settings) {
+                    settingsContent()
+                } else {
+                    MonthContent(model, feed.month) {
+                        if (page == R.string.chart) {
+                            ChartScreen(actions.handle, feed.month, today, actions.search)
+                        } else {
+                            key(feed.month.toString()) {
+                                LedgerList(feed, today, actions) { model.select(feed.month) }
+                            }
+                        }
                     }
-                ) { _, delta -> distance += delta }
-            }
-        ) {
-            key(feed.month.toString()) {
-                LedgerList(feed, today) { model.select(feed.month) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LedgerList(feed: MonthFeed, today: LocalDate, retry: () -> Unit) {
+private fun MonthContent(
+    model: LedgerViewModel,
+    month: YearMonth,
+    content: @Composable () -> Unit
+) {
+    Box(
+        Modifier.fillMaxSize().pointerInput(month) {
+            var distance = 0f
+            val threshold = 72.dp.toPx()
+            detectHorizontalDragGestures(
+                onDragStart = { distance = 0f },
+                onDragEnd = {
+                    if (distance > threshold) model.select(month.minusMonths(1))
+                    if (distance < -threshold) model.select(month.plusMonths(1))
+                }
+            ) { _, delta -> distance += delta }
+        }
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun LedgerList(feed: MonthFeed, today: LocalDate, actions: MainActions, retry: () -> Unit) {
     val listState = rememberLazyListState()
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
     val summary by feed.monthly.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
     val rows = pages.itemSnapshotList.items
-    val groups = remember(rows) { rows.groupingBy { it.date }.eachCount() }
+    val groups by remember(pages) {
+        derivedStateOf {
+            val snapshot = pages.itemSnapshotList.items
+            dayRanges(snapshot.size) { snapshot[it].date }
+        }
+    }
+    val density = LocalDensity.current
+    val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-        item(key = "summary") { Summary(summary, retry) }
+        item(key = "summary", contentType = "summary") {
+            Summary(summary, retry)
+            CopyWarning(actions.protection)
+        }
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
         } else if (rows.isEmpty()) {
             item { EmptyMonth(refresh, feed.month != YearMonth.from(today)) }
         }
         // 仅用已加载的行划分吸顶组头，金额来自独立的全日查询。
-        var offset = 0
-        groups.forEach { (date, count) ->
-            val start = offset
-            stickyHeader(key = date.toString()) { DayHeader(date, today, days, retry) }
-            items(count, key = { rows[start + it].id }) { index ->
-                pages[start + index]?.let { LedgerDetail(it) }
+        groups.forEach { range ->
+            val date = rows[range.first].date
+            stickyHeader(key = date.toString(), contentType = "day") {
+                DayHeader(date, today, days, retry)
             }
-            offset += count
+            items(
+                count = range.last - range.first + 1,
+                key = { rows[range.first + it].id },
+                contentType = { "detail" }
+            ) { index ->
+                pages[range.first + index]?.let { LedgerDetail(it, compact, actions.entry) }
+            }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }
         if (append is LoadState.Loading) item { Loading() }
+    }
+}
+
+// DAO 按日期倒序，整份快照中同日连续。二分找下一天，不按分页边界分组。
+internal fun dayRanges(size: Int, dateAt: (Int) -> LocalDate): List<IntRange> = buildList {
+    var start = 0
+    while (start < size) {
+        val date = dateAt(start)
+        var low = start + 1
+        var high = size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (dateAt(mid) == date) low = mid + 1 else high = mid
+        }
+        add(start until low)
+        start = low
     }
 }
 
@@ -197,7 +266,7 @@ private fun MonthBar(month: YearMonth, current: YearMonth, select: (YearMonth) -
 }
 
 @Composable
-internal fun LedgerBottomBar(add: () -> Unit) {
+private fun LedgerBottomBar(page: Int, switch: (Int) -> Unit, actions: MainActions) {
     Row(
         Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -224,7 +293,7 @@ internal fun LedgerBottomBar(add: () -> Unit) {
                 val painter = painterResource(icons[index])
                 if (id == R.string.add_entry) {
                     IconButton(
-                        onClick = add,
+                        onClick = { actions.entry(null) },
                         modifier = Modifier.size(
                             60.dp,
                             52.dp
@@ -233,16 +302,18 @@ internal fun LedgerBottomBar(add: () -> Unit) {
                         Icon(painter, title, Modifier.size(32.dp), tint = color.onPrimary)
                     }
                 } else {
-                    val active = id == R.string.ledger
-                    val unavailable = stringResource(R.string.unavailable)
+                    val active = id == page
                     val ink = if (active) color.onSurface else color.onSurfaceVariant
                     Column(
-                        Modifier.semantics(mergeDescendants = true) {
-                            if (!active) {
-                                disabled()
-                                stateDescription = unavailable
+                        Modifier.clickable {
+                            if (id ==
+                                R.string.search
+                            ) {
+                                actions.search(ExpenseFilter())
+                            } else {
+                                switch(id)
                             }
-                        },
+                        }.semantics(mergeDescendants = true) { selected = active },
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(painter, null, tint = ink)

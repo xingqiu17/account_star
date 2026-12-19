@@ -72,7 +72,7 @@ Hilt 由 app 装配。页面与 ViewModel 仅通过领域接口访问业务数�
 | M1 | Room 2.8.4、Paging 3.4.0 | data 接入 Room 运行库、编译器、分页与迁移测试。domain 使用 paging-common，app 使用 paging-compose |
 | M2 | DataStore Preferences 1.2.0 | data 管理独立偏好 |
 | M3 | Compose Canvas | app 复用 BOM 中的绘图能力 |
-| M4 | WorkManager 2.11.0 | data 补偿后台副本任务，复核合并后的清单。文件编解码按架构 Q41～Q43 实施 |
+| M4 | WorkManager 2.11.0 | data 使用 `work-runtime-ktx` 补偿副本，app 通过 `Configuration.Provider` 按需初始化并共享 Hilt 单例，不使用 hilt-work。测试应用禁用后台入队，见 [M4B 清单核查](TEST_PLAN.md#m4b-后台补偿故障换库与脱敏日志) |
 
 ## 4. 方案 A 的离线构建流程
 

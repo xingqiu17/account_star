@@ -3,6 +3,7 @@ package com.asterfall.accountbook
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 
@@ -32,6 +33,18 @@ class BackupRulesTest {
                 entry.getAttribute("domain") + "/" + entry.getAttribute("path")
             }
             assertEquals(expected, paths.toSet())
+            val privatePaths =
+                listOf(
+                    "staging",
+                    "quarantine",
+                    "logs",
+                    "recovery",
+                    "copies.preferences_pb",
+                    "appearance.preferences_pb",
+                    "androidx.work.workdb",
+                    "WorkManager"
+                )
+            assertTrue(paths.none { path -> privatePaths.any { it in path } })
             assertEquals(0, group.getElementsByTagName("exclude").length)
         }
     }

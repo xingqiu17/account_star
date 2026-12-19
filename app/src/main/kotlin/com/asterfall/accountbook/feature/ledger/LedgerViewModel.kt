@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.paging.cachedIn
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -33,7 +35,7 @@ internal sealed interface Load<out T> {
     data class Data<T>(val value: T) : Load<T>
 }
 
-private fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Data(it) }
+internal fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Data(it) }
     .catch { emit(Load.Failed) }
     .stateIn(scope, SharingStarted.Eagerly, Load.Loading)
 
@@ -46,7 +48,7 @@ internal class MonthFeed(val month: YearMonth, ledger: MonthlyLedger, scope: Cor
 
 internal sealed interface Startup {
     data object Loading : Startup
-    data class Ready(val handle: LedgerHandle) : Startup
+    data class Ready(val handle: LedgerHandle, val sessionEpoch: Long) : Startup
     data class Fault(val error: AppError) : Startup
 }
 
@@ -61,6 +63,7 @@ internal class LedgerViewModel @Inject constructor(
     val feed = MutableStateFlow<MonthFeed?>(null)
     val notice = MutableStateFlow<YearMonth?>(null)
     private var selected = YearMonth.from(today.value)
+    private var sessionEpoch = 0L
     private var monthJob: Job? = null
     private var sessionJob: Job? = null
 
@@ -81,25 +84,45 @@ internal class LedgerViewModel @Inject constructor(
         sessionJob = viewModelScope.launch {
             when (val result = access.open()) {
                 is AppResult.Failure -> startup.value = Startup.Fault(result.error)
-
-                is AppResult.Success -> {
-                    val handle = result.data
-                    startup.value = Startup.Ready(handle)
-                    select(selected)
-                    handle.invalidation.collect { fault(it) }
-                }
+                is AppResult.Success -> followSession(result.data)
             }
         }
     }
 
-    fun fault(error: AppError) {
-        if (startup.value !is Startup.Ready) return
+    private suspend fun followSession(initial: LedgerHandle) {
+        var handle = initial
+        while (true) {
+            startup.value = Startup.Ready(handle, sessionEpoch)
+            select(selected)
+            when (val event = handle.events.firstOrNull()) {
+                is LedgerSessionEvent.Replaced -> {
+                    monthJob?.cancel()
+                    feed.value = null
+                    notice.value = null
+                    selected = YearMonth.from(calendar.today())
+                    sessionEpoch++
+                    handle = event.newHandle
+                }
+
+                is LedgerSessionEvent.Fault -> {
+                    fault(handle, event.error)
+                    return
+                }
+
+                null -> return
+            }
+        }
+    }
+
+    fun fault(handle: LedgerHandle, error: AppError) {
+        val ready = startup.value as? Startup.Ready ?: return
+        if (handle !== ready.handle || handle.isReplaced) return
         monthJob?.cancel()
         feed.value = null
         startup.value = Startup.Loading
         viewModelScope.launch {
-            access.close()
-            startup.value = Startup.Fault(error)
+            access.close(handle)
+            if (!handle.isReplaced) startup.value = Startup.Fault(error)
         }
     }
 

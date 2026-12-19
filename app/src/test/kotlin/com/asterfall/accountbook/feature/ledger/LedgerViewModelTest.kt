@@ -1,13 +1,16 @@
 package com.asterfall.accountbook.feature.ledger
 
 import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.repository.UpdateTransaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
@@ -27,6 +30,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
@@ -34,7 +38,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class LedgerViewModelTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"), ZoneOffset.UTC)
-    private val invalidation = MutableSharedFlow<AppError>(replay = 1)
+    private val events = MutableSharedFlow<LedgerSessionEvent>(replay = 1)
     private val requests = mutableListOf<MutableSharedFlow<LedgerTotals>>()
     private interface TestStore :
         LedgerAccess,
@@ -43,10 +47,25 @@ class LedgerViewModelTest {
         LedgerHandle
 
     private val store = object : TestStore {
-        override val invalidation = this@LedgerViewModelTest.invalidation
+        override val invalidation = emptyFlow<AppError>()
+        override val events = this@LedgerViewModelTest.events
+        override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeExpenseSummary(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeSearchDailyTotals(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeCategoryShare(handle: LedgerHandle, range: MonthRange) =
+            error("unexpected")
+        override fun observeDailyTrend(handle: LedgerHandle, range: MonthRange) =
+            error("unexpected")
         override suspend fun open() = AppResult.Success<LedgerHandle>(this)
-        override suspend fun close() = Unit
+        override suspend fun close(handle: LedgerHandle) = Unit
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction) = error("unexpected")
+        override suspend fun getById(handle: LedgerHandle, id: Long) = error("unexpected")
+        override suspend fun delete(handle: LedgerHandle, id: Long) = error("unexpected")
+        override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
+            error("unexpected")
         override fun pages(handle: LedgerHandle, range: MonthRange) =
             emptyFlow<PagingData<Transaction>>()
         override fun names(handle: LedgerHandle, categoryId: Long) = emptyFlow<List<String>>()
@@ -55,6 +74,39 @@ class LedgerViewModelTest {
 
         override fun daily(handle: LedgerHandle, range: MonthRange) =
             flowOf(emptyMap<LocalDate, LedgerTotals>())
+    }
+
+    @Test
+    fun replacementRebuildsFeedAndRejectsLateFaultsFromOldHandle() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val model = LedgerViewModel(
+                store,
+                ObserveMonthlyLedgerUseCase(store, store),
+                LedgerCalendar(clock)
+            )
+            val nextErrors = MutableSharedFlow<AppError>(replay = 1)
+            val next = object : LedgerHandle {
+                override val invalidation = nextErrors
+            }
+            dispatcher.scheduler.runCurrent()
+            val old = model.feed.value
+            model.saved(YearMonth.of(2026, 9))
+            events.tryEmit(LedgerSessionEvent.Replaced(next))
+            dispatcher.scheduler.runCurrent()
+            model.fault(store, AppError.STALE_SESSION)
+            events.tryEmit(LedgerSessionEvent.Fault(AppError.LEDGER_UNAVAILABLE))
+            dispatcher.scheduler.runCurrent()
+            assertEquals(Startup.Ready(next, 1), model.startup.value)
+            assertNull(model.notice.value)
+            assertNotSame(old, model.feed.value)
+            nextErrors.tryEmit(AppError.LEDGER_CORRUPT)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(Startup.Fault(AppError.LEDGER_CORRUPT), model.startup.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -84,7 +136,7 @@ class LedgerViewModelTest {
             scheduler.runCurrent()
             assertSame(latest, model.feed.value)
             assertEquals(Load.Data(LedgerTotals(expenseFen = 300)), latest.monthly.value)
-            invalidation.tryEmit(AppError.LEDGER_CORRUPT)
+            events.tryEmit(LedgerSessionEvent.Fault(AppError.LEDGER_CORRUPT))
             scheduler.runCurrent()
             assertNull(model.feed.value)
             assertEquals(Startup.Fault(AppError.LEDGER_CORRUPT), model.startup.value)

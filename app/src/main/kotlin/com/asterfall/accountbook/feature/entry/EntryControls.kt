@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
@@ -61,53 +62,75 @@ internal fun CategoryGrid(
     state: EntryUiState,
     expanded: Boolean,
     toggle: () -> Unit,
-    select: (Long) -> Unit
+    select: (Long) -> Unit,
+    manage: (TransactionType) -> Unit
 ) {
     val size = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
     val scale = density.fontScale
     val available = size.width / density.density - 32
     val columns = (available / (62 * scale.coerceAtLeast(1f))).toInt().coerceIn(3, 5)
-    val categories = state.categories?.filter { it.type == state.draft.type }
+    val type = state.draft.type
+    val selectedId = state.draft.categoryId
+    val locked = state.locked
+    val enabled = remember(state.categories, type) { state.categories?.filter { it.type == type } }
+    val categories = remember(enabled, selectedId, state.original) {
+        state.gridOptions(enabled)
+    }
     val lines = when {
-        state.draft.type == TransactionType.INCOME -> 1
+        type == TransactionType.INCOME -> 1
         expanded -> 6
         size.height / density.density < 740 -> 2
         else -> 3
     }
     val rowHeight = (50 + 23 * scale).dp
+    val bounds = Modifier.fillMaxWidth().height(rowHeight * lines)
     when {
-        categories == null -> Text(stringResource(R.string.loading))
+        categories == null -> Box(bounds)
 
         categories.isEmpty() -> Text(
             stringResource(R.string.no_categories),
+            modifier = bounds,
             color = MaterialTheme.colorScheme.error
         )
 
-        else -> key(state.draft.type) {
-            LazyVerticalGrid(
-                GridCells.Fixed(columns),
-                Modifier.fillMaxWidth().height(rowHeight * lines)
-            ) {
+        else -> key(type) {
+            val index = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+            LazyVerticalGrid(GridCells.Fixed(columns), bounds, rememberLazyGridState(index)) {
                 items(categories, key = { it.id }) { category ->
                     CategoryCell(
                         category,
-                        category.id == state.draft.categoryId,
-                        Modifier.heightIn(min = rowHeight).clickable(enabled = !state.locked) {
-                            select(category.id)
-                        }
+                        category.id == selectedId,
+                        Modifier.heightIn(min = rowHeight)
+                            .clickable(!locked && category.isEnabled) { select(category.id) }
                     )
                 }
             }
         }
     }
-    if (state.draft.type == TransactionType.EXPENSE) {
-        TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth(), enabled = !state.locked) {
+    if (categories?.firstOrNull()?.isEnabled == false) {
+        Text(stringResource(R.string.original_disabled))
+    }
+    if (enabled?.isEmpty() == true) {
+        TextButton(onClick = { manage(type) }, enabled = !locked) {
+            Text(stringResource(R.string.manage_categories))
+        }
+    } else if (type == TransactionType.EXPENSE) {
+        TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth(), enabled = !locked) {
             Text(
                 stringResource(if (expanded) R.string.collapse else R.string.expand),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+internal fun EntryUiState.gridOptions(enabled: List<Category>?): List<Category>? {
+    val previous = original?.category?.takeIf { it.id == draft.categoryId }
+    return if (enabled != null && previous != null && enabled.none { it.id == previous.id }) {
+        listOf(previous.copy(isEnabled = false)) + enabled
+    } else {
+        enabled
     }
 }
 
@@ -145,29 +168,23 @@ internal fun Suggestions(state: EntryUiState, apply: (String) -> Unit) {
 }
 
 @Composable
-internal fun AmountKeyboard(state: EntryUiState, change: (String) -> Unit) {
+internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     val point = stringResource(R.string.symbol_dot)
-    val keys = (1..9).map { it.toString() } + listOf(point, "0", "")
+    val keys = remember(point) {
+        ((1..9).map { it.toString() } + listOf(point, "0", "")).chunked(3)
+    }
+    val shape = remember { RoundedCornerShape(12.dp) }
+    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        keys.chunked(3).forEach { line ->
+        keys.forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 line.forEach { digit ->
-                    val amount = state.draft.amount
                     Surface(
-                        onClick = {
-                            change(
-                                if (digit.isEmpty()) {
-                                    amount.dropLast(1)
-                                } else {
-                                    amount +
-                                        digit
-                                }
-                            )
-                        },
-                        enabled = !state.locked,
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = { press(digit) },
+                        enabled = !locked,
+                        shape = shape,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f)
+                        color = fill
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (digit.isEmpty()) {

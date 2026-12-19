@@ -1,0 +1,32 @@
+<resources>
+    <string name="search_hint">搜索支出名称</string>
+    <string name="filter_dates">日期</string>
+    <string name="filter_categories">类别</string>
+    <string name="filter_count">类别（%1$d）</string>
+    <string name="filter_reset">重置</string>
+    <string name="reset_filters">重置筛选</string>
+    <string name="date_range">%1$s 至 %2$s</string>
+    <string name="start_date">开始：%1$s</string>
+    <string name="end_date">结束：%1$s</string>
+    <string name="all_values">不限</string>
+    <string name="last_week">近7天</string>
+    <string name="this_month">本月</string>
+    <string name="last_month">上月</string>
+    <string name="date_order">日期须在 2000 年 1 月 1 日至今天之间，开始不能晚于结束</string>
+    <string name="disabled_category">%1$s（已停用）</string>
+    <string name="selected_count">已选 %1$d 项</string>
+    <string name="expense_summary">共 %1$d 笔 · 支出 %2$s 元</string>
+    <string name="expense_day">%1$s　支出 %2$s 元</string>
+    <string name="no_matches">没有匹配的支出</string>
+    <string name="category_share">类别占比</string>
+    <string name="daily_trend">每日趋势</string>
+    <string name="no_expenses">本月暂无支出</string>
+    <string name="other_categories">其余类别</string>
+    <string name="percentage">%1$.1f%%</string>
+    <string name="expense_count">共 %1$d 笔</string>
+    <string name="trend_totals">月支出 %1$s 元　日均 %2$s 元</string>
+    <string name="previous_day">前一天</string>
+    <string name="next_day">后一天</string>
+    <string name="view_details">查看明细</string>
+    <string name="day_details">%1$s　%2$d 笔　%3$s 元</string>
+</resources>

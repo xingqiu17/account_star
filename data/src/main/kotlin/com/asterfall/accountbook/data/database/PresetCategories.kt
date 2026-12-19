@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.data.database
 
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
 
 data class PresetCategory(val type: TransactionType, val name: String, val iconKey: String)
@@ -46,5 +47,5 @@ object PresetCategories {
         PresetCategory(TransactionType.INCOME, "理财", "investment"),
         PresetCategory(TransactionType.INCOME, "礼金", "gift_in"),
         PresetCategory(TransactionType.INCOME, "其他", "other_income")
-    )
+    ).also { items -> require(items.map { it.iconKey }.toSet() == CategoryIconKeys.all) }
 }

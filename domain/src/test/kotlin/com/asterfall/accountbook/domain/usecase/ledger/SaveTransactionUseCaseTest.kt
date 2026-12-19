@@ -1,10 +1,14 @@
 package com.asterfall.accountbook.domain.usecase.ledger
 
 import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.Transaction
+import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.repository.UpdateTransaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
@@ -26,8 +30,17 @@ class SaveTransactionUseCaseTest {
         override val invalidation = emptyFlow<AppError>()
     }
     private val entries = mutableListOf<NewTransaction>()
-    private val save = SaveTransactionUseCase(
+    private var updated: UpdateTransaction? = null
+    private var deleted: Long? = null
+    private val store =
         object : TransactionRepository {
+            override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+                error("unexpected")
+            override suspend fun getById(handle: LedgerHandle, id: Long) = error("unexpected")
+            override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
+                AppResult.Success(command.id).also { updated = command }
+            override suspend fun delete(handle: LedgerHandle, id: Long) =
+                AppResult.Success(Unit).also { deleted = id }
             override suspend fun add(handle: LedgerHandle, entry: NewTransaction): AppResult<Long> {
                 entries.add(entry)
                 return AppResult.Success(1)
@@ -39,11 +52,24 @@ class SaveTransactionUseCaseTest {
             ): Flow<PagingData<Transaction>> = emptyFlow()
 
             override fun names(handle: LedgerHandle, categoryId: Long) = emptyFlow<List<String>>()
-        },
-        calendar
-    )
+        }
+    private val save = SaveTransactionUseCase(store, calendar)
     private val valid =
         EntryDraft(calendar.today(), categoryId = 1, amount = "1000.20", name = " 　🍜 ")
+
+    @Test
+    fun editChecksOriginalAndDeleteNeverAdds() = runBlocking {
+        assertEquals(AppResult.Success(7L), save(handle, valid, EntryMode.Edit(7), 12))
+        val change = requireNotNull(updated)
+        val category = Category(1, TransactionType.EXPENSE, "测试", "meal", true, false)
+        val row = Transaction(7, category, valid.name, change.amount, valid.date, 1, 12)
+        assertEquals(12L, change.expectedUpdatedAt)
+        assertEquals(true, change.unchanged(row))
+        assertEquals(false, change.unchanged(row.copy(name = "其他")))
+        DeleteTransactionUseCase(store)(handle, 7)
+        assertEquals(7L, deleted)
+        assertEquals(0, entries.size)
+    }
 
     @Test
     fun rejectsInvalidFieldsBeforeCallingRepository() = runBlocking {

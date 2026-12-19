@@ -1,0 +1,84 @@
+package com.asterfall.accountbook.feature.settings
+
+import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.CategoryItem
+import com.asterfall.accountbook.domain.repository.CategoryRepository
+import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+internal class FakeCategories : CategoryRepository {
+    var activated: Long? = null
+    override fun enabled(handle: LedgerHandle) = emptyFlow<List<Category>>()
+    override fun observeAllWithCount(handle: LedgerHandle) = emptyFlow<List<CategoryItem>>()
+    override suspend fun create(
+        handle: LedgerHandle,
+        type: TransactionType,
+        name: String,
+        iconKey: String
+    ) = CategorySaveResult.DuplicateDisabled(4)
+
+    override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
+        CategorySaveResult.Failed(AppError.CATEGORY_DUPLICATE)
+
+    override suspend fun setEnabled(handle: LedgerHandle, id: Long, enabled: Boolean) =
+        if (enabled) {
+            activated = id
+            AppResult.Success(Unit)
+        } else {
+            AppResult.Failure(AppError.LAST_ENABLED_CATEGORY)
+        }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CategoryViewModelTest {
+    @Test
+    fun errorsStayLocalAndDuplicateOffersExactId() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo)
+            )
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            val type = TransactionType.EXPENSE
+            val category = Category(1, type, "测试", "meal", true, true)
+            model.edit(type, CategoryItem(category, 1))
+            model.setEnabled(false)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(AppError.LAST_ENABLED_CATEGORY, model.editor.value?.error)
+            model.submit("重复", "meal")
+            dispatcher.scheduler.runCurrent()
+            assertEquals(AppError.CATEGORY_DUPLICATE, model.editor.value?.error)
+            model.edit(type)
+            model.submit("重复", "meal")
+            dispatcher.scheduler.runCurrent()
+            assertEquals(4L, model.editor.value?.duplicate)
+            model.setEnabled(true)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(4L, repo.activated)
+            assertNull(model.editor.value)
+            assertNull(model.fault.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+}

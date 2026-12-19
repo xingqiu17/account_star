@@ -1,0 +1,393 @@
+package com.asterfall.accountbook.data.backup
+
+import androidx.test.platform.app.InstrumentationRegistry
+import com.asterfall.accountbook.data.database.LedgerSessionManager
+import com.asterfall.accountbook.data.database.RoomCategoryRepository
+import com.asterfall.accountbook.data.database.RoomLedgerAccess
+import com.asterfall.accountbook.data.database.RoomTransactionRepository
+import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.data.database.session
+import com.asterfall.accountbook.data.storage.ActiveLedgerStore
+import com.asterfall.accountbook.data.storage.OpenPlan
+import com.asterfall.accountbook.domain.model.Money
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.BackupInfo
+import com.asterfall.accountbook.domain.repository.BackupNames
+import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CopyState
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
+import com.asterfall.accountbook.domain.repository.NewTransaction
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import java.io.File
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+private class LocalDocuments(private val root: File) : BackupDocuments {
+    var corrupt = false
+    var granted = true
+    override fun available(tree: String) = granted
+    override fun open(uri: String) = File(root, uri).inputStream()
+    override fun name(uri: String) = uri
+    override fun authorize(tree: String) = tree
+    override fun create(tree: String, info: BackupInfo) =
+        BackupNames.automatic(info, root.list().orEmpty().toSet())
+    override fun remove(tree: String, document: DocumentRef) {
+        File(root, document.uri).delete()
+    }
+    override fun write(uri: String, file: File) {
+        val output = file.copyTo(File(root, uri), overwrite = true)
+        if (corrupt) output.appendText("!")
+    }
+}
+
+private fun <T> AppResult<T>.success() = (this as AppResult.Success).data
+
+class BookTransfersTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @get:Rule
+    val temp = TemporaryFolder(context.cacheDir)
+    private val clock = Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
+    private val calendar = LedgerCalendar(clock)
+    private val entry =
+        NewTransaction(Money(100), 1, TransactionType.EXPENSE, "测试", calendar.today())
+    private val job = Job()
+    private val scope = CoroutineScope(job + Dispatchers.IO)
+    private val store by lazy {
+        ActiveLedgerStore(
+            File(temp.root, "db/ledger.db"),
+            File(temp.root, "files"),
+            File(temp.root, "local")
+        )
+    }
+    private val manager by lazy { LedgerSessionManager(context, store) }
+    private val docs by lazy { LocalDocuments(temp.newFolder()) }
+    private val home by lazy { temp.newFolder() }
+    private val files by lazy { BookFiles({ home }, docs, calendar) }
+    private val records by lazy {
+        PreferenceCopyRecords(scope) { File(temp.root, "copies.preferences_pb") }
+    }
+    private val copies by lazy {
+        CopyCoordinator(LedgerCopySource(manager, files), records, scope, clock::millis)
+    }
+    private val transfers by lazy { BookTransfers(manager, files, copies) }
+    private val transactions by lazy { RoomTransactionRepository(manager, calendar) }
+    private val access by lazy { RoomLedgerAccess(manager) }
+
+    private fun fixture(block: suspend (LedgerHandle) -> Unit) = runBlocking {
+        try {
+            val handle = access.open().success()
+            manager.changed = copies::onLedgerChanged
+            copies.activate(handle)
+            block(handle)
+        } finally {
+            job.cancelAndJoin()
+            manager.close()
+        }
+    }
+
+    @Test
+    fun fixedPreviewReplacesSessionAndRecoveryRotates() = fixture { original ->
+        transfers.export(original, "source").success()
+        transactions.add(original, entry).success()
+        val preview = transfers.preview(original, "source").success()
+        transfers.export(original, "source").success()
+        transfers.replace(original, preview).success()
+        val replaced = original.events.first() as LedgerSessionEvent.Replaced
+        val current = replaced.newHandle
+        assertEquals(AppResult.Failure(AppError.STALE_SESSION), transactions.add(original, entry))
+        access.close(original)
+        val info = transfers.inspect(current).success()
+        assertEquals(0L, info.counts.expense)
+        assertEquals(1L, info.recovery?.counts?.expense)
+        val undo = transfers.preview(current, null).success()
+        assertEquals(preview.ledgerId, undo.ledgerId)
+        assertEquals(2L, undo.revision)
+        transfers.replace(current, undo).success()
+        val restored = (current.events.first() as LedgerSessionEvent.Replaced).newHandle
+        val restoredInfo = transfers.inspect(restored).success()
+        assertEquals(1L, restoredInfo.counts.expense)
+        assertEquals(0L, restoredInfo.recovery?.counts?.expense)
+        assertEquals(1, File(home, "recovery").listFiles().orEmpty().size)
+        assertEquals(2L, transactions.add(restored, entry).success())
+        assertTrue(File(home, "staging").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun stalePreviewAndRecoveryFailureKeepOriginalAndCommittedPoint() = fixture { original ->
+        transfers.export(original, "source").success()
+        val stale = transfers.preview(original, "source").success()
+        transactions.add(original, entry).success()
+        assertEquals(AppResult.Failure(AppError.LEDGER_CHANGED), transfers.replace(original, stale))
+        assertFalse(original.isReplaced)
+        transfers.replace(original, transfers.preview(original, "source").success()).success()
+        val current = (original.events.first() as LedgerSessionEvent.Replaced).newHandle
+        val before = transfers.inspect(current).success()
+        val unavailable = temp.newFolder()
+        File(unavailable, "recovery").createNewFile()
+        val other = BookTransfers(manager, BookFiles({ unavailable }, docs, calendar), copies)
+        val fixed = other.preview(current, "source").success()
+        assertEquals(AppResult.Failure(AppError.RECOVERY_FAILED), other.replace(current, fixed))
+        assertFalse(current.isReplaced)
+        assertEquals(before, transfers.inspect(current).success())
+        val cancel = transfers.preview(current, null).success()
+        transfers.discard(cancel)
+        assertTrue(File(home, "staging").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun exhaustedArchiveIdsNeverReachMainSequences() = fixture { handle ->
+        transactions.add(handle, entry).success()
+        val db = handle.session.connection
+        val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
+        val info = BackupInfo(clock.instant(), db.versionInfo().revision, db.counts())
+        val sql = "SELECT name, seq FROM sqlite_sequence ORDER BY name"
+        fun sequences() = db.query(sql).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getLong(1)) }
+        }
+        val before = sequences()
+        for (category in listOf(true, false)) {
+            val source = object : BookSource {
+                override fun categories(accept: (CategoryEntity) -> Unit) {
+                    snapshot.categories {
+                        accept(if (category && it.id == 2L) it.copy(id = Long.MAX_VALUE) else it)
+                    }
+                }
+
+                override fun transactions(accept: (TransactionEntity) -> Unit) {
+                    snapshot.transactions {
+                        accept(if (category) it else it.copy(id = Long.MAX_VALUE))
+                    }
+                }
+            }
+            val file = temp.newFile()
+            writeArchive(file, source, info)
+            docs.write("invalid", file)
+            val result = transfers.preview(handle, "invalid")
+            assertEquals(AppResult.Failure(AppError.INVALID_BACKUP), result)
+            assertEquals(before, sequences())
+        }
+        assertEquals(2L, transactions.add(handle, entry).success())
+    }
+
+    @Test
+    fun replacementResetsExhaustedSequenceEvenForEmptyTable() = fixture { handle ->
+        transfers.export(handle, "empty").success()
+        transactions.add(handle, entry).success()
+        manager.write(handle.session) {
+            it.execSQL("UPDATE sqlite_sequence SET seq=${Long.MAX_VALUE} WHERE name='transactions'")
+        }
+        val restored = replaceFrom(handle, "empty")
+        assertEquals(1L, transactions.add(restored, entry).success())
+    }
+
+    private suspend fun replaceFrom(handle: LedgerHandle, uri: String?): LedgerHandle {
+        val preview = transfers.preview(handle, uri).success()
+        transfers.replace(handle, preview).success()
+        return (handle.events.first() as LedgerSessionEvent.Replaced).newHandle
+    }
+
+    private suspend fun importBoundary(handle: LedgerHandle): LedgerHandle {
+        transactions.add(handle, entry).success()
+        val db = handle.session.connection
+        val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
+        val source = object : BookSource {
+            override fun categories(accept: (CategoryEntity) -> Unit) {
+                snapshot.categories { accept(if (it.id == 1L) it.copy(id = MAX_RECORD_ID) else it) }
+            }
+
+            override fun transactions(accept: (TransactionEntity) -> Unit) {
+                snapshot.transactions {
+                    accept(it.copy(id = MAX_RECORD_ID, categoryId = MAX_RECORD_ID))
+                }
+            }
+        }
+        val file = temp.newFile()
+        writeArchive(file, source, BackupInfo(clock.instant(), 0, db.counts()))
+        docs.write("boundary", file)
+        return replaceFrom(handle, "boundary")
+    }
+
+    @Test
+    fun boundaryImportSupportsWritesExportReimportAndRecovery() = fixture { handle ->
+        val high = importBoundary(handle)
+        val categories = RoomCategoryRepository(manager)
+        suspend fun append(target: LedgerHandle, number: Long) {
+            // 原类别 1 已移到上限，2..39 仍被占用。
+            val id = if (number == 1L) 1L else number + 38
+            assertEquals(
+                CategorySaveResult.Saved(id),
+                categories.create(target, TransactionType.EXPENSE, "新增$number", "meal")
+            )
+            assertEquals(number, transactions.add(target, entry.copy(categoryId = id)).success())
+        }
+        for (number in 1L..10L) append(high, number)
+        transfers.export(high, "high").success()
+        copies.configure("tree").success()
+        withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
+        copies.configure(null).success()
+        val imported = replaceFrom(high, "high")
+        val original = transactions.getById(imported, MAX_RECORD_ID).success()
+        assertEquals(MAX_RECORD_ID, original.category.id)
+        assertEquals(48L, transactions.getById(imported, 10L).success().category.id)
+        append(imported, 11L)
+        val recovered = replaceFrom(imported, null)
+        assertEquals(original, transactions.getById(recovered, MAX_RECORD_ID).success())
+        append(recovered, 11L)
+    }
+
+    @Test
+    fun restoringOrdinaryBookResumesNormalAutoIncrement() = fixture { handle ->
+        val categories = RoomCategoryRepository(manager)
+        val high = importBoundary(handle)
+        val low = replaceFrom(high, null)
+        assertEquals(2L, transactions.add(low, entry).success())
+        assertEquals(
+            CategorySaveResult.Saved(40L),
+            categories.create(low, TransactionType.EXPENSE, "普通测试", "meal")
+        )
+        val again = replaceFrom(low, null)
+        val linked = entry.copy(categoryId = MAX_RECORD_ID)
+        assertEquals(1L, transactions.add(again, linked).success())
+    }
+
+    @Test
+    fun reachingLimitSwitchesToGapsWithoutReopening() = fixture { handle ->
+        manager.write(handle.session) {
+            it.execSQL("DELETE FROM sqlite_sequence WHERE name='transactions'")
+            it.execSQL(
+                "INSERT INTO sqlite_sequence(name,seq) VALUES('transactions',${MAX_RECORD_ID - 2})"
+            )
+        }
+        for (id in listOf(MAX_RECORD_ID - 1, MAX_RECORD_ID, 1L, 2L)) {
+            assertEquals(id, transactions.add(handle, entry).success())
+        }
+    }
+
+    @Test
+    fun concurrentExportHasOneVersionAndManualWriteDoesNotRotate() = fixture { handle ->
+        coroutineScope {
+            val export = async { transfers.export(handle, "source") }
+            transactions.add(handle, entry).success()
+            export.await().success()
+        }
+        val preview = transfers.preview(handle, "source").success()
+        assertEquals(preview.source.sourceRevision, preview.source.counts.expense)
+        assertEquals(1L, preview.revision)
+        transfers.discard(preview)
+        assertEquals(CopyState.DISABLED, copies.status.value.state)
+    }
+
+    @Test
+    fun isolatedRecoveryPreservesEveryFileAndRejectsOldHandleAndTicket() = fixture { old ->
+        val oldId = old.session.id
+        manager.write(old.session) { db ->
+            db.execSQL("DELETE FROM categories WHERE id=2")
+            db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=3")
+        }
+        transactions.add(old, entry).success()
+        transfers.export(old, "source").success()
+        access.close(old)
+        val originals = listOf("", "-wal", "-shm", "-journal").map {
+            File(store.database.path + it)
+        }
+        originals.forEach { it.writeText("fixture-${it.name}") }
+        assertEquals(null, manager.openExistingOnly())
+        val recovery = IsolatedRecovery(manager, files, copies)
+        val preview = recovery.preview("source").success()
+        assertEquals(38L, preview.source.counts.categories)
+        recovery.recover(preview).success()
+        val saved = File(store.local, "quarantine").listFiles()!!.single()
+        originals.forEach { assertEquals("fixture-${it.name}", File(saved, it.name).readText()) }
+        val handle = access.open().success()
+        val current = handle.session
+        assertTrue(current.id != oldId)
+        assertEquals(OpenPlan.Existing(current.id, false), store.inspect())
+        assertEquals(BookVersion(current.id, 0, ""), current.connection.versionInfo())
+        assertEquals(38L, current.connection.counts().categories)
+        current.connection.query("SELECT is_enabled FROM categories WHERE id=3").use {
+            assertTrue(it.moveToFirst() && it.getInt(0) == 0)
+        }
+        assertEquals(AppResult.Failure(AppError.STALE_SESSION), transactions.add(old, entry))
+        copies.activate(handle)
+        copies.compensate(handle, CopyTicket(oldId, records.read().target, 0))
+        assertEquals(CopyState.DISABLED, copies.status.value.state)
+        assertEquals(2L, transactions.add(handle, entry).success())
+    }
+
+    @Test
+    fun preservationFailureLeavesAllOriginalFiles() = fixture { old ->
+        transfers.export(old, "source").success()
+        access.close(old)
+        val original = store.database.readBytes()
+        val locator = store.inspect()
+        File(store.local, "quarantine").writeText("blocked")
+        val recovery = IsolatedRecovery(manager, files, copies)
+        val pending = recovery.preview("source").success()
+        assertTrue(recovery.recover(pending) is AppResult.Failure)
+        assertTrue(original.contentEquals(store.database.readBytes()))
+        assertEquals(locator, store.inspect())
+    }
+
+    @Test
+    fun missingRecoveryAndLostGrantDoNotBlockPairedLedger() = fixture { old ->
+        transfers.export(old, "source").success()
+        transfers.replace(old, transfers.preview(old, "source").success()).success()
+        val current = (old.events.first() as LedgerSessionEvent.Replaced).newHandle
+        val key = current.session.connection.versionInfo().recovery
+        assertTrue(files.recoveryFile(key).delete())
+        copies.configure("tree").success()
+        withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
+        docs.granted = false
+        access.close(current)
+        val reopened = access.open().success()
+        copies.activate(reopened)
+        assertEquals(CopyState.BLOCKED, copies.status.value.state)
+        assertEquals(AppError.DIRECTORY_UNAVAILABLE, copies.status.value.lastError)
+        assertEquals(null, copies.status.value.lastSuccessAtMillis)
+        val info = transfers.inspect(reopened).success()
+        assertEquals(AppError.RECOVERY_MISSING, info.recoveryError)
+        transactions.add(reopened, entry).success()
+    }
+
+    @Test
+    fun failedReadbackNeverRotatesPersistedGenerations() = fixture { handle ->
+        withTimeout(15_000) {
+            copies.configure("test").success()
+            val initial = copies.status.first { it.state == CopyState.CURRENT }
+            assertEquals(0L, initial.syncedRevision)
+            val latest = records.read().latest
+            docs.corrupt = true
+            copies.retry()
+            copies.status.first { it.failed }
+            assertEquals(latest, records.read().latest)
+            docs.corrupt = false
+            copies.retry()
+            copies.status.first { it.state == CopyState.CURRENT }
+            assertEquals(latest, records.read().previous)
+            transfers.export(handle, "manual").success()
+            assertEquals(latest, records.read().previous)
+        }
+    }
+}

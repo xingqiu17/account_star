@@ -3,7 +3,6 @@
     <string name="chart">图表</string>
     <string name="search">搜索</string>
     <string name="settings">设置</string>
-    <string name="unavailable">暂未开放</string>
     <string name="add_entry">记一笔</string>
     <string name="month_label">%1$d年%2$d月</string>
     <string name="month_button">%1$d年%2$d月  ▾</string>

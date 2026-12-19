@@ -10,6 +10,7 @@ import java.util.UUID
 internal sealed interface OpenPlan {
     data object Fresh : OpenPlan
     data class Existing(val id: String, val pending: Boolean) : OpenPlan
+    data class Switching(val id: String, val stagedName: String) : OpenPlan
 }
 
 internal enum class LedgerProblem {
@@ -37,7 +38,7 @@ internal fun requireLedger(condition: Boolean, problem: LedgerProblem) {
 internal class ActiveLedgerStore(
     val database: File,
     private val records: File,
-    private val local: File
+    internal val local: File
 ) {
     private val locator = File(records, "active")
     private val marker = File(local, "used")
@@ -55,7 +56,8 @@ internal class ActiveLedgerStore(
             return OpenPlan.Fresh
         }
         val plan = readLocator()
-        if (database !in files || !database.isRegular() || database.length() == 0L) {
+        val missing = database !in files || !database.isRegular() || database.length() == 0L
+        if (plan !is OpenPlan.Switching && missing) {
             throw LedgerFault(LedgerProblem.INCOMPLETE)
         }
         return plan
@@ -75,6 +77,19 @@ internal class ActiveLedgerStore(
         if (plan.pending) writeLocator("active", id)
     }
 
+    fun switching(plan: OpenPlan.Switching) {
+        require(plan.stagedName == "restore-${plan.id}.db")
+        contents(records)
+        writeLocator("switching", plan.id, ":${plan.stagedName}")
+    }
+
+    fun complete(plan: OpenPlan.Switching) {
+        requireLedger(inspect() == plan && database.isRegular(), LedgerProblem.MISMATCH)
+        if (!marker.exists()) Files.createFile(marker.toPath())
+        requireLedger(marker.isRegular(), LedgerProblem.UNAVAILABLE)
+        writeLocator("active", plan.id)
+    }
+
     private fun contents(directory: File): List<File> {
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw LedgerFault(LedgerProblem.UNAVAILABLE)
@@ -84,21 +99,26 @@ internal class ActiveLedgerStore(
 
     private fun File.isRegular() = Files.isRegularFile(toPath(), LinkOption.NOFOLLOW_LINKS)
 
-    private fun readLocator(): OpenPlan.Existing {
+    private fun readLocator(): OpenPlan {
         if (!locator.isRegular() || locator.length() !in 1..MAX_BYTES) {
             throw LedgerFault(LedgerProblem.INVALID_LOCATOR)
         }
+        val text = locator.readText()
+        val switching = SWITCHING.matchEntire(text)
+        if (switching != null) {
+            return OpenPlan.Switching(switching.groupValues[1], switching.groupValues[2])
+        }
         val match =
-            RECORD.matchEntire(locator.readText())
+            RECORD.matchEntire(text)
                 ?: throw LedgerFault(LedgerProblem.INVALID_LOCATOR)
         return OpenPlan.Existing(match.groupValues[2], match.groupValues[1] == "pending")
     }
 
-    private fun writeLocator(state: String, id: String) {
+    private fun writeLocator(state: String, id: String, suffix: String = "") {
         require(UUID.fromString(id).toString() == id)
         val staged = File.createTempFile("active-", ".tmp", records)
         FileOutputStream(staged).use {
-            it.write("$state:$id".toByteArray())
+            it.write("$state:$id$suffix".toByteArray())
             it.fd.sync()
         }
         Files.move(
@@ -110,7 +130,9 @@ internal class ActiveLedgerStore(
     }
 
     private companion object {
-        const val MAX_BYTES = 64L
-        val RECORD = Regex("(pending|active):([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})")
+        const val MAX_BYTES = 128L
+        const val ID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
+        val RECORD = Regex("(pending|active):($ID)")
+        val SWITCHING = Regex("switching:($ID):(restore-\\1\\.db)")
     }
 }

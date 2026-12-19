@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.ui.component
 
 import com.asterfall.accountbook.data.database.PresetCategories
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -51,6 +52,7 @@ class CategoryIconCatalogTest {
         )
         assertEquals(expected, PresetCategories.all.map { it.name to it.iconKey })
         assertEquals(expected.map { it.second }.toSet(), CategoryIconCatalog.keys)
+        assertEquals(CategoryIconKeys.all, CategoryIconCatalog.keys)
         val resources = expected.map { (_, key) ->
             requireNotNull(CategoryIconCatalog.drawable(key))
         }

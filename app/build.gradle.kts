@@ -14,8 +14,8 @@ android {
         applicationId = "com.asterfall.accountbook"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "1.0.0"
         testInstrumentationRunner = "com.asterfall.accountbook.LedgerTestRunner"
     }
 
@@ -41,6 +41,11 @@ android {
     }
 }
 
+composeCompiler {
+    // 离线构建不生成额外的 Compose 分组映射；保留 R8 标准混淆映射。
+    includeComposeMappingFile.set(false)
+}
+
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
@@ -51,6 +56,7 @@ dependencies {
     implementation(project(":domain"))
     implementation(project(":data"))
     implementation(libs.core.ktx)
+    implementation(libs.work.runtime)
     implementation(libs.activity.compose)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

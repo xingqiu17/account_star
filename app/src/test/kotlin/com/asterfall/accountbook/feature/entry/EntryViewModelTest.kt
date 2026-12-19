@@ -2,17 +2,22 @@ package com.asterfall.accountbook.feature.entry
 
 import androidx.paging.PagingData
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
-import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.repository.UpdateTransaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.MonthRange
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.EntryMode
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
+import com.asterfall.accountbook.feature.settings.FakeCategories
 import java.time.Clock
 import java.time.Instant
 import java.time.YearMonth
@@ -42,10 +47,27 @@ class EntryViewModelTest {
     private val month = YearMonth.from(calendar.today())
     private val outcomes = Channel<AppResult<Long>>(Channel.UNLIMITED)
     private val entries = mutableListOf<NewTransaction>()
+    private var updateError = AppError.TRANSACTION_CONFLICT
+    private var updates = 0
+    private val deletions = mutableListOf<Long>()
     private val handle = object : LedgerHandle {
         override val invalidation = emptyFlow<AppError>()
     }
-    private val store = object : TransactionRepository, CategoryRepository {
+    private val store = object : TransactionRepository {
+        override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override suspend fun getById(handle: LedgerHandle, id: Long): AppResult<Transaction> {
+            if (id != 1L) return AppResult.Failure(AppError.TRANSACTION_NOT_FOUND)
+            val category = Category(2, TransactionType.EXPENSE, "餐饮", "meal", true, false)
+            val row = Transaction(1, category, "原名", Money(100020), calendar.today(), 1, 2)
+            return AppResult.Success(row)
+        }
+
+        override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
+            AppResult.Failure(updateError).also { updates++ }
+        override suspend fun delete(handle: LedgerHandle, id: Long) =
+            AppResult.Success(Unit).also { deletions.add(id) }
+
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction): AppResult<Long> {
             entries.add(entry)
             return outcomes.receive()
@@ -54,16 +76,79 @@ class EntryViewModelTest {
         override fun pages(handle: LedgerHandle, range: MonthRange) =
             emptyFlow<PagingData<Transaction>>()
         override fun names(handle: LedgerHandle, categoryId: Long) = flowOf(listOf("候选"))
-        override fun enabled(handle: LedgerHandle) = emptyFlow<List<Category>>()
     }
     private lateinit var model: EntryViewModel
 
     @Before
     fun setup() {
         Dispatchers.setMain(dispatcher)
-        model = EntryViewModel(store, store, SaveTransactionUseCase(store, calendar), calendar)
+        model = newModel()
         model.attach(handle)
         fill()
+    }
+
+    private fun newModel() = EntryViewModel(
+        FakeCategories(),
+        store,
+        SaveTransactionUseCase(store, calendar),
+        DeleteTransactionUseCase(store),
+        calendar
+    )
+
+    @Test
+    fun editLoadsCleanBaselineAndKeepsConflictLocal() {
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(1))
+        assertTrue(model.state.value.locked)
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        val initial = model.state.value
+        assertFalse(initial.dirty)
+        assertEquals("1000.2", initial.baseline.amount)
+        assertEquals(false, initial.gridOptions(emptyList())?.single()?.isEnabled)
+        model.type(TransactionType.INCOME)
+        model.type(TransactionType.EXPENSE)
+        assertTrue(model.state.value.gridOptions(emptyList()).orEmpty().isEmpty())
+        model.category(1)
+        model.name("修改")
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(AppError.TRANSACTION_CONFLICT, model.state.value.error)
+        assertNull(model.state.value.fault)
+        assertEquals("原名", model.state.value.original?.name)
+        model.submit(SaveIntent.DELETE, month)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(model.state.value.deleted)
+        assertTrue(entries.isEmpty())
+    }
+
+    @Test
+    fun confirmedDeleteOverridesFailedEditRetry() {
+        updateError = AppError.NO_SPACE
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(1))
+        dispatcher.scheduler.runCurrent()
+        model.amount("12.34")
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(SaveIntent.RETURN, model.state.value.retry)
+        model.submit(SaveIntent.DELETE, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, updates)
+        assertEquals(listOf(1L), deletions)
+        assertTrue(model.state.value.deleted)
+        assertNull(model.state.value.retry)
+        assertNull(model.state.value.completed)
+    }
+
+    @Test
+    fun missingEditNeverAddsOrFaults() {
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(99))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(AppError.TRANSACTION_NOT_FOUND, model.state.value.error)
+        assertNull(model.state.value.fault)
+        assertTrue(model.state.value.locked)
     }
 
     private fun fill() {
@@ -76,6 +161,35 @@ class EntryViewModelTest {
     @After
     fun finish() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun physicalAndCustomKeysUseLatestDraftAndConsumeOnlyDown() {
+        model.amount("12.")
+        val before = model.state.value
+        var pastes = 0
+        fun key(down: Boolean, char: Char) =
+            AmountKey(down, char, char == '\b', char == 'v').consume(model::press) {
+                pastes++
+                model.amount("9")
+            }
+        assertTrue(key(true, '5'))
+        assertFalse(key(false, '5'))
+        assertEquals(before.draft.copy(amount = "12.5"), model.state.value.draft)
+        assertEquals(before.names, model.state.value.names)
+        model.press("6")
+        assertTrue(key(true, '\b'))
+        assertFalse(key(false, '\b'))
+        assertEquals("12.5", model.state.value.draft.amount)
+        assertTrue(key(true, 'v'))
+        assertFalse(key(false, 'v'))
+        assertEquals(1, pastes)
+        model.press("")
+        key(true, '5')
+        key(true, '.')
+        model.press("1")
+        assertFalse(key(true, 'x'))
+        assertEquals("5.1", model.state.value.draft.amount)
     }
 
     @Test
