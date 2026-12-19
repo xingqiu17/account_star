@@ -150,6 +150,11 @@ internal class EntryViewModel @Inject constructor(
     }
 }
 
+internal fun EntryViewModel.press(key: String) {
+    val value = state.value.draft.amount
+    amount(if (key.isEmpty()) value.dropLast(1) else value + key)
+}
+
 private fun EntryUiState.failed(intent: SaveIntent, error: AppError): EntryUiState {
     val ready = copy(saving = false)
     return when (error) {

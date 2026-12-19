@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +37,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.disabled
@@ -120,28 +123,56 @@ private fun LedgerList(feed: MonthFeed, today: LocalDate, retry: () -> Unit) {
     val summary by feed.monthly.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
     val rows = pages.itemSnapshotList.items
-    val groups = remember(rows) { rows.groupingBy { it.date }.eachCount() }
+    val groups by remember(pages) {
+        derivedStateOf {
+            val snapshot = pages.itemSnapshotList.items
+            dayRanges(snapshot.size) { snapshot[it].date }
+        }
+    }
+    val density = LocalDensity.current
+    val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-        item(key = "summary") { Summary(summary, retry) }
+        item(key = "summary", contentType = "summary") { Summary(summary, retry) }
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
         } else if (rows.isEmpty()) {
             item { EmptyMonth(refresh, feed.month != YearMonth.from(today)) }
         }
         // 仅用已加载的行划分吸顶组头，金额来自独立的全日查询。
-        var offset = 0
-        groups.forEach { (date, count) ->
-            val start = offset
-            stickyHeader(key = date.toString()) { DayHeader(date, today, days, retry) }
-            items(count, key = { rows[start + it].id }) { index ->
-                pages[start + index]?.let { LedgerDetail(it) }
+        groups.forEach { range ->
+            val date = rows[range.first].date
+            stickyHeader(key = date.toString(), contentType = "day") {
+                DayHeader(date, today, days, retry)
             }
-            offset += count
+            items(
+                count = range.last - range.first + 1,
+                key = { rows[range.first + it].id },
+                contentType = { "detail" }
+            ) { index ->
+                pages[range.first + index]?.let { LedgerDetail(it, compact) }
+            }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }
         if (append is LoadState.Loading) item { Loading() }
+    }
+}
+
+// DAO 按日期倒序，整份快照中同日连续。二分找下一天，不按分页边界分组。
+internal fun dayRanges(size: Int, dateAt: (Int) -> LocalDate): List<IntRange> = buildList {
+    var start = 0
+    while (start < size) {
+        val date = dateAt(start)
+        var low = start + 1
+        var high = size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (dateAt(mid) == date) low = mid + 1 else high = mid
+        }
+        add(start until low)
+        start = low
     }
 }
 

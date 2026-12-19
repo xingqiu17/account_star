@@ -42,9 +42,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -58,6 +60,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -72,6 +75,8 @@ import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.ui.component.dateLabel
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 internal fun EntryScreen(
@@ -86,7 +91,8 @@ internal fun EntryScreen(
     var picking by rememberSaveable { mutableStateOf(false) }
     var expanded by rememberSaveable { mutableStateOf(false) }
     var discard by rememberSaveable { mutableStateOf(false) }
-    var naming by remember { mutableStateOf(false) }
+    val requester = remember { FocusRequester() }
+    val input = rememberEntryInput(requester, picking || discard || state.locked)
     val focus = LocalFocusManager.current
     val scroll = rememberScrollState()
     val snackbar = remember { SnackbarHostState() }
@@ -104,7 +110,7 @@ internal fun EntryScreen(
     fun back() {
         when {
             state.locked -> Unit
-            naming -> focus.clearFocus()
+            input.consumeBack() -> Unit
             expanded -> expanded = false
             state.dirty -> discard = true
             else -> onExit(null)
@@ -117,25 +123,18 @@ internal fun EntryScreen(
             model.type(it)
         }
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp)) {
-            AmountField(state, model::amount)
+            AmountField(state, requester, input::amount, model::press, model::amount)
             CategoryGrid(state, expanded, { expanded = !expanded }, model::category)
             FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
-            NameField(state, { naming = it }, model::name)
+            NameField(state, input, model::name)
             Suggestions(state, model::name)
             DateRow(state, today, { picking = true }, { model.amount("") })
-            if (!naming) AmountKeyboard(state, model::amount)
+            if (!input.naming) AmountKeyboard(state.locked, model::press)
         }
         SnackbarHost(snackbar)
         SaveBar(state) { model.submit(it, browsing) }
     }
-    state.notice?.let {
-        val month = stringResource(R.string.month_label, it.year, it.monthValue)
-        val message = stringResource(R.string.saved_month, month)
-        LaunchedEffect(it) {
-            snackbar.showSnackbar(message)
-            model.dismissNotice()
-        }
-    }
+    SavedNotice(state.notice, snackbar, model::dismissNotice)
     if (picking) {
         DateWheel(state.draft.date, today, { picking = false }) {
             model.date(it)
@@ -143,6 +142,17 @@ internal fun EntryScreen(
         }
     }
     if (discard) DiscardDialog({ discard = false }) { onExit(null) }
+}
+
+@Composable
+private fun SavedNotice(notice: YearMonth?, snackbar: SnackbarHostState, dismiss: () -> Unit) {
+    if (notice == null) return
+    val month = stringResource(R.string.month_label, notice.year, notice.monthValue)
+    val message = stringResource(R.string.saved_month, month)
+    LaunchedEffect(notice) {
+        snackbar.showSnackbar(message)
+        dismiss()
+    }
 }
 
 @Composable
@@ -186,50 +196,36 @@ private fun EntryBar(state: EntryUiState, back: () -> Unit, select: (Transaction
 }
 
 @Composable
-private fun AmountField(state: EntryUiState, change: (String) -> Unit) {
+private fun AmountField(
+    state: EntryUiState,
+    requester: FocusRequester,
+    focus: () -> Unit,
+    press: (String) -> Unit,
+    change: (String) -> Unit
+) {
     val context = LocalContext.current
-    val requester = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
     val amount = state.draft.amount
     val colors = MaterialTheme.colorScheme
     fun paste() {
         val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
         clip?.getItemAt(0)?.text?.let { change(it.toString()) }
     }
-    LaunchedEffect(Unit) { requester.requestFocus() }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(
-            Modifier.weight(1f).focusRequester(requester).onPreviewKeyEvent { event ->
-                val char = event.utf16CodePoint.toChar()
-                when {
-                    state.locked || event.type != KeyEventType.KeyDown -> false
-
-                    event.isCtrlPressed && event.key == Key.V -> {
-                        paste()
-                        true
-                    }
-
-                    event.key == Key.Backspace -> {
-                        change(amount.dropLast(1))
-                        true
-                    }
-
-                    char in '0'..'9' || char == '.' -> {
-                        change(amount + char)
-                        true
-                    }
-
-                    else -> false
-                }
-            }.focusable().clickable { requester.requestFocus() }.padding(vertical = 8.dp)
+            Modifier.weight(1f).focusRequester(requester).onFocusChanged { focused = it.isFocused }
+                .onPreviewKeyEvent { event ->
+                    AmountKey(
+                        !state.locked && event.type == KeyEventType.KeyDown,
+                        event.utf16CodePoint.toChar(),
+                        event.key == Key.Backspace,
+                        event.isCtrlPressed && event.key == Key.V
+                    ).consume(press, ::paste)
+                }.focusable().clickable(enabled = !state.locked, onClick = focus)
+                .padding(vertical = 8.dp)
         ) {
             Text(stringResource(R.string.amount), color = colors.onSurfaceVariant, fontSize = 13.sp)
-            Text(
-                amount.ifEmpty { stringResource(R.string.amount_hint) },
-                fontSize = 34.sp,
-                lineHeight = 40.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (amount.isEmpty()) colors.onSurfaceVariant else colors.onSurface
-            )
+            AmountText(amount, focused && !state.locked)
         }
         TextButton(onClick = { paste() }, enabled = !state.locked) {
             Text(stringResource(R.string.paste), color = colors.onSurfaceVariant)
@@ -244,18 +240,48 @@ private fun AmountField(state: EntryUiState, change: (String) -> Unit) {
 }
 
 @Composable
-private fun NameField(state: EntryUiState, focus: (Boolean) -> Unit, change: (String) -> Unit) {
-    val manager = LocalFocusManager.current
+private fun AmountText(amount: String, focused: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val layout = remember { mutableStateOf<TextLayoutResult?>(null) }
+    val blink = remember { mutableStateOf(true) }
+    LaunchedEffect(focused, amount) {
+        blink.value = true
+        while (focused && isActive) {
+            delay(500)
+            blink.value = !blink.value
+        }
+    }
+    Text(
+        amount.ifEmpty { stringResource(R.string.amount_hint) },
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            if (focused && blink.value) {
+                val result = layout.value ?: return@drawWithContent
+                val index = if (amount.isEmpty()) 0 else result.layoutInput.text.length
+                val end = result.getCursorRect(index)
+                drawLine(colors.onSurface, end.topLeft, Offset(end.left, end.bottom), 2.dp.toPx())
+            }
+        },
+        onTextLayout = { layout.value = it },
+        fontSize = 34.sp,
+        lineHeight = 40.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = if (amount.isEmpty()) colors.onSurfaceVariant else colors.onSurface
+    )
+}
+
+@Composable
+private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -> Unit) {
     val clear = stringResource(R.string.clear_name)
     OutlinedTextField(
         state.draft.name, change,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { focus(it.isFocused) },
+        modifier = Modifier.fillMaxWidth().onFocusChanged { input.nameFocus(it.isFocused) },
         enabled = !state.locked,
         singleLine = true,
         label = { Text(stringResource(R.string.name)) },
         placeholder = { Text(stringResource(R.string.name_hint)) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { manager.clearFocus() }),
+        keyboardActions = KeyboardActions(onDone = { input.amount() }),
         trailingIcon = {
             if (state.draft.name.isNotEmpty()) {
                 IconButton(

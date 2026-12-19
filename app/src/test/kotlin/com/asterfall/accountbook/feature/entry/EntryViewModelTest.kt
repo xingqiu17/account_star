@@ -79,6 +79,35 @@ class EntryViewModelTest {
     }
 
     @Test
+    fun physicalAndCustomKeysUseLatestDraftAndConsumeOnlyDown() {
+        model.amount("12.")
+        val before = model.state.value
+        var pastes = 0
+        fun key(down: Boolean, char: Char) =
+            AmountKey(down, char, char == '\b', char == 'v').consume(model::press) {
+                pastes++
+                model.amount("9")
+            }
+        assertTrue(key(true, '5'))
+        assertFalse(key(false, '5'))
+        assertEquals(before.draft.copy(amount = "12.5"), model.state.value.draft)
+        assertEquals(before.names, model.state.value.names)
+        model.press("6")
+        assertTrue(key(true, '\b'))
+        assertFalse(key(false, '\b'))
+        assertEquals("12.5", model.state.value.draft.amount)
+        assertTrue(key(true, 'v'))
+        assertFalse(key(false, 'v'))
+        assertEquals(1, pastes)
+        model.press("")
+        key(true, '5')
+        key(true, '.')
+        model.press("1")
+        assertFalse(key(true, 'x'))
+        assertEquals("5.1", model.state.value.draft.amount)
+    }
+
+    @Test
     fun doubleTapAndAlternatingButtonsOnlyWriteOnce() {
         model.submit(SaveIntent.RETURN, month)
         model.submit(SaveIntent.NEXT, month)

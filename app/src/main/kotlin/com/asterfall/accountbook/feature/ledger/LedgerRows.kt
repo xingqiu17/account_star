@@ -222,9 +222,11 @@ private fun DailyAmount(label: Int, fen: Long) {
 }
 
 @Composable
-internal fun LedgerDetail(row: Transaction) {
+internal fun LedgerDetail(row: Transaction, compact: Boolean) {
     val income = row.category.type == TransactionType.INCOME
-    val amount = AmountRules.detail(row.amount, row.category.type)
+    val amount = remember(row.amount, row.category.type) {
+        AmountRules.detail(row.amount, row.category.type)
+    }
     val green = if (isSystemInDarkTheme()) Color(0xFF8CD8B9) else Color(0xFF126B52)
     val ink = if (income) green else MaterialTheme.colorScheme.onSurface
     val spoken = stringResource(
@@ -235,12 +237,11 @@ internal fun LedgerDetail(row: Transaction) {
         stringResource(if (income) R.string.income else R.string.expense),
         AmountRules.display(row.amount.fen)
     )
-    BoxWithConstraints(
+    Box(
         Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken }
             .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
-        val stacked =
-            maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f || amount.length > 12
+        val stacked = compact || amount.length > 12
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CategoryIcon(row.category)

@@ -68,32 +68,36 @@ internal fun CategoryGrid(
     val scale = density.fontScale
     val available = size.width / density.density - 32
     val columns = (available / (62 * scale.coerceAtLeast(1f))).toInt().coerceIn(3, 5)
-    val categories = state.categories?.filter { it.type == state.draft.type }
+    val type = state.draft.type
+    val selectedId = state.draft.categoryId
+    val locked = state.locked
+    val categories = remember(state.categories, type) {
+        state.categories?.filter { it.type == type }
+    }
     val lines = when {
-        state.draft.type == TransactionType.INCOME -> 1
+        type == TransactionType.INCOME -> 1
         expanded -> 6
         size.height / density.density < 740 -> 2
         else -> 3
     }
     val rowHeight = (50 + 23 * scale).dp
+    val bounds = Modifier.fillMaxWidth().height(rowHeight * lines)
     when {
-        categories == null -> Text(stringResource(R.string.loading))
+        categories == null -> Box(bounds)
 
         categories.isEmpty() -> Text(
             stringResource(R.string.no_categories),
+            modifier = bounds,
             color = MaterialTheme.colorScheme.error
         )
 
-        else -> key(state.draft.type) {
-            LazyVerticalGrid(
-                GridCells.Fixed(columns),
-                Modifier.fillMaxWidth().height(rowHeight * lines)
-            ) {
+        else -> key(type) {
+            LazyVerticalGrid(GridCells.Fixed(columns), bounds) {
                 items(categories, key = { it.id }) { category ->
                     CategoryCell(
                         category,
-                        category.id == state.draft.categoryId,
-                        Modifier.heightIn(min = rowHeight).clickable(enabled = !state.locked) {
+                        category.id == selectedId,
+                        Modifier.heightIn(min = rowHeight).clickable(enabled = !locked) {
                             select(category.id)
                         }
                     )
@@ -101,8 +105,8 @@ internal fun CategoryGrid(
             }
         }
     }
-    if (state.draft.type == TransactionType.EXPENSE) {
-        TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth(), enabled = !state.locked) {
+    if (type == TransactionType.EXPENSE) {
+        TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth(), enabled = !locked) {
             Text(
                 stringResource(if (expanded) R.string.collapse else R.string.expand),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -145,29 +149,23 @@ internal fun Suggestions(state: EntryUiState, apply: (String) -> Unit) {
 }
 
 @Composable
-internal fun AmountKeyboard(state: EntryUiState, change: (String) -> Unit) {
+internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     val point = stringResource(R.string.symbol_dot)
-    val keys = (1..9).map { it.toString() } + listOf(point, "0", "")
+    val keys = remember(point) {
+        ((1..9).map { it.toString() } + listOf(point, "0", "")).chunked(3)
+    }
+    val shape = remember { RoundedCornerShape(12.dp) }
+    val fill = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        keys.chunked(3).forEach { line ->
+        keys.forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 line.forEach { digit ->
-                    val amount = state.draft.amount
                     Surface(
-                        onClick = {
-                            change(
-                                if (digit.isEmpty()) {
-                                    amount.dropLast(1)
-                                } else {
-                                    amount +
-                                        digit
-                                }
-                            )
-                        },
-                        enabled = !state.locked,
-                        shape = RoundedCornerShape(12.dp),
+                        onClick = { press(digit) },
+                        enabled = !locked,
+                        shape = shape,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.055f)
+                        color = fill
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (digit.isEmpty()) {

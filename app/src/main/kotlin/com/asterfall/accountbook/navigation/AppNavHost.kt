@@ -1,5 +1,7 @@
 package com.asterfall.accountbook.navigation
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,11 +56,18 @@ internal fun AppNavHost(model: LedgerViewModel = hiltViewModel()) {
 
             is Startup.Ready -> {
                 val nav = rememberNavController()
-                NavHost(nav, startDestination = "ledger") {
+                NavHost(
+                    nav,
+                    startDestination = "ledger",
+                    enterTransition = { EnterTransition.None },
+                    exitTransition = { ExitTransition.None }
+                ) {
                     composable("ledger") {
                         feed?.let { current ->
                             LedgerScreen(model, current, today) {
-                                nav.navigate("entry") { launchSingleTop = true }
+                                if (nav.currentDestination?.route == "ledger") {
+                                    nav.navigate("entry") { launchSingleTop = true }
+                                }
                             }
                         }
                     }
