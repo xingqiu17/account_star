@@ -1,0 +1,5 @@
+<resources>
+    <color name="category_ink">#292620</color>
+    <color name="category_expense_background">#FFF0CC</color>
+    <color name="category_income_background">#E1F1E9</color>
+</resources>

@@ -4,7 +4,8 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,8 +27,15 @@ class StartupTest {
             PackageManager.PERMISSION_DENIED,
             app.checkSelfPermission(Manifest.permission.INTERNET)
         )
-        compose.onNodeWithText(app.getString(R.string.app_name)).assertIsDisplayed()
+        val label = app.getString(R.string.add_entry)
+        fun awaitLedger() {
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(label).assertIsDisplayed()
+        }
+        awaitLedger()
         compose.activityRule.scenario.recreate()
-        compose.onNodeWithText(app.getString(R.string.startup_message)).assertIsDisplayed()
+        awaitLedger()
     }
 }

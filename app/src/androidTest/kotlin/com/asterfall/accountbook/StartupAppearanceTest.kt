@@ -14,6 +14,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.then
 import androidx.test.platform.app.InstrumentationRegistry
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.navigation.FaultScreen
+import com.asterfall.accountbook.ui.theme.AccountBookTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -40,12 +43,16 @@ class StartupAppearanceTest {
                 DeviceConfigurationOverride.DarkMode(dark) then
                     DeviceConfigurationOverride.FontScale(scale)
             ) {
-                StartupScreen()
+                AccountBookTheme {
+                    androidx.compose.material3.Surface {
+                        FaultScreen(AppError.LEDGER_INCOMPLETE) {}
+                    }
+                }
             }
         }
         val pixels = compose.onRoot().captureToImage().toPixelMap()
         assertEquals(expected, pixels[4, pixels.height / 2])
-        listOf(R.string.app_name, R.string.startup_message, R.string.startup_detail).forEach {
+        listOf(R.string.fault_title, R.string.fault_detail, R.string.reopen).forEach {
             compose.onNodeWithText(context.getString(it)).performScrollTo().assertIsDisplayed()
         }
     }

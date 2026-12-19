@@ -1,0 +1,68 @@
+package com.asterfall.accountbook.data.database
+
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.asterfall.accountbook.data.storage.LedgerFault
+import com.asterfall.accountbook.data.storage.LedgerProblem
+import com.asterfall.accountbook.data.storage.requireLedger
+import com.asterfall.accountbook.domain.rule.NameRules
+
+internal class LedgerInitializer(private val ledgerId: String) : RoomDatabase.Callback() {
+    // 与 Room 建表和 user_version 更新共用打开器的同一事务。
+    override fun onCreate(db: SupportSQLiteDatabase) {
+        check(db.inTransaction())
+        db.execSQL(
+            "INSERT INTO ledger_metadata(id,revision,ledger_id,recovery_key) VALUES(1,0,?,'')",
+            arrayOf(ledgerId)
+        )
+        val sql =
+            "INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled) " +
+                "VALUES(?,?,?,?,1,1)"
+        for (preset in PresetCategories.all) {
+            db.execSQL(
+                sql,
+                arrayOf(
+                    preset.type.name,
+                    preset.name,
+                    NameRules.normalize(preset.name),
+                    preset.iconKey
+                )
+            )
+        }
+    }
+
+    override fun onOpen(db: SupportSQLiteDatabase) {
+        verifyIdentity(db, ledgerId)
+        db.query("PRAGMA foreign_key_check").use {
+            if (it.moveToFirst()) throw LedgerFault(LedgerProblem.CORRUPT)
+        }
+    }
+}
+
+// Room 的身份哈希仍可能留在结构已损坏的库中。禁止通过重开补建缺失对象。
+internal fun verifySchemaObjects(db: SupportSQLiteDatabase) {
+    val required = setOf(
+        "table:room_master_table",
+        "table:ledger_metadata",
+        "table:categories",
+        "table:transactions",
+        "index:uq_categories_type_name",
+        "index:idx_transactions_date_order",
+        "index:idx_transactions_category_date",
+        "index:idx_transactions_category_name_date"
+    )
+    db.query("SELECT type || ':' || name FROM sqlite_master").use { rows ->
+        val objects = buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+        requireLedger(objects.containsAll(required), LedgerProblem.CORRUPT)
+    }
+}
+
+internal fun verifyIdentity(db: SupportSQLiteDatabase, id: String) {
+    db.query("SELECT id, ledger_id, revision FROM ledger_metadata").use {
+        if (!it.moveToFirst() || it.getLong(0) != 1L || it.getLong(2) < 0L) {
+            throw LedgerFault(LedgerProblem.CORRUPT)
+        }
+        requireLedger(it.getString(1) == id, LedgerProblem.MISMATCH)
+        requireLedger(!it.moveToNext(), LedgerProblem.CORRUPT)
+    }
+}

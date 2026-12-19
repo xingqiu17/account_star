@@ -1,0 +1,277 @@
+package com.asterfall.accountbook.feature.ledger
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.LedgerTotals
+import com.asterfall.accountbook.domain.model.Transaction
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.rule.AmountRules
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.ui.component.CategoryIcon
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.TextStyle
+import java.util.Locale
+
+@Composable
+internal fun MonthPicker(
+    selected: YearMonth,
+    current: YearMonth,
+    onDismiss: () -> Unit,
+    select: (YearMonth) -> Unit
+) {
+    var year by remember { mutableIntStateOf(selected.year) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        year--
+                    }, enabled = year > LedgerCalendar.FIRST_DATE.year) {
+                        Text(stringResource(R.string.prev_year))
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.year, year))
+                    }
+                    TextButton(onClick = { year++ }, enabled = year < current.year) {
+                        Text(stringResource(R.string.next_year))
+                    }
+                }
+                for (months in (1..12).chunked(3)) {
+                    Row {
+                        months.forEach { number ->
+                            val month = YearMonth.of(year, number)
+                            TextButton(
+                                onClick = { select(month) },
+                                enabled = month <= current,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                val label = stringResource(R.string.month_short, number)
+                                Text(
+                                    if (month ==
+                                        selected
+                                    ) {
+                                        stringResource(R.string.selected_symbol) + label
+                                    } else {
+                                        label
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+internal fun Loading() {
+    Text(stringResource(R.string.loading), Modifier.padding(20.dp))
+}
+
+@Composable
+internal fun Retry(message: Int, retry: () -> Unit) {
+    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(message), Modifier.weight(1f))
+        TextButton(onClick = retry) {
+            Text(stringResource(R.string.retry), color = MaterialTheme.colorScheme.onSurface)
+        }
+    }
+}
+
+@Composable
+internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
+    val end = if (isSystemInDarkTheme()) Color(0xFF4C381D) else Color(0xFFFFD477)
+    val brush = Brush.verticalGradient(listOf(headerColor, end))
+    Column(
+        Modifier.fillMaxWidth()
+            .background(brush, RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 22.dp)
+    ) {
+        when (load) {
+            Load.Loading -> Loading()
+
+            Load.Failed -> Retry(R.string.summary_error, retry)
+
+            is Load.Data -> {
+                val total = load.value
+                Text(stringResource(R.string.month_expense), color = headerInk, fontSize = 14.sp)
+                Text(
+                    AmountRules.display(total.expenseFen),
+                    color = headerInk,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 36.sp,
+                    lineHeight = 44.sp
+                )
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    val income = AmountRules.display(total.incomeFen)
+                    val balance = AmountRules.display(total.balanceFen)
+                    if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f ||
+                        maxOf(income.length, balance.length) > 12
+                    ) {
+                        Column {
+                            Metric(R.string.income, income)
+                            Metric(R.string.balance, balance)
+                        }
+                    } else {
+                        Row {
+                            Box(Modifier.weight(1f)) { Metric(R.string.income, income) }
+                            Box(Modifier.weight(1f)) { Metric(R.string.balance, balance) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Metric(label: Int, amount: String) {
+    Column {
+        Text(stringResource(label), color = headerInk, fontSize = 13.sp)
+        Text(amount, color = headerInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+internal fun DayHeader(
+    date: LocalDate,
+    today: LocalDate,
+    load: Load<Map<LocalDate, LedgerTotals>>,
+    retry: () -> Unit
+) {
+    val title = when (date) {
+        today -> stringResource(R.string.today)
+        today.minusDays(1) -> stringResource(R.string.yesterday)
+        else -> date.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.CHINA)
+    }
+    val day = stringResource(R.string.day_label, date.monthValue, date.dayOfMonth)
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().background(
+            colors.background
+        ).padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(day, fontSize = 13.sp, color = colors.onSurfaceVariant)
+        }
+        Column(Modifier.weight(1.7f), horizontalAlignment = Alignment.End) {
+            when (load) {
+                Load.Failed -> Retry(R.string.summary_error, retry)
+
+                Load.Loading -> Unit
+
+                is Load.Data -> load.value[date]?.let { total ->
+                    if (total.expenseFen > 0) DailyAmount(R.string.expense, total.expenseFen)
+                    if (total.incomeFen > 0) DailyAmount(R.string.income, total.incomeFen)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyAmount(label: Int, fen: Long) {
+    Text(
+        stringResource(R.string.day_amount, stringResource(label), AmountRules.display(fen)),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp
+    )
+}
+
+@Composable
+internal fun LedgerDetail(row: Transaction) {
+    val income = row.category.type == TransactionType.INCOME
+    val amount = AmountRules.detail(row.amount, row.category.type)
+    val green = if (isSystemInDarkTheme()) Color(0xFF8CD8B9) else Color(0xFF126B52)
+    val ink = if (income) green else MaterialTheme.colorScheme.onSurface
+    val spoken = stringResource(
+        R.string.row_spoken,
+        row.date.toString(),
+        row.name,
+        row.category.name,
+        stringResource(if (income) R.string.income else R.string.expense),
+        AmountRules.display(row.amount.fen)
+    )
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken }
+            .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
+    ) {
+        val stacked =
+            maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f || amount.length > 12
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CategoryIcon(row.category)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(
+                        row.name,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        row.category.name,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!stacked) {
+                    Text(
+                        amount,
+                        color = ink,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            if (stacked) Text(amount, Modifier.align(Alignment.End), color = ink, fontSize = 18.sp)
+        }
+    }
+    HorizontalDivider(
+        Modifier.padding(horizontal = 20.dp),
+        color = MaterialTheme.colorScheme.outlineVariant
+    )
+}

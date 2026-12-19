@@ -1,0 +1,95 @@
+package com.asterfall.accountbook.feature.ledger
+
+import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.LedgerTotals
+import com.asterfall.accountbook.domain.model.Transaction
+import com.asterfall.accountbook.domain.repository.LedgerAccess
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NewTransaction
+import com.asterfall.accountbook.domain.repository.StatisticsRepository
+import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.rule.MonthRange
+import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LedgerViewModelTest {
+    private val clock = Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"), ZoneOffset.UTC)
+    private val invalidation = MutableSharedFlow<AppError>(replay = 1)
+    private val requests = mutableListOf<MutableSharedFlow<LedgerTotals>>()
+    private interface TestStore :
+        LedgerAccess,
+        TransactionRepository,
+        StatisticsRepository,
+        LedgerHandle
+
+    private val store = object : TestStore {
+        override val invalidation = this@LedgerViewModelTest.invalidation
+        override suspend fun open() = AppResult.Success<LedgerHandle>(this)
+        override suspend fun close() = Unit
+        override suspend fun add(handle: LedgerHandle, entry: NewTransaction) = error("unexpected")
+        override fun pages(handle: LedgerHandle, range: MonthRange) =
+            emptyFlow<PagingData<Transaction>>()
+        override fun names(handle: LedgerHandle, categoryId: Long) = emptyFlow<List<String>>()
+        override fun monthly(handle: LedgerHandle, range: MonthRange) =
+            MutableSharedFlow<LedgerTotals>(replay = 1).also { requests.add(it) }
+
+        override fun daily(handle: LedgerHandle, range: MonthRange) =
+            flowOf(emptyMap<LocalDate, LedgerTotals>())
+    }
+
+    @Test
+    fun rapidMonthChangesRejectDelayedResultsAndRevokedSession() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val model =
+                LedgerViewModel(
+                    store,
+                    ObserveMonthlyLedgerUseCase(store, store),
+                    LedgerCalendar(clock)
+                )
+            val scheduler = dispatcher.scheduler
+            scheduler.runCurrent()
+            val january = YearMonth.of(2027, 1)
+            assertEquals(january, model.feed.value?.month)
+            model.select(january.minusMonths(1))
+            scheduler.runCurrent()
+            model.select(january)
+            scheduler.runCurrent()
+            val latest = requireNotNull(model.feed.value)
+            model.select(january.plusMonths(1))
+            requests.last().tryEmit(LedgerTotals(expenseFen = 300))
+            requests.first().tryEmit(LedgerTotals(expenseFen = 100))
+            requests[1].tryEmit(LedgerTotals(expenseFen = 200))
+            scheduler.runCurrent()
+            assertSame(latest, model.feed.value)
+            assertEquals(Load.Data(LedgerTotals(expenseFen = 300)), latest.monthly.value)
+            invalidation.tryEmit(AppError.LEDGER_CORRUPT)
+            scheduler.runCurrent()
+            assertNull(model.feed.value)
+            assertEquals(Startup.Fault(AppError.LEDGER_CORRUPT), model.startup.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+}

@@ -1,5 +1,3 @@
 <resources>
     <string name="app_name">记账星</string>
-    <string name="startup_message">应用已启动</string>
-    <string name="startup_detail">工程验证版 · 暂未开放记账</string>
 </resources>

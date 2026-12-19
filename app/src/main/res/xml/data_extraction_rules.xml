@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- 两种传输分别列出账本及定位记录，默认排除其他本机状态。 -->
+    <cloud-backup>
+        <include domain="database" path="ledger.db" />
+        <include domain="database" path="ledger.db-wal" />
+        <include domain="database" path="ledger.db-shm" />
+        <include domain="database" path="ledger.db-journal" />
+        <include domain="file" path="ledger/active" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="database" path="ledger.db" />
+        <include domain="database" path="ledger.db-wal" />
+        <include domain="database" path="ledger.db-shm" />
+        <include domain="database" path="ledger.db-journal" />
+        <include domain="file" path="ledger/active" />
+    </device-transfer>
+</data-extraction-rules>

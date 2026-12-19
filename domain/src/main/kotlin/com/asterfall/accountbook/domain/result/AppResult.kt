@@ -1,0 +1,26 @@
+package com.asterfall.accountbook.domain.result
+
+sealed interface AppResult<out T> {
+    data class Success<T>(val data: T) : AppResult<T>
+
+    data class Failure(val error: AppError) : AppResult<Nothing>
+}
+
+enum class AppError {
+    INVALID_AMOUNT,
+    NAME_TOO_LONG,
+    EMPTY_NAME,
+    INVALID_NAME_CHARACTER,
+    INVALID_CATEGORY,
+    INVALID_DATE,
+    WRITE_FAILED,
+    NO_SPACE,
+    REVISION_LIMIT,
+    STALE_SESSION,
+    LEDGER_UNAVAILABLE,
+    LEDGER_INCOMPLETE,
+    LEDGER_MISMATCH,
+    LEDGER_CORRUPT,
+    UNSUPPORTED_VERSION,
+    MIGRATION_FAILED
+}

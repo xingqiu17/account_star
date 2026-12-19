@@ -14,6 +14,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(libs.paging.common)
     implementation(libs.coroutines.core)
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

@@ -1,0 +1,27 @@
+package com.asterfall.accountbook.data.database.entity
+
+import androidx.room.ColumnInfo
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+import com.asterfall.accountbook.domain.model.TransactionType
+
+@Entity(
+    tableName = "categories",
+    indices = [
+        Index(
+            name = "uq_categories_type_name",
+            value = ["type", "normalized_name"],
+            unique = true
+        )
+    ]
+)
+internal data class CategoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long,
+    val type: TransactionType,
+    val name: String,
+    @ColumnInfo(name = "normalized_name") val normalizedName: String,
+    @ColumnInfo(name = "icon_key") val iconKey: String,
+    @ColumnInfo(name = "is_preset") val isPreset: Boolean,
+    @ColumnInfo(name = "is_enabled") val isEnabled: Boolean
+)

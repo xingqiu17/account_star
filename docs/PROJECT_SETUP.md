@@ -1,6 +1,8 @@
 # 记账星 · M0 工程搭建实施方案
 
-2026-12-18 · 搭建决策 Q1～Q13 已确认，当前实施和验收进展见[测试记录](TEST_PLAN.md)。本文的编号独立于[架构设计](../ARCHITECTURE.md)和 [UI 设计](UI_DESIGN.md)。
+2026-12-18 · M0 搭建与验收记录。下文保留当时的配置和清单，当前版本以工程配置为准，日常运行与离线复检见 [README](../README.md)，进展见[测试记录](TEST_PLAN.md)。本文的编号独立于[架构设计](../ARCHITECTURE.md)和 [UI 设计](UI_DESIGN.md)。
+
+**本机环境**　M0 验收时使用 Android Studio 2025.2.1 系列，JBR 21.0.8 位于 `D:\Software\android\jbr`，Android SDK 位于 `D:\Android\Sdk`。IDE 主缓存为 `D:\Android\Gradle`。Codex 仅在构建会话使用 `D:\workspace\gradle-account-book` 和其中独立的 `android-user`，不改全局配置。M0 真机已覆盖 Android 16 / API 36，API 31 兼容性仍待补测。
 
 **交付目标**　在现有目录中建立一个可由 Android Studio 安装、由 Codex 离线重建的 Android 应用。真机断网后能启动、显示基础主题并重新打开。M0 仅有启动验证页及工程测试，账目规则、数据库表、预设数据、底栏和功能页从 [M1](DEVELOPMENT_PLAN.md) 开始。
 

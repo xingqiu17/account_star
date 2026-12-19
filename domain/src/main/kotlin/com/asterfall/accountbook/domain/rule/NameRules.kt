@@ -1,0 +1,45 @@
+package com.asterfall.accountbook.domain.rule
+
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.result.AppResult
+
+object NameRules {
+    private const val ENTRY_LIMIT = 100
+    private const val CATEGORY_LIMIT = 20
+
+    fun entry(raw: String): AppResult<String> = validate(raw, ENTRY_LIMIT)
+
+    fun category(raw: String): AppResult<String> = validate(raw, CATEGORY_LIMIT)
+
+    private fun validate(raw: String, limit: Int): AppResult<String> = when {
+        raw.codePointCount(0, raw.length) > limit -> AppResult.Failure(AppError.NAME_TOO_LONG)
+
+        raw.any {
+            it.category in forbidden
+        } -> AppResult.Failure(AppError.INVALID_NAME_CHARACTER)
+
+        suggestion(raw).isEmpty() -> AppResult.Failure(AppError.EMPTY_NAME)
+
+        else -> AppResult.Success(raw)
+    }
+
+    private val forbidden =
+        setOf(CharCategory.CONTROL, CharCategory.LINE_SEPARATOR, CharCategory.PARAGRAPH_SEPARATOR)
+
+    // 只去掉首尾 Zs，保存时始终使用原文。
+    fun suggestion(raw: String): String = raw.trim { it.category == CharCategory.SPACE_SEPARATOR }
+
+    fun normalize(raw: String): String = buildString {
+        for (char in suggestion(raw)) {
+            append(
+                if (char in
+                    'A'..'Z'
+                ) {
+                    char.lowercaseChar()
+                } else {
+                    char
+                }
+            )
+        }
+    }
+}

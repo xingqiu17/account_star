@@ -1,0 +1,135 @@
+package com.asterfall.accountbook.feature.entry
+
+import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.Transaction
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.CategoryRepository
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NewTransaction
+import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.rule.MonthRange
+import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
+import java.time.Clock
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class EntryViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val calendar = LedgerCalendar(
+        Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
+    )
+    private val month = YearMonth.from(calendar.today())
+    private val outcomes = Channel<AppResult<Long>>(Channel.UNLIMITED)
+    private val entries = mutableListOf<NewTransaction>()
+    private val handle = object : LedgerHandle {
+        override val invalidation = emptyFlow<AppError>()
+    }
+    private val store = object : TransactionRepository, CategoryRepository {
+        override suspend fun add(handle: LedgerHandle, entry: NewTransaction): AppResult<Long> {
+            entries.add(entry)
+            return outcomes.receive()
+        }
+
+        override fun pages(handle: LedgerHandle, range: MonthRange) =
+            emptyFlow<PagingData<Transaction>>()
+        override fun names(handle: LedgerHandle, categoryId: Long) = flowOf(listOf("候选"))
+        override fun enabled(handle: LedgerHandle) = emptyFlow<List<Category>>()
+    }
+    private lateinit var model: EntryViewModel
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(dispatcher)
+        model = EntryViewModel(store, store, SaveTransactionUseCase(store, calendar), calendar)
+        model.attach(handle)
+        fill()
+    }
+
+    private fun fill() {
+        model.amount("1.20")
+        model.name("测试")
+        model.category(1)
+        dispatcher.scheduler.runCurrent()
+    }
+
+    @After
+    fun finish() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun doubleTapAndAlternatingButtonsOnlyWriteOnce() {
+        model.submit(SaveIntent.RETURN, month)
+        model.submit(SaveIntent.NEXT, month)
+        model.name("不可修改")
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, entries.size)
+        assertEquals("测试", model.state.value.draft.name)
+        outcomes.trySend(AppResult.Success(1))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(month, model.state.value.completed)
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, entries.size)
+    }
+
+    @Test
+    fun retryRetainsContinuousIntentAndResetsBaseline() {
+        model.date(calendar.today().minusDays(1))
+        outcomes.trySend(AppResult.Failure(AppError.NO_SPACE))
+        model.submit(SaveIntent.NEXT, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(SaveIntent.NEXT, model.state.value.retry)
+        assertEquals("测试", model.state.value.draft.name)
+        outcomes.trySend(AppResult.Success(1))
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        val state = model.state.value
+        assertNull(state.completed)
+        assertFalse(state.dirty)
+        assertEquals(calendar.today().minusDays(1), state.draft.date)
+        assertTrue(state.names.isEmpty())
+        assertNull(state.draft.categoryId)
+        fill()
+        outcomes.trySend(AppResult.Success(2))
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(3, entries.size)
+        assertEquals(entries[1], entries[2])
+    }
+
+    @Test
+    fun switchingDirectionClearsCategoryAndBlocksInvalidEdits() {
+        assertEquals(listOf("候选"), model.state.value.names)
+        model.type(TransactionType.INCOME)
+        model.amount("1.203")
+        model.name("测试\t")
+        val state = model.state.value
+        assertNull(state.draft.categoryId)
+        assertTrue(state.names.isEmpty())
+        assertEquals("1.20", state.draft.amount)
+        assertEquals("测试", state.draft.name)
+        assertEquals(AppError.INVALID_NAME_CHARACTER, state.error)
+    }
+}
