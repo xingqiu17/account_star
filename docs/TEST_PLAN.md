@@ -173,6 +173,16 @@
 | M4c | 22 | 28 | 23 | 73/73 |
 | M5 初验 | 22 | 28 | 23 | 73/73 |
 | M5 阻塞修复复验 | 22 | 31 | 24 | 77/77 |
+| M5 主键上限与续写终验 | 22 | 32 | 24 | 78/78 |
+
+**主键上限与续写终验（当前）**
+
+- `Verify-Offline.ps1 -Scope All` 通过，78 秒、179 项执行。JVM XML 合计 78/78，失败、错误、跳过均 0；Gradle SKIPPED 4、NO-SOURCE 20 单列。Debug 与两份 androidTest APK 编译通过，Detekt、ktlintCheck、两模块 Lint 均无问题。离线 `:app:assembleRelease --rerun-tasks` 含 R8，88 秒、92 项执行，0 警告、0 错误。
+- `ArchiveTest` 对两表验证：外部导入与故障恢复仅接受 `1..MAX_IMPORT_ID`（`Long.MAX_VALUE / 2`）；本机导出、自动副本读回和恢复点接受至 `MAX_ARCHIVE_ID`（`Long.MAX_VALUE - 1_000_000_000L`）。超过外部上限的本机文件即使读回成功，也不能作为外部导入或故障恢复源。
+- 本机 SQLite 3.50.4 内存库执行实现中的序列重建与查询 SQL，验证两表临界值后连续新增 10 次、低位和高位恢复、越界回滚、空表从 1 续写。单列，不计入 JVM 通过数。
+- 设备未执行。`BookTransfersTest` 待验证完整导入、连续新增、手动导出与自动副本、双向恢复点还原及本机新增越界回滚。整本替换现在按新内容重建序列，旧序列耗尽不再阻止合法替换，取代下文上一轮的旧预期。
+
+**前轮记录**
 
 - 阻塞修复后 `Verify-Offline.ps1 -Scope All`：80 秒，179 项执行，BUILD SUCCESSFUL。按 `domain/build/test-results/test` 和 `data`、`app` 的 `build/test-results/testDebugUnitTest` XML 统计，失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20 不计为用例。Debug APK 和两份 androidTest APK 编译通过。Detekt、ktlintCheck 0 问题；默认启动图标复用已有单色资源，app、data Lint 均 0 警告、0 错误。
 - 修复前复现、修复后通过的 JVM 用例：切换目录和关闭副本分别等待在途写入结束、普通变更遇到最新副本损坏时保留上一代、类别与账目主键限制为 `1 until Long.MAX_VALUE`、编辑失败后确认删除优先于保存重试。原目录切换用例改为两项，JVM 总数净增 4。Release R8 离线重新执行 92 项，89 秒通过，0 警告、0 错误。

@@ -31,7 +31,7 @@ internal class BookTransfers(
     private val files: BookFiles,
     private val coordinator: CopyCoordinator
 ) : BackupRepository {
-    private data class Pending(val preview: BackupPreview, val snapshot: Snapshot)
+    private data class Pending(val preview: BackupPreview, val snapshot: Snapshot, val maxId: Long)
     private val pending = ConcurrentHashMap<String, Pending>()
 
     override suspend fun inspect(handle: LedgerHandle) = withContext(Dispatchers.IO) {
@@ -87,13 +87,14 @@ internal class BookTransfers(
                     files.documents.open(uri).use { it.freeze(file) }
                 }
             }
-            val info = readArchive(file, files.calendar.today())
+            val maxId = if (uri == null) MAX_ARCHIVE_ID else MAX_IMPORT_ID
+            val info = readArchive(file, files.calendar.today(), maxId = maxId)
             val preview = manager.exclusive(session) {
                 val db = session.connection
                 val version = db.versionInfo()
                 BackupPreview(token, info, version.id, version.revision, db.counts())
             }
-            pending[token] = Pending(preview, Snapshot(file, info, hash))
+            pending[token] = Pending(preview, Snapshot(file, info, hash), maxId)
             return preview
         } finally {
             if (!pending.containsKey(token)) file.delete()
@@ -110,18 +111,20 @@ internal class BookTransfers(
                 val fixed = pending.remove(preview.token) ?: throw Rejected(AppError.INVALID_BACKUP)
                 try {
                     require(fixed.preview == preview)
-                    stage(handle.session, preview, fixed.snapshot)
+                    stage(handle.session, fixed)
                 } finally {
                     fixed.snapshot.file.delete()
                 }
             }
         }
 
-    private suspend fun stage(session: LedgerSession, preview: BackupPreview, fixed: Snapshot) {
+    private suspend fun stage(session: LedgerSession, pending: Pending) {
+        val fixed = pending.snapshot
+        val preview = pending.preview
         val file = files.temporary()
         try {
             require(fixed.file.length() <= MAX_ARCHIVE && fixed.file.sha256() == fixed.hash)
-            val stage = ImportStage(file, preview.source)
+            val stage = ImportStage(file, preview.source, pending.maxId)
             stage.prepare(fixed.file, files.calendar.today())
             currentCoroutineContext().ensureActive()
             coordinator.paused { commit(session, preview, stage) }

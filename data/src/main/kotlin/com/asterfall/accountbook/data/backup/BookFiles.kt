@@ -49,7 +49,8 @@ internal class BookFiles(
         if (!file.isFile) throw Rejected(AppError.RECOVERY_MISSING)
         val digest = key.substringAfter('_')
         require(file.length() <= MAX_ARCHIVE && file.sha256() == digest)
-        return Snapshot(file, readArchive(file, calendar.today()), digest)
+        val info = readArchive(file, calendar.today(), maxId = MAX_ARCHIVE_ID)
+        return Snapshot(file, info, digest)
     }
 
     suspend fun createRecovery(session: LedgerSession): String {
@@ -68,7 +69,7 @@ internal class BookFiles(
     private suspend fun capture(session: LedgerSession, file: File): Snapshot {
         val source = DatabaseSnapshot(session.connection, currentCoroutineContext())
         val info = source.write(file, Instant.ofEpochMilli(calendar.nowMillis()))
-        require(readArchive(file, calendar.today()) == info)
+        require(readArchive(file, calendar.today(), maxId = MAX_ARCHIVE_ID) == info)
         return Snapshot(file, info, file.sha256())
     }
 
@@ -100,7 +101,7 @@ internal class BookFiles(
         return try {
             val hash = documents.open(document.uri).use { it.freeze(local) }
             if (hash != document.hash) throw IOException()
-            readArchive(local, calendar.today())
+            readArchive(local, calendar.today(), maxId = MAX_ARCHIVE_ID)
         } finally {
             local.delete()
         }

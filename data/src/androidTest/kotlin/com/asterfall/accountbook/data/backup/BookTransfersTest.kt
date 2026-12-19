@@ -2,6 +2,7 @@ package com.asterfall.accountbook.data.backup
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.LedgerSessionManager
+import com.asterfall.accountbook.data.database.RoomCategoryRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
@@ -13,6 +14,7 @@ import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupNames
+import com.asterfall.accountbook.domain.repository.CategorySaveResult
 import com.asterfall.accountbook.domain.repository.CopyState
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
@@ -190,18 +192,80 @@ class BookTransfersTest {
     }
 
     @Test
-    fun exhaustedLocalSequenceRollsBackNormalReplacement() = fixture { handle ->
+    fun replacementResetsExhaustedSequenceEvenForEmptyTable() = fixture { handle ->
         transfers.export(handle, "empty").success()
         transactions.add(handle, entry).success()
         manager.write(handle.session) {
             it.execSQL("UPDATE sqlite_sequence SET seq=${Long.MAX_VALUE} WHERE name='transactions'")
         }
-        val before = handle.session.connection.versionInfo()
-        val preview = transfers.preview(handle, "empty").success()
-        assertTrue(transfers.replace(handle, preview) is AppResult.Failure)
-        assertFalse(handle.isReplaced)
-        assertEquals(before, handle.session.connection.versionInfo())
-        assertEquals(1L, handle.session.connection.counts().expense)
+        val restored = replaceFrom(handle, "empty")
+        assertEquals(1L, transactions.add(restored, entry).success())
+    }
+
+    private suspend fun replaceFrom(handle: LedgerHandle, uri: String?): LedgerHandle {
+        val preview = transfers.preview(handle, uri).success()
+        transfers.replace(handle, preview).success()
+        return (handle.events.first() as LedgerSessionEvent.Replaced).newHandle
+    }
+
+    @Test
+    fun boundaryImportSupportsWritesBackupsAndBothRecoveryDirections() = fixture { handle ->
+        val categories = RoomCategoryRepository(manager)
+        transactions.add(handle, entry).success()
+        val db = handle.session.connection
+        val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
+        val source = object : BookSource {
+            override fun categories(accept: (CategoryEntity) -> Unit) {
+                snapshot.categories { accept(if (it.id == 2L) it.copy(id = MAX_IMPORT_ID) else it) }
+            }
+
+            override fun transactions(accept: (TransactionEntity) -> Unit) {
+                snapshot.transactions { accept(it.copy(id = MAX_IMPORT_ID)) }
+            }
+        }
+        val file = temp.newFile()
+        writeArchive(file, source, BackupInfo(clock.instant(), 0, db.counts()))
+        docs.write("boundary", file)
+        val high = replaceFrom(handle, "boundary")
+        repeat(10) {
+            assertEquals(MAX_IMPORT_ID + it + 1, transactions.add(high, entry).success())
+        }
+        assertEquals(
+            CategorySaveResult.Saved(MAX_IMPORT_ID + 1),
+            categories.create(high, TransactionType.EXPENSE, "高位测试", "meal")
+        )
+        transfers.export(high, "high").success()
+        assertEquals(AppResult.Failure(AppError.INVALID_BACKUP), transfers.preview(high, "high"))
+        copies.configure("tree").success()
+        withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
+        copies.configure(null).success()
+        val low = replaceFrom(high, null)
+        assertEquals(2L, transactions.add(low, entry).success())
+        assertEquals(
+            CategorySaveResult.Saved(40L),
+            categories.create(low, TransactionType.EXPENSE, "普通测试", "meal")
+        )
+        val again = replaceFrom(low, null)
+        assertEquals(MAX_IMPORT_ID + 11, transactions.add(again, entry).success())
+    }
+
+    @Test
+    fun insertsAboveArchiveLimitRollBackBothTablesAndRevision() = fixture { handle ->
+        transactions.add(handle, entry).success()
+        val db = handle.session.connection
+        manager.write(handle.session) {
+            it.execSQL("UPDATE sqlite_sequence SET seq=$MAX_ARCHIVE_ID")
+        }
+        val version = db.versionInfo()
+        val counts = db.counts()
+        assertEquals(AppResult.Failure(AppError.WRITE_FAILED), transactions.add(handle, entry))
+        val categories = RoomCategoryRepository(manager)
+        assertEquals(
+            CategorySaveResult.Failed(AppError.WRITE_FAILED),
+            categories.create(handle, TransactionType.EXPENSE, "越界测试", "meal")
+        )
+        assertEquals(version, db.versionInfo())
+        assertEquals(counts, db.counts())
     }
 
     @Test

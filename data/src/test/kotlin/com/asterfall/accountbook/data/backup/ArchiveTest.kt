@@ -129,20 +129,40 @@ class ArchiveTest {
         }
     }
 
+    private fun withPrimaryKey(entry: String, value: Long): File {
+        val good = entries()
+        val id = if (entry == CATEGORIES) 3 else 1
+        val rows = good.getValue(entry)
+        val changed = rows.replace("\"id\":$id", "\"id\":$value")
+        val manifest = good.getValue(MANIFEST).replace(hash(rows), hash(changed))
+        return zip(good + (MANIFEST to manifest) + (entry to changed))
+    }
+
     @Test
     fun bothPrimaryKeysMustBePositiveAndLeaveRoomForAutoIncrement() {
-        val good = entries()
-        for ((entry, id) in listOf(CATEGORIES to 3, TRANSACTIONS to 1)) {
-            val rows = good.getValue(entry)
-            for (value in listOf(-1L, 0L, Long.MAX_VALUE, Long.MAX_VALUE - 1)) {
-                val changed = rows.replace("\"id\":$id", "\"id\":$value")
-                val manifest = good.getValue(MANIFEST).replace(hash(rows), hash(changed))
-                val file = zip(good + (MANIFEST to manifest) + (entry to changed))
-                if (value == Long.MAX_VALUE - 1) {
-                    assertEquals(info, readArchive(file, day))
-                } else {
-                    assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
-                }
+        assertEquals(Long.MAX_VALUE / 2, MAX_IMPORT_ID)
+        val invalid = listOf(-1L, 0L, MAX_IMPORT_ID + 1, Long.MAX_VALUE - 1, Long.MAX_VALUE)
+        for (entry in listOf(CATEGORIES, TRANSACTIONS)) {
+            assertEquals(info, readArchive(withPrimaryKey(entry, MAX_IMPORT_ID), day))
+            for (value in invalid) {
+                val file = withPrimaryKey(entry, value)
+                assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+            }
+        }
+    }
+
+    @Test
+    fun localArchivesAcceptPostImportIdsButKeepTheirOwnReserve() {
+        assertEquals(Long.MAX_VALUE - 1_000_000_000L, MAX_ARCHIVE_ID)
+        for (entry in listOf(CATEGORIES, TRANSACTIONS)) {
+            for (id in listOf(MAX_IMPORT_ID + 10, MAX_ARCHIVE_ID)) {
+                val file = withPrimaryKey(entry, id)
+                assertEquals(info, readArchive(file, day, maxId = MAX_ARCHIVE_ID))
+                assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+            }
+            val overflow = withPrimaryKey(entry, MAX_ARCHIVE_ID + 1)
+            assertThrows(IllegalArgumentException::class.java) {
+                readArchive(overflow, day, maxId = MAX_ARCHIVE_ID)
             }
         }
     }

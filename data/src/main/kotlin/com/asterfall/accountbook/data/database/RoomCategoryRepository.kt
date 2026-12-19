@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.data.database
 
+import com.asterfall.accountbook.data.backup.MAX_ARCHIVE_ID
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -55,7 +56,10 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
             return CategoryRules.duplicate(match.model())
         }
         val saved = if (creating) {
-            dao.insert(row).also { advance() }
+            dao.insert(row).also {
+                if (it > MAX_ARCHIVE_ID) throw Rejected(AppError.WRITE_FAILED)
+                advance()
+            }
         } else {
             advance(dao.rename(row.id, row.name, row.normalizedName))
             row.id
