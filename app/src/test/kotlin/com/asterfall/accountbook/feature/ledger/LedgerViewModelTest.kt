@@ -8,6 +8,7 @@ import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.TransactionRepository
+import com.asterfall.accountbook.domain.repository.UpdateTransaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
@@ -47,6 +48,10 @@ class LedgerViewModelTest {
         override suspend fun open() = AppResult.Success<LedgerHandle>(this)
         override suspend fun close() = Unit
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction) = error("unexpected")
+        override suspend fun getById(handle: LedgerHandle, id: Long) = error("unexpected")
+        override suspend fun delete(handle: LedgerHandle, id: Long) = error("unexpected")
+        override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
+            error("unexpected")
         override fun pages(handle: LedgerHandle, range: MonthRange) =
             emptyFlow<PagingData<Transaction>>()
         override fun names(handle: LedgerHandle, categoryId: Long) = emptyFlow<List<String>>()

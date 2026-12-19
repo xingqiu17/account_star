@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.ui.component
 
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
 
 object CategoryIconCatalog {
     private val icons = mapOf(
@@ -45,7 +46,7 @@ object CategoryIconCatalog {
         "other_income" to R.drawable.ic_category_other_income
     )
 
-    val keys: Set<String> get() = icons.keys
+    val keys: Set<String> = icons.keys.also { require(it == CategoryIconKeys.all) }
 
     fun drawable(key: String): Int? = icons[key]
 }

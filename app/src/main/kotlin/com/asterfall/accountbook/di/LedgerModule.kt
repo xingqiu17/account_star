@@ -2,14 +2,22 @@ package com.asterfall.accountbook.di
 
 import android.content.Context
 import com.asterfall.accountbook.data.database.LedgerSessionManager
-import com.asterfall.accountbook.data.database.RoomLedgerRepository
+import com.asterfall.accountbook.data.database.RoomCategoryRepository
+import com.asterfall.accountbook.data.database.RoomLedgerAccess
+import com.asterfall.accountbook.data.database.RoomStatisticsRepository
+import com.asterfall.accountbook.data.database.RoomTransactionRepository
+import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
+import com.asterfall.accountbook.domain.repository.SettingsRepository
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.TransactionRepository
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -33,20 +41,37 @@ object LedgerModule {
 
     @Provides
     @Singleton
-    fun repository(manager: LedgerSessionManager, calendar: LedgerCalendar) =
-        RoomLedgerRepository(manager, calendar)
+    fun settings(@ApplicationContext context: Context): SettingsRepository =
+        DataStoreSettingsRepository(context)
 
     @Provides
-    fun access(repository: RoomLedgerRepository): LedgerAccess = repository
+    fun access(manager: LedgerSessionManager): LedgerAccess = RoomLedgerAccess(manager)
 
     @Provides
-    fun categories(repository: RoomLedgerRepository): CategoryRepository = repository
+    fun categories(manager: LedgerSessionManager): CategoryRepository =
+        RoomCategoryRepository(manager)
 
     @Provides
-    fun transactions(repository: RoomLedgerRepository): TransactionRepository = repository
+    fun transactions(
+        manager: LedgerSessionManager,
+        calendar: LedgerCalendar
+    ): TransactionRepository = RoomTransactionRepository(manager, calendar)
 
     @Provides
-    fun statistics(repository: RoomLedgerRepository): StatisticsRepository = repository
+    fun statistics(): StatisticsRepository = RoomStatisticsRepository()
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object MaintenanceModule {
+    @Provides
+    fun delete(repository: TransactionRepository) = DeleteTransactionUseCase(repository)
+
+    @Provides
+    fun saveCategory(repository: CategoryRepository) = SaveCategoryUseCase(repository)
+
+    @Provides
+    fun enable(repository: CategoryRepository) = SetCategoryEnabledUseCase(repository)
 
     @Provides
     fun observe(transactions: TransactionRepository, stats: StatisticsRepository) =

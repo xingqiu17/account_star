@@ -1,7 +1,7 @@
 package com.asterfall.accountbook.feature.ledger
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -42,6 +41,7 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -120,7 +120,7 @@ internal fun Retry(message: Int, retry: () -> Unit) {
 
 @Composable
 internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
-    val end = if (isSystemInDarkTheme()) Color(0xFF4C381D) else Color(0xFFFFD477)
+    val end = LocalAccountBookColors.current.headerEnd
     val brush = Brush.verticalGradient(listOf(headerColor, end))
     Column(
         Modifier.fillMaxWidth()
@@ -222,12 +222,12 @@ private fun DailyAmount(label: Int, fen: Long) {
 }
 
 @Composable
-internal fun LedgerDetail(row: Transaction, compact: Boolean) {
+internal fun LedgerDetail(row: Transaction, compact: Boolean, edit: (Long) -> Unit) {
     val income = row.category.type == TransactionType.INCOME
     val amount = remember(row.amount, row.category.type) {
         AmountRules.detail(row.amount, row.category.type)
     }
-    val green = if (isSystemInDarkTheme()) Color(0xFF8CD8B9) else Color(0xFF126B52)
+    val green = LocalAccountBookColors.current.income
     val ink = if (income) green else MaterialTheme.colorScheme.onSurface
     val spoken = stringResource(
         R.string.row_spoken,
@@ -238,7 +238,8 @@ internal fun LedgerDetail(row: Transaction, compact: Boolean) {
         AmountRules.display(row.amount.fen)
     )
     Box(
-        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken }
+        Modifier.fillMaxWidth().clickable { edit(row.id) }
+            .clearAndSetSemantics { contentDescription = spoken }
             .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
         val stacked = compact || amount.length > 12
@@ -273,6 +274,6 @@ internal fun LedgerDetail(row: Transaction, compact: Boolean) {
     }
     HorizontalDivider(
         Modifier.padding(horizontal = 20.dp),
-        color = MaterialTheme.colorScheme.outlineVariant
+        color = LocalAccountBookColors.current.divider
     )
 }

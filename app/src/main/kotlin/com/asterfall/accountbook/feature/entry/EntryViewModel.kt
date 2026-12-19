@@ -3,6 +3,7 @@ package com.asterfall.accountbook.feature.entry
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -12,7 +13,9 @@ import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.NameRules
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.EntryDraft
+import com.asterfall.accountbook.domain.usecase.ledger.EntryMode
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
@@ -23,22 +26,26 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
-internal enum class SaveIntent { RETURN, NEXT }
+internal enum class SaveIntent { RETURN, NEXT, DELETE }
 
 internal data class EntryUiState(
     val baseline: EntryDraft,
     val draft: EntryDraft = baseline,
+    val mode: EntryMode = EntryMode.Create,
+    val original: Transaction? = null,
     val categories: List<Category>? = null,
     val names: List<String> = emptyList(),
     val saving: Boolean = false,
     val retry: SaveIntent? = null,
     val error: AppError? = null,
     val completed: YearMonth? = null,
+    val deleted: Boolean = false,
     val notice: YearMonth? = null,
     val fault: AppError? = null
 ) {
     val dirty get() = draft != baseline
-    val locked get() = saving || completed != null || fault != null
+    val waiting get() = mode is EntryMode.Edit && original == null
+    val locked get() = waiting || saving || completed != null || deleted || fault != null
 }
 
 @HiltViewModel
@@ -46,6 +53,7 @@ internal class EntryViewModel @Inject constructor(
     private val categories: CategoryRepository,
     private val transactions: TransactionRepository,
     private val save: SaveTransactionUseCase,
+    private val delete: DeleteTransactionUseCase,
     calendar: LedgerCalendar
 ) : ViewModel() {
     val state = MutableStateFlow(EntryUiState(EntryDraft(calendar.today())))
@@ -53,13 +61,26 @@ internal class EntryViewModel @Inject constructor(
     private var handle: LedgerHandle? = null
     private var namesJob: Job? = null
 
-    fun attach(session: LedgerHandle) {
+    fun attach(session: LedgerHandle, mode: EntryMode = EntryMode.Create) {
         if (handle != null) return
         handle = session
+        state.value = current.copy(mode = mode)
         viewModelScope.launch {
             categories.enabled(session)
                 .catch { state.value = current.copy(fault = AppError.LEDGER_UNAVAILABLE) }
                 .collect { state.value = current.copy(categories = it) }
+        }
+        if (mode is EntryMode.Edit) {
+            viewModelScope.launch {
+                when (val result = transactions.getById(session, mode.id)) {
+                    is AppResult.Failure -> state.value = current.failed(null, result.error)
+
+                    is AppResult.Success -> {
+                        state.value = current.loaded(result.data)
+                        category(result.data.category.id)
+                    }
+                }
+            }
         }
     }
 
@@ -105,9 +126,7 @@ internal class EntryViewModel @Inject constructor(
                 transactions.names(session, id)
                     .catch { emit(emptyList()) }
                     .collect {
-                        if (current.draft.categoryId ==
-                            id
-                        ) {
+                        if (current.draft.categoryId == id) {
                             state.value = current.copy(names = it)
                         }
                     }
@@ -115,7 +134,6 @@ internal class EntryViewModel @Inject constructor(
         }
     }
 
-    // 所有事件在主线程串行处理。发起协程前锁定快照，旋转和交替点击都不能再提交。
     fun submit(intent: SaveIntent, browsing: YearMonth) {
         val session = handle ?: return
         val snapshot = current
@@ -123,25 +141,19 @@ internal class EntryViewModel @Inject constructor(
         val action = snapshot.retry ?: intent
         state.value = snapshot.copy(saving = true, error = null)
         viewModelScope.launch {
-            when (val result = save(session, snapshot.draft)) {
-                is AppResult.Failure -> state.value = current.failed(action, result.error)
-                is AppResult.Success -> saved(action, browsing)
+            val result = if (action == SaveIntent.DELETE) {
+                delete(session, requireNotNull(snapshot.original).id)
+            } else {
+                save(session, snapshot.draft, snapshot.mode, snapshot.original?.updatedAt)
             }
-        }
-    }
+            when (result) {
+                is AppResult.Failure -> state.value = current.failed(action, result.error)
 
-    private fun saved(intent: SaveIntent, browsing: YearMonth) {
-        val draft = current.draft
-        val month = YearMonth.from(draft.date)
-        namesJob?.cancel()
-        state.value = if (intent == SaveIntent.RETURN) {
-            current.copy(completed = month, saving = false)
-        } else {
-            EntryUiState(
-                baseline = EntryDraft(draft.date, draft.type),
-                categories = current.categories,
-                notice = month.takeIf { it != browsing }
-            )
+                is AppResult.Success -> {
+                    namesJob?.cancel()
+                    state.value = current.saved(action, browsing)
+                }
+            }
         }
     }
 
@@ -155,14 +167,41 @@ internal fun EntryViewModel.press(key: String) {
     amount(if (key.isEmpty()) value.dropLast(1) else value + key)
 }
 
-private fun EntryUiState.failed(intent: SaveIntent, error: AppError): EntryUiState {
+private fun EntryUiState.loaded(row: Transaction): EntryUiState {
+    val initial = EntryDraft(
+        row.date,
+        row.category.type,
+        AmountRules.editText(row.amount),
+        row.name,
+        row.category.id
+    )
+    return copy(original = row, draft = initial, baseline = initial)
+}
+
+private fun EntryUiState.saved(intent: SaveIntent, browsing: YearMonth): EntryUiState {
+    val month = YearMonth.from(draft.date)
+    return when (intent) {
+        SaveIntent.DELETE -> copy(deleted = true, saving = false)
+
+        SaveIntent.RETURN -> copy(completed = month, saving = false)
+
+        SaveIntent.NEXT -> EntryUiState(
+            baseline = EntryDraft(draft.date, draft.type),
+            categories = categories,
+            notice = month.takeIf { it != browsing }
+        )
+    }
+}
+
+private fun EntryUiState.failed(intent: SaveIntent?, error: AppError): EntryUiState {
     val ready = copy(saving = false)
     return when (error) {
-        AppError.NO_SPACE, AppError.WRITE_FAILED -> ready.copy(retry = intent, error = error)
+        AppError.NO_SPACE, AppError.WRITE_FAILED ->
+            ready.copy(retry = intent?.takeUnless { it == SaveIntent.DELETE }, error = error)
 
         AppError.INVALID_NAME_CHARACTER, AppError.NAME_TOO_LONG, AppError.EMPTY_NAME,
-        AppError.INVALID_CATEGORY, AppError.INVALID_AMOUNT, AppError.INVALID_DATE ->
-            ready.copy(error = error)
+        AppError.INVALID_CATEGORY, AppError.INVALID_AMOUNT, AppError.INVALID_DATE,
+        AppError.TRANSACTION_NOT_FOUND, AppError.TRANSACTION_CONFLICT -> ready.copy(error = error)
 
         else -> ready.copy(fault = error)
     }

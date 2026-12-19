@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -25,26 +26,37 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.ThemeMode
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.usecase.ledger.EntryMode
+import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
 import com.asterfall.accountbook.feature.ledger.LedgerViewModel
 import com.asterfall.accountbook.feature.ledger.Startup
+import com.asterfall.accountbook.feature.settings.CategoryScreen
+import com.asterfall.accountbook.feature.settings.SettingsScreen
 import java.time.YearMonth
 
 @Composable
-internal fun AppNavHost(model: LedgerViewModel = hiltViewModel()) {
+internal fun AppNavHost(
+    mode: ThemeMode,
+    applyTheme: (ThemeMode) -> Unit,
+    model: LedgerViewModel = hiltViewModel()
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.followDate() }
     }
     val startup by model.startup.collectAsStateWithLifecycle()
-    val today by model.today.collectAsStateWithLifecycle()
-    val feed by model.feed.collectAsStateWithLifecycle()
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val state = startup) {
             Startup.Loading -> Text(
@@ -54,39 +66,62 @@ internal fun AppNavHost(model: LedgerViewModel = hiltViewModel()) {
 
             is Startup.Fault -> FaultScreen(state.error, model::open)
 
-            is Startup.Ready -> {
-                val nav = rememberNavController()
-                NavHost(
-                    nav,
-                    startDestination = "ledger",
-                    enterTransition = { EnterTransition.None },
-                    exitTransition = { ExitTransition.None }
-                ) {
-                    composable("ledger") {
-                        feed?.let { current ->
-                            LedgerScreen(model, current, today) {
-                                if (nav.currentDestination?.route == "ledger") {
-                                    nav.navigate("entry") { launchSingleTop = true }
-                                }
-                            }
+            is Startup.Ready -> MainRoutes(model, state.handle, mode, applyTheme)
+        }
+    }
+}
+
+@Composable
+private fun MainRoutes(
+    model: LedgerViewModel,
+    handle: LedgerHandle,
+    mode: ThemeMode,
+    applyTheme: (ThemeMode) -> Unit
+) {
+    val nav = rememberNavController()
+    val today by model.today.collectAsStateWithLifecycle()
+    val feed by model.feed.collectAsStateWithLifecycle()
+    val theme by rememberUpdatedState(mode)
+    fun manage(type: TransactionType) {
+        nav.navigate("categories/${type.name}") { launchSingleTop = true }
+    }
+    NavHost(
+        nav,
+        startDestination = "ledger",
+        enterTransition = { EnterTransition.None },
+        exitTransition = { ExitTransition.None }
+    ) {
+        composable("ledger") {
+            feed?.let { current ->
+                LedgerScreen(model, current, today, { id ->
+                    if (nav.currentDestination?.route == "ledger") {
+                        nav.navigate(if (id == null) "entry" else "entry/$id") {
+                            launchSingleTop = true
                         }
                     }
-                    composable("entry") {
-                        EntryScreen(
-                            state.handle,
-                            today,
-                            feed?.month ?: YearMonth.from(today),
-                            onFault = model::fault,
-                            onExit = { saved ->
-                                if (nav.currentDestination?.route == "entry") {
-                                    saved?.let(model::saved)
-                                    nav.popBackStack()
-                                }
-                            }
-                        )
-                    }
+                }) {
+                    SettingsScreen(theme, applyTheme) { manage(TransactionType.EXPENSE) }
                 }
             }
+        }
+        composable("categories/{type}") { destination ->
+            val type = TransactionType.valueOf(
+                requireNotNull(destination.arguments?.getString("type"))
+            )
+            CategoryScreen(handle, type, model::fault) { nav.popBackStack() }
+        }
+        val entry: @Composable (EntryMode) -> Unit = { action ->
+            val route = EntryRoute(handle, today, feed?.month ?: YearMonth.from(today), action)
+            EntryScreen(route, model::fault, { saved ->
+                if (nav.currentDestination?.route?.startsWith("entry") == true) {
+                    saved?.let(model::saved)
+                    nav.popBackStack()
+                }
+            }, ::manage)
+        }
+        composable("entry") { entry(EntryMode.Create) }
+        composable("entry/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
+            entry(EntryMode.Edit(requireNotNull(it.arguments).getLong("id")))
         }
     }
 }

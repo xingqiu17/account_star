@@ -23,12 +23,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // 每次重新打开都生成不同的会话对象，不能仅按持久库 ID 接受旧命令。
-internal class LedgerSession(
-    val id: String,
-    val database: LedgerDatabase,
-    val guard: SessionGuard,
-    val enabledTypes: Set<String>
-)
+internal class LedgerSession(val id: String, val database: LedgerDatabase, val guard: SessionGuard)
 
 class LedgerSessionManager internal constructor(
     private val context: Context,
@@ -102,12 +97,9 @@ class LedgerSessionManager internal constructor(
             .build()
         var opened = false
         try {
-            val db = room.openHelper.writableDatabase
-            val types = db.query("SELECT DISTINCT type FROM categories WHERE is_enabled=1").use {
-                buildSet { while (it.moveToNext()) add(it.getString(0)) }
-            }
+            room.openHelper.writableDatabase
             opened = true
-            return LedgerSession(id, room, guard, types)
+            return LedgerSession(id, room, guard)
         } finally {
             if (!opened) room.close()
         }

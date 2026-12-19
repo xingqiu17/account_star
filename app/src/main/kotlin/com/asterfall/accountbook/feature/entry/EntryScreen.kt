@@ -70,7 +70,6 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.TransactionType
-import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.ui.component.dateLabel
 import java.time.LocalDate
@@ -80,27 +79,46 @@ import kotlinx.coroutines.isActive
 
 @Composable
 internal fun EntryScreen(
-    handle: LedgerHandle,
-    today: LocalDate,
-    browsing: YearMonth,
+    route: EntryRoute,
     onFault: (AppError) -> Unit,
-    onExit: (YearMonth?) -> Unit
+    onExit: (YearMonth?) -> Unit,
+    manage: (TransactionType) -> Unit
 ) {
     val model: EntryViewModel = hiltViewModel()
     val state by model.state.collectAsStateWithLifecycle()
-    var picking by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var discard by rememberSaveable { mutableStateOf(false) }
-    val requester = remember { FocusRequester() }
-    val input = rememberEntryInput(requester, picking || discard || state.locked)
-    val focus = LocalFocusManager.current
-    val scroll = rememberScrollState()
-    val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(handle) { model.attach(handle) }
-    LaunchedEffect(state.completed, state.fault) {
+    LaunchedEffect(route) { model.attach(route.handle, route.mode) }
+    LaunchedEffect(state.completed, state.deleted, state.fault) {
+        if (state.deleted) onExit(null)
         state.completed?.let { onExit(it) }
         state.fault?.let(onFault)
     }
+    if (state.mode != route.mode || state.waiting) {
+        EntryLoading(state.error) { onExit(null) }
+    } else {
+        EntryForm(route, model, state, onExit, manage)
+    }
+}
+
+@Composable
+private fun EntryForm(
+    route: EntryRoute,
+    model: EntryViewModel,
+    state: EntryUiState,
+    onExit: (YearMonth?) -> Unit,
+    manage: (TransactionType) -> Unit
+) {
+    val today = route.today
+    val browsing = route.browsing
+    var picking by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var discard by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val requester = remember { FocusRequester() }
+    val modal = picking || discard || deleting
+    val input = rememberEntryInput(requester, modal || state.locked)
+    val focus = LocalFocusManager.current
+    val scroll = rememberScrollState()
+    val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.saving) {
         if (state.saving) {
             focus.clearFocus()
@@ -118,13 +136,13 @@ internal fun EntryScreen(
     }
     BackHandler { back() }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        EntryBar(state, { back() }) {
+        EntryBar(state, { back() }, { deleting = true }) {
             expanded = false
             model.type(it)
         }
         Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp)) {
             AmountField(state, requester, input::amount, model::press, model::amount)
-            CategoryGrid(state, expanded, { expanded = !expanded }, model::category)
+            CategoryGrid(state, expanded, { expanded = !expanded }, model::category, manage)
             FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
             NameField(state, input, model::name)
             Suggestions(state, model::name)
@@ -142,21 +160,18 @@ internal fun EntryScreen(
         }
     }
     if (discard) DiscardDialog({ discard = false }) { onExit(null) }
-}
-
-@Composable
-private fun SavedNotice(notice: YearMonth?, snackbar: SnackbarHostState, dismiss: () -> Unit) {
-    if (notice == null) return
-    val month = stringResource(R.string.month_label, notice.year, notice.monthValue)
-    val message = stringResource(R.string.saved_month, month)
-    LaunchedEffect(notice) {
-        snackbar.showSnackbar(message)
-        dismiss()
+    DeleteConfirmation(deleting, state.original, { deleting = false }) {
+        model.submit(SaveIntent.DELETE, browsing)
     }
 }
 
 @Composable
-private fun EntryBar(state: EntryUiState, back: () -> Unit, select: (TransactionType) -> Unit) {
+private fun EntryBar(
+    state: EntryUiState,
+    back: () -> Unit,
+    remove: () -> Unit,
+    select: (TransactionType) -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val description = stringResource(R.string.back)
     Row(
@@ -191,7 +206,9 @@ private fun EntryBar(state: EntryUiState, back: () -> Unit, select: (Transaction
                 )
             }
         }
-        Box(Modifier.size(48.dp))
+        Box(Modifier.size(48.dp)) {
+            if (state.original != null) DeleteMenu(!state.locked, remove)
+        }
     }
 }
 
@@ -235,6 +252,11 @@ private fun AmountField(
         state.error,
         AppError.INVALID_AMOUNT to R.string.amount_invalid,
         AppError.NO_SPACE to R.string.no_space
+    )
+    FieldError(
+        state.error,
+        AppError.TRANSACTION_CONFLICT to R.string.entry_conflict,
+        AppError.TRANSACTION_NOT_FOUND to R.string.entry_missing
     )
     if (state.retry != null) Text(stringResource(R.string.write_error), color = colors.error)
 }
@@ -335,15 +357,18 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
     val label = when {
         state.saving -> R.string.saving
         state.retry != null -> R.string.retry_save
+        state.original != null -> R.string.save_changes
         else -> R.string.save
     }
     Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedButton(
-            onClick = { submit(SaveIntent.NEXT) },
-            enabled = !state.locked && state.retry == null,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-        ) {
-            Text(stringResource(R.string.another), color = MaterialTheme.colorScheme.onSurface)
+        if (state.original == null) {
+            OutlinedButton(
+                onClick = { submit(SaveIntent.NEXT) },
+                enabled = !state.locked && state.retry == null,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            ) {
+                Text(stringResource(R.string.another), color = MaterialTheme.colorScheme.onSurface)
+            }
         }
         Button(
             onClick = { submit(SaveIntent.RETURN) },

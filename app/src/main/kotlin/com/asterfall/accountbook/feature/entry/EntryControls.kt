@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
@@ -61,7 +62,8 @@ internal fun CategoryGrid(
     state: EntryUiState,
     expanded: Boolean,
     toggle: () -> Unit,
-    select: (Long) -> Unit
+    select: (Long) -> Unit,
+    manage: (TransactionType) -> Unit
 ) {
     val size = LocalWindowInfo.current.containerSize
     val density = LocalDensity.current
@@ -71,8 +73,9 @@ internal fun CategoryGrid(
     val type = state.draft.type
     val selectedId = state.draft.categoryId
     val locked = state.locked
-    val categories = remember(state.categories, type) {
-        state.categories?.filter { it.type == type }
+    val enabled = remember(state.categories, type) { state.categories?.filter { it.type == type } }
+    val categories = remember(enabled, selectedId, state.original) {
+        state.gridOptions(enabled)
     }
     val lines = when {
         type == TransactionType.INCOME -> 1
@@ -92,26 +95,42 @@ internal fun CategoryGrid(
         )
 
         else -> key(type) {
-            LazyVerticalGrid(GridCells.Fixed(columns), bounds) {
+            val index = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+            LazyVerticalGrid(GridCells.Fixed(columns), bounds, rememberLazyGridState(index)) {
                 items(categories, key = { it.id }) { category ->
                     CategoryCell(
                         category,
                         category.id == selectedId,
-                        Modifier.heightIn(min = rowHeight).clickable(enabled = !locked) {
-                            select(category.id)
-                        }
+                        Modifier.heightIn(min = rowHeight)
+                            .clickable(!locked && category.isEnabled) { select(category.id) }
                     )
                 }
             }
         }
     }
-    if (type == TransactionType.EXPENSE) {
+    if (categories?.firstOrNull()?.isEnabled == false) {
+        Text(stringResource(R.string.original_disabled))
+    }
+    if (enabled?.isEmpty() == true) {
+        TextButton(onClick = { manage(type) }, enabled = !locked) {
+            Text(stringResource(R.string.manage_categories))
+        }
+    } else if (type == TransactionType.EXPENSE) {
         TextButton(onClick = toggle, modifier = Modifier.fillMaxWidth(), enabled = !locked) {
             Text(
                 stringResource(if (expanded) R.string.collapse else R.string.expand),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+    }
+}
+
+internal fun EntryUiState.gridOptions(enabled: List<Category>?): List<Category>? {
+    val previous = original?.category?.takeIf { it.id == draft.categoryId }
+    return if (enabled != null && previous != null && enabled.none { it.id == previous.id }) {
+        listOf(previous.copy(isEnabled = false)) + enabled
+    } else {
+        enabled
     }
 }
 

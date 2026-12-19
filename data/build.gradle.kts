@@ -42,6 +42,7 @@ kotlin {
 dependencies {
     implementation(project(":domain"))
     implementation(libs.coroutines.android)
+    implementation(libs.datastore.preferences)
     implementation(libs.room.runtime)
     implementation(libs.room.paging)
     implementation(libs.paging.common)
