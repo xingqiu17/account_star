@@ -208,37 +208,59 @@ class BookTransfersTest {
         return (handle.events.first() as LedgerSessionEvent.Replaced).newHandle
     }
 
-    @Test
-    fun boundaryImportSupportsWritesBackupsAndBothRecoveryDirections() = fixture { handle ->
-        val categories = RoomCategoryRepository(manager)
+    private suspend fun importBoundary(handle: LedgerHandle): LedgerHandle {
         transactions.add(handle, entry).success()
         val db = handle.session.connection
         val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
         val source = object : BookSource {
             override fun categories(accept: (CategoryEntity) -> Unit) {
-                snapshot.categories { accept(if (it.id == 2L) it.copy(id = MAX_IMPORT_ID) else it) }
+                snapshot.categories { accept(if (it.id == 1L) it.copy(id = MAX_RECORD_ID) else it) }
             }
 
             override fun transactions(accept: (TransactionEntity) -> Unit) {
-                snapshot.transactions { accept(it.copy(id = MAX_IMPORT_ID)) }
+                snapshot.transactions {
+                    accept(it.copy(id = MAX_RECORD_ID, categoryId = MAX_RECORD_ID))
+                }
             }
         }
         val file = temp.newFile()
         writeArchive(file, source, BackupInfo(clock.instant(), 0, db.counts()))
         docs.write("boundary", file)
-        val high = replaceFrom(handle, "boundary")
-        repeat(10) {
-            assertEquals(MAX_IMPORT_ID + it + 1, transactions.add(high, entry).success())
+        return replaceFrom(handle, "boundary")
+    }
+
+    @Test
+    fun boundaryImportSupportsWritesExportReimportAndRecovery() = fixture { handle ->
+        val high = importBoundary(handle)
+        val categories = RoomCategoryRepository(manager)
+        suspend fun append(target: LedgerHandle, number: Long) {
+            // 原类别 1 已移到上限，2..39 仍被占用。
+            val id = if (number == 1L) 1L else number + 38
+            assertEquals(
+                CategorySaveResult.Saved(id),
+                categories.create(target, TransactionType.EXPENSE, "新增$number", "meal")
+            )
+            assertEquals(number, transactions.add(target, entry.copy(categoryId = id)).success())
         }
-        assertEquals(
-            CategorySaveResult.Saved(MAX_IMPORT_ID + 1),
-            categories.create(high, TransactionType.EXPENSE, "高位测试", "meal")
-        )
+        for (number in 1L..10L) append(high, number)
         transfers.export(high, "high").success()
-        assertEquals(AppResult.Failure(AppError.INVALID_BACKUP), transfers.preview(high, "high"))
         copies.configure("tree").success()
         withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
         copies.configure(null).success()
+        val imported = replaceFrom(high, "high")
+        val original = transactions.getById(imported, MAX_RECORD_ID).success()
+        assertEquals(MAX_RECORD_ID, original.category.id)
+        assertEquals(48L, transactions.getById(imported, 10L).success().category.id)
+        append(imported, 11L)
+        val recovered = replaceFrom(imported, null)
+        assertEquals(original, transactions.getById(recovered, MAX_RECORD_ID).success())
+        append(recovered, 11L)
+    }
+
+    @Test
+    fun restoringOrdinaryBookResumesNormalAutoIncrement() = fixture { handle ->
+        val categories = RoomCategoryRepository(manager)
+        val high = importBoundary(handle)
         val low = replaceFrom(high, null)
         assertEquals(2L, transactions.add(low, entry).success())
         assertEquals(
@@ -246,26 +268,21 @@ class BookTransfersTest {
             categories.create(low, TransactionType.EXPENSE, "普通测试", "meal")
         )
         val again = replaceFrom(low, null)
-        assertEquals(MAX_IMPORT_ID + 11, transactions.add(again, entry).success())
+        val linked = entry.copy(categoryId = MAX_RECORD_ID)
+        assertEquals(1L, transactions.add(again, linked).success())
     }
 
     @Test
-    fun insertsAboveArchiveLimitRollBackBothTablesAndRevision() = fixture { handle ->
-        transactions.add(handle, entry).success()
-        val db = handle.session.connection
+    fun reachingLimitSwitchesToGapsWithoutReopening() = fixture { handle ->
         manager.write(handle.session) {
-            it.execSQL("UPDATE sqlite_sequence SET seq=$MAX_ARCHIVE_ID")
+            it.execSQL("DELETE FROM sqlite_sequence WHERE name='transactions'")
+            it.execSQL(
+                "INSERT INTO sqlite_sequence(name,seq) VALUES('transactions',${MAX_RECORD_ID - 2})"
+            )
         }
-        val version = db.versionInfo()
-        val counts = db.counts()
-        assertEquals(AppResult.Failure(AppError.WRITE_FAILED), transactions.add(handle, entry))
-        val categories = RoomCategoryRepository(manager)
-        assertEquals(
-            CategorySaveResult.Failed(AppError.WRITE_FAILED),
-            categories.create(handle, TransactionType.EXPENSE, "越界测试", "meal")
-        )
-        assertEquals(version, db.versionInfo())
-        assertEquals(counts, db.counts())
+        for (id in listOf(MAX_RECORD_ID - 1, MAX_RECORD_ID, 1L, 2L)) {
+            assertEquals(id, transactions.add(handle, entry).success())
+        }
     }
 
     @Test

@@ -26,15 +26,11 @@ private const val SWITCH = """UPDATE ledger_metadata SET recovery_key=?, revisio
     WHERE id=1 AND ledger_id=? AND revision=? AND revision < 9223372036854775807"""
 
 // 只在校验阶段解压。事务内按固定字段顺序逐行读取私有暂存，复用编译语句，保留原始 ID。
-internal class ImportStage(
-    private val file: File,
-    private val source: BackupInfo,
-    private val maxId: Long
-) {
+internal class ImportStage(private val file: File, private val source: BackupInfo) {
     private val totals = StageTotals()
     fun prepare(archive: File, today: LocalDate) {
         DataOutputStream(file.outputStream().buffered()).use { output ->
-            require(readArchive(archive, today, StageWriter(output, totals), maxId) == source)
+            require(readArchive(archive, today, StageWriter(output, totals)) == source)
         }
     }
 
@@ -64,7 +60,7 @@ internal class ImportStage(
                 SELECT 'categories',COALESCE(MAX(id),0) FROM categories
                 UNION ALL SELECT 'transactions',COALESCE(MAX(id),0) FROM transactions"""
         )
-        db.verifySequences(maxId)
+        db.verifySequences()
         verify(db)
     }
 

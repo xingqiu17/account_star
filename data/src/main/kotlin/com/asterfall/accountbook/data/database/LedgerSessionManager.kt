@@ -33,6 +33,8 @@ internal class LedgerSession(
     val database: LedgerDatabase,
     val guard: SessionGuard
 ) {
+    val transactionIds = RecordIds("transactions")
+    val categoryIds = RecordIds("categories")
     val replacement = MutableStateFlow<RoomHandle?>(null)
     val connection get() = database.openHelper.readableDatabase
 }

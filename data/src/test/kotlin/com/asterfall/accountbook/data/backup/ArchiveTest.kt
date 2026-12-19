@@ -139,11 +139,11 @@ class ArchiveTest {
     }
 
     @Test
-    fun bothPrimaryKeysMustBePositiveAndLeaveRoomForAutoIncrement() {
-        assertEquals(Long.MAX_VALUE / 2, MAX_IMPORT_ID)
-        val invalid = listOf(-1L, 0L, MAX_IMPORT_ID + 1, Long.MAX_VALUE - 1, Long.MAX_VALUE)
+    fun bothPrimaryKeysUseTheSameInclusiveRecordLimit() {
+        assertEquals(Long.MAX_VALUE - 1, MAX_RECORD_ID)
+        val invalid = listOf(-1L, 0L, Long.MAX_VALUE)
         for (entry in listOf(CATEGORIES, TRANSACTIONS)) {
-            assertEquals(info, readArchive(withPrimaryKey(entry, MAX_IMPORT_ID), day))
+            assertEquals(info, readArchive(withPrimaryKey(entry, MAX_RECORD_ID), day))
             for (value in invalid) {
                 val file = withPrimaryKey(entry, value)
                 assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
@@ -152,19 +152,37 @@ class ArchiveTest {
     }
 
     @Test
-    fun localArchivesAcceptPostImportIdsButKeepTheirOwnReserve() {
-        assertEquals(Long.MAX_VALUE - 1_000_000_000L, MAX_ARCHIVE_ID)
-        for (entry in listOf(CATEGORIES, TRANSACTIONS)) {
-            for (id in listOf(MAX_IMPORT_ID + 10, MAX_ARCHIVE_ID)) {
-                val file = withPrimaryKey(entry, id)
-                assertEquals(info, readArchive(file, day, maxId = MAX_ARCHIVE_ID))
-                assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+    fun boundaryArchiveWithGapInsertsCanBeExportedAndImportedAgain() {
+        val categories = mutableListOf<CategoryEntity>()
+        val rows = mutableListOf<TransactionEntity>()
+        val book = object : BookSource, BookSink {
+            override fun categories(accept: (CategoryEntity) -> Unit) = categories.forEach(accept)
+            override fun transactions(accept: (TransactionEntity) -> Unit) = rows.forEach(accept)
+            override fun category(row: CategoryEntity) {
+                categories.add(row)
             }
-            val overflow = withPrimaryKey(entry, MAX_ARCHIVE_ID + 1)
-            assertThrows(IllegalArgumentException::class.java) {
-                readArchive(overflow, day, maxId = MAX_ARCHIVE_ID)
+            override fun transaction(row: TransactionEntity) {
+                rows.add(row)
             }
         }
+        input.categories { categories.add(if (it.id == 1L) it.copy(id = MAX_RECORD_ID) else it) }
+        input.transactions { rows.add(it.copy(id = MAX_RECORD_ID, categoryId = MAX_RECORD_ID)) }
+        fun roundTrip(metadata: BackupInfo) {
+            val file = temp.newFile()
+            writeArchive(file, book, metadata)
+            categories.clear()
+            rows.clear()
+            assertEquals(metadata, readArchive(file, day, book))
+        }
+        roundTrip(info)
+        for (id in 1L..10L) {
+            val category = if (id == 1L) id else id + 2
+            categories.add(categories.first().copy(id = category, name = "测试$id"))
+            rows.add(rows.first().copy(id = id, categoryId = category))
+        }
+        roundTrip(info.copy(counts = BookCounts(0, 11, 13)))
+        assertEquals(MAX_RECORD_ID, rows.single { it.id == MAX_RECORD_ID }.categoryId)
+        assertEquals(11, rows.map { it.id }.toSet().size)
     }
 
     @Test

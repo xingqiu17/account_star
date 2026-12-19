@@ -21,9 +21,7 @@ import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.ZipFile
 
-// 外部输入预留续写空间；本机归档和恢复点还需容纳导入后新增的记录。
-internal const val MAX_IMPORT_ID = Long.MAX_VALUE / 2
-internal const val MAX_ARCHIVE_ID = Long.MAX_VALUE - 1_000_000_000L
+internal const val MAX_RECORD_ID = Long.MAX_VALUE - 1
 
 private const val MIB = 1024L * 1024
 private const val MAX_TOTAL = 192 * MIB
@@ -44,12 +42,7 @@ internal interface BookSink {
     fun transaction(row: TransactionEntity)
 }
 
-internal fun readArchive(
-    file: File,
-    today: LocalDate,
-    sink: BookSink? = null,
-    maxId: Long = MAX_IMPORT_ID
-): BackupInfo {
+internal fun readArchive(file: File, today: LocalDate, sink: BookSink? = null): BackupInfo {
     bounded(file.length() <= MAX_ARCHIVE)
     return ZipFile(file).use { zip ->
         require(zip.size() == limits.size)
@@ -61,7 +54,7 @@ internal fun readArchive(
         val info = manifest.info()
         val hashes = manifest.field<Fields>("checksums")
         require(hashes.keys == setOf(CATEGORIES, TRANSACTIONS))
-        val validator = RecordValidator(today, sink, maxId)
+        val validator = RecordValidator(today, sink)
         zip.parse(CATEGORIES, hashes.field<String>(CATEGORIES)) { it.array(validator::category) }
         zip.parse(TRANSACTIONS, hashes.field<String>(TRANSACTIONS)) {
             it.array(validator::transaction)
@@ -103,11 +96,7 @@ private class SizedInput(input: InputStream, var remaining: Long) : FilterInputS
     }
 }
 
-private class RecordValidator(
-    private val today: LocalDate,
-    private val sink: BookSink?,
-    private val maxId: Long
-) {
+private class RecordValidator(private val today: LocalDate, private val sink: BookSink?) {
     private val categories = mutableMapOf<Long, TransactionType>()
     private val names = mutableSetOf<Pair<TransactionType, String>>()
     private val enabled = mutableSetOf<TransactionType>()
@@ -123,7 +112,7 @@ private class RecordValidator(
         val icon = values.field<String>("iconKey")
         val active = values.field<Boolean>("isEnabled")
         val preset = values.field<Boolean>("isPreset")
-        require(id in 1..maxId && categories.put(id, type) == null)
+        require(id in 1..MAX_RECORD_ID && categories.put(id, type) == null)
         require(icon in CategoryIconKeys.all && NameRules.category(name) is AppResult.Success)
         val normalized = NameRules.normalize(name)
         require(names.add(type to normalized))
@@ -141,7 +130,7 @@ private class RecordValidator(
         val date = values.field<String>("transactionDate")
         val created = values.field<Long>("createdAt")
         val updated = values.field<Long>("updatedAt")
-        require(id in 1..maxId && ids.add(id))
+        require(id in 1..MAX_RECORD_ID && ids.add(id))
         require(amount in 1..Money.MAX_FEN && NameRules.entry(name) is AppResult.Success)
         val day = LocalDate.parse(date)
         require(day.toString() == date && day in LedgerCalendar.FIRST_DATE..today)

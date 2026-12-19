@@ -3,7 +3,6 @@ package com.asterfall.accountbook.data.database
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.map
-import com.asterfall.accountbook.data.backup.MAX_ARCHIVE_ID
 import com.asterfall.accountbook.data.database.dao.ExpenseFilterQuery
 import com.asterfall.accountbook.data.database.dao.LedgerRow
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
@@ -48,10 +47,9 @@ class RoomTransactionRepository(
             createdAt = now,
             updatedAt = now
         )
-        database.transactions().insert(row).also {
-            if (it > MAX_ARCHIVE_ID) throw Rejected(AppError.WRITE_FAILED)
-            advance()
-        }
+        transactionIds.insert(this) { id ->
+            database.transactions().insert(if (id == 0L) row else row.copy(id = id))
+        }.also { advance() }
     }
 
     override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =

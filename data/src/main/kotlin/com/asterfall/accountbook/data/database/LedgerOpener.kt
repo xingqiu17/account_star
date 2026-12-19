@@ -6,7 +6,7 @@ import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.backup.BookVersion
 import com.asterfall.accountbook.data.backup.ImportStage
-import com.asterfall.accountbook.data.backup.MAX_IMPORT_ID
+import com.asterfall.accountbook.data.backup.MAX_RECORD_ID
 import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.LedgerSwitch
@@ -80,7 +80,7 @@ internal class LedgerOpener(private val context: Context, private val store: Act
                 WHERE is_enabled=1 AND type IN ('INCOME','EXPENSE')"""
             db.query(enabled).use { check(it.moveToFirst() && it.getInt(0) == 2) }
             stage?.verify(db)
-            db.verifySequences(MAX_IMPORT_ID)
+            db.verifySequences()
             db.checkpoint()
         } finally {
             session.database.close()
@@ -88,16 +88,16 @@ internal class LedgerOpener(private val context: Context, private val store: Act
     }
 }
 
-internal fun SupportSQLiteDatabase.verifySequences(maxSeq: Long) {
-    verifySequence("categories", maxSeq)
-    verifySequence("transactions", maxSeq)
+internal fun SupportSQLiteDatabase.verifySequences() {
+    verifySequence("categories")
+    verifySequence("transactions")
 }
 
-private fun SupportSQLiteDatabase.verifySequence(table: String, maxSeq: Long) {
+private fun SupportSQLiteDatabase.verifySequence(table: String) {
     val query = """SELECT COALESCE(MAX(id),0),
         COALESCE((SELECT seq FROM sqlite_sequence WHERE name='$table'),0) FROM $table"""
     query(query).use {
-        check(it.moveToFirst() && it.getLong(1) in it.getLong(0)..maxSeq)
+        check(it.moveToFirst() && it.getLong(1) in it.getLong(0)..MAX_RECORD_ID)
     }
 }
 
