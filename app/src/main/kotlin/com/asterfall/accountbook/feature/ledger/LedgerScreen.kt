@@ -55,6 +55,8 @@ import androidx.paging.compose.collectAsLazyPagingItems
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.feature.backup.CopyWarning
+import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.chart.ChartScreen
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
@@ -65,6 +67,7 @@ internal val headerInk @Composable get() = LocalAccountBookColors.current.header
 
 internal class MainActions(
     val handle: LedgerHandle,
+    val protection: ProtectionViewModel,
     val entry: (Long?) -> Unit,
     val search: (ExpenseFilter) -> Unit
 )
@@ -115,7 +118,7 @@ internal fun LedgerScreen(
                             ChartScreen(actions.handle, feed.month, today, actions.search)
                         } else {
                             key(feed.month.toString()) {
-                                LedgerList(feed, today, actions.entry) { model.select(feed.month) }
+                                LedgerList(feed, today, actions) { model.select(feed.month) }
                             }
                         }
                     }
@@ -149,7 +152,7 @@ private fun MonthContent(
 }
 
 @Composable
-private fun LedgerList(feed: MonthFeed, today: LocalDate, edit: (Long) -> Unit, retry: () -> Unit) {
+private fun LedgerList(feed: MonthFeed, today: LocalDate, actions: MainActions, retry: () -> Unit) {
     val listState = rememberLazyListState()
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
     val summary by feed.monthly.collectAsStateWithLifecycle()
@@ -167,7 +170,10 @@ private fun LedgerList(feed: MonthFeed, today: LocalDate, edit: (Long) -> Unit, 
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
-        item(key = "summary", contentType = "summary") { Summary(summary, retry) }
+        item(key = "summary", contentType = "summary") {
+            Summary(summary, retry)
+            CopyWarning(actions.protection)
+        }
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
         } else if (rows.isEmpty()) {
@@ -184,7 +190,7 @@ private fun LedgerList(feed: MonthFeed, today: LocalDate, edit: (Long) -> Unit, 
                 key = { rows[range.first + it].id },
                 contentType = { "detail" }
             ) { index ->
-                pages[range.first + index]?.let { LedgerDetail(it, compact, edit) }
+                pages[range.first + index]?.let { LedgerDetail(it, compact, actions.entry) }
             }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }

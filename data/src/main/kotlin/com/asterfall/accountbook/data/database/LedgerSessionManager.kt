@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteFullException
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.LedgerFault
 import com.asterfall.accountbook.data.storage.LedgerProblem
@@ -18,12 +19,23 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 // 每次重新打开都生成不同的会话对象，不能仅按持久库 ID 接受旧命令。
-internal class LedgerSession(val id: String, val database: LedgerDatabase, val guard: SessionGuard)
+internal class LedgerSession(
+    val id: String,
+    val database: LedgerDatabase,
+    val guard: SessionGuard
+) {
+    val replacement = MutableStateFlow<RoomHandle?>(null)
+    val connection get() = database.openHelper.readableDatabase
+}
 
 class LedgerSessionManager internal constructor(
     private val context: Context,
@@ -41,7 +53,51 @@ class LedgerSessionManager internal constructor(
     }
 
     private val gate = Mutex()
-    private var active: LedgerSession? = null
+
+    @Volatile private var active: LedgerSession? = null
+    internal var changed: (String, Long) -> Unit = { _, _ -> }
+
+    internal fun current(session: LedgerSession) =
+        active === session && session.guard.invalidation.value == null
+
+    internal suspend fun <T> exclusive(session: LedgerSession, block: suspend () -> T): T =
+        withContext(Dispatchers.IO) {
+            gate.withLock {
+                if (active !== session) throw LedgerFault(LedgerProblem.STALE_SESSION)
+                session.guard.checkActive()
+                if (store.inspect() != OpenPlan.Existing(session.id, pending = false)) {
+                    throw LedgerFault(LedgerProblem.MISMATCH)
+                }
+                verifyIdentity(session.connection, session.id)
+                block()
+            }
+        }
+
+    // 仅在 exclusive 内调用。预开独立连接，避免提交后开库失败或旧句柄撤销新连接。
+    internal suspend fun replaceLocked(
+        session: LedgerSession,
+        install: (SupportSQLiteDatabase) -> Unit
+    ) {
+        check(active === session && gate.isLocked)
+        val next = connect(session.id, create = false)
+        try {
+            val caller = currentCoroutineContext()
+            caller.ensureActive()
+            withContext(NonCancellable) {
+                session.database.withTransaction {
+                    install(session.connection)
+                    session.guard.checkActive()
+                    caller.ensureActive()
+                }
+                active = next
+                session.replacement.value = RoomHandle(next)
+            }
+        } finally {
+            val retired = if (active === next) session else next
+            retired.guard.revoke()
+            runCatching { retired.database.close() }
+        }
+    }
 
     internal suspend fun open(): LedgerSession = withContext(Dispatchers.IO) {
         gate.withLock {
@@ -116,13 +172,16 @@ class LedgerSessionManager internal constructor(
                 if (store.inspect() != OpenPlan.Existing(session.id, pending = false)) {
                     throw LedgerFault(LedgerProblem.MISMATCH)
                 }
-                session.database.withTransaction {
+                val before = session.connection.versionInfo().revision
+                val (value, after) = session.database.withTransaction {
                     val db = session.database.openHelper.writableDatabase
                     verifyIdentity(db, session.id)
                     val result = operation(db)
                     session.guard.checkActive()
-                    result
+                    result to db.versionInfo().revision
                 }
+                if (after != before) changed(session.id, after)
+                value
             } catch (failure: SQLiteDatabaseCorruptException) {
                 session.guard.corruption(failure)
             } catch (failure: SQLiteFullException) {
@@ -140,9 +199,10 @@ class LedgerSessionManager internal constructor(
         }
     }
 
-    suspend fun close() = withContext(Dispatchers.IO) {
+    internal suspend fun close(expected: LedgerSession? = null) = withContext(Dispatchers.IO) {
         gate.withLock {
             val session = active
+            if (expected != null && expected !== session) return@withLock
             active = null
             session?.guard?.revoke()
             session?.database?.close()

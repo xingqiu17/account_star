@@ -24,13 +24,14 @@ sealed interface LedgerSessionEvent {
 
 // 只代表本次打开，禁止跨重开沿用或根据持久标识重建。
 interface LedgerHandle {
+    val isReplaced: Boolean get() = false
     val invalidation: Flow<AppError>
     val events: Flow<LedgerSessionEvent> get() = invalidation.map { LedgerSessionEvent.Fault(it) }
 }
 
 interface LedgerAccess {
     suspend fun open(): AppResult<LedgerHandle>
-    suspend fun close()
+    suspend fun close(handle: LedgerHandle)
 }
 
 data class NewTransaction(

@@ -18,7 +18,6 @@
     <string name="backup_export">导出备份</string>
     <string name="backup_import">导入账本</string>
     <string name="backup_restore">恢复上次导入前账本</string>
-    <string name="later_backup">待 M4 开放</string>
     <string name="categories">类别管理</string>
     <string name="manage_categories">去类别管理</string>
     <string name="enabled_categories">已启用</string>

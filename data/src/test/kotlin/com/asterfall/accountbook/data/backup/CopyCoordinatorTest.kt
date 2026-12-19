@@ -1,0 +1,184 @@
+package com.asterfall.accountbook.data.backup
+
+import com.asterfall.accountbook.domain.repository.CopyState
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.result.AppError
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+private class CopyFixture :
+    CopyRecords,
+    CopySource,
+    LedgerHandle {
+    override val invalidation = emptyFlow<AppError>()
+    var saved = CopyRecord()
+    var revision = 0L
+    var attempts = 0
+    var fail = false
+    var verified = true
+    var hold: CompletableDeferred<Unit>? = null
+    val removed = mutableListOf<String>()
+    override suspend fun read() = saved
+    override suspend fun save(record: CopyRecord) {
+        saved = record
+    }
+
+    override suspend fun version(handle: LedgerHandle) = BookVersion("book", revision, "")
+    override fun current(handle: LedgerHandle) = true
+    override fun authorize(tree: String) = tree
+    override fun verified(record: CopyRecord) = verified
+    override suspend fun write(handle: LedgerHandle, record: CopyRecord): Published {
+        val snapshot = version(handle)
+        attempts++
+        hold?.await()
+        if (fail) throw IOException()
+        return Published(DocumentRef("doc$attempts", "name$attempts", "hash"), snapshot)
+    }
+
+    override fun cleanup(tree: String, document: DocumentRef) {
+        removed.add(document.uri)
+        throw IOException()
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CopyCoordinatorTest {
+    private val source = CopyFixture()
+
+    private suspend fun TestScope.open(): CopyCoordinator {
+        val copies = CopyCoordinator(source, source, backgroundScope) { testScheduler.currentTime }
+        copies.activate(source)
+        return copies
+    }
+
+    @Test
+    fun emptyBookRotatesOnlyAfterSuccessAndKeepsOldDirectory() = runTest {
+        val copies = open()
+        copies.configure("one")
+        runCurrent()
+        assertEquals(0L, copies.status.value.syncedRevision)
+        assertNull(source.saved.previous)
+        copies.retry()
+        runCurrent()
+        assertEquals("doc1", source.saved.previous?.uri)
+        source.fail = true
+        copies.retry()
+        runCurrent()
+        assertEquals(CopyState.RETRY, copies.status.value.state)
+        assertEquals("doc2", source.saved.latest?.uri)
+        assertTrue(source.removed.isEmpty())
+        source.fail = false
+        copies.retry()
+        runCurrent()
+        assertEquals(listOf("doc1"), source.removed)
+        assertEquals(CopyState.CURRENT, copies.status.value.state)
+        copies.configure("two")
+        runCurrent()
+        assertNull(source.saved.previous)
+        copies.configure(null)
+        runCurrent()
+        assertEquals(CopyState.DISABLED, copies.status.value.state)
+        assertEquals(listOf("doc1"), source.removed)
+    }
+
+    @Test
+    fun publishesCapturedRevisionThenCatchesUpAndDrainWaits() = runTest {
+        source.revision = 42
+        val copies = open()
+        val release = CompletableDeferred<Unit>()
+        source.hold = release
+        copies.configure("one")
+        runCurrent()
+        source.revision = 43
+        copies.onLedgerChanged("book", 43)
+        var drained = false
+        val resume = CompletableDeferred<Unit>()
+        launch {
+            copies.paused {
+                drained = true
+                resume.await()
+            }
+        }
+        runCurrent()
+        assertFalse(drained)
+        release.complete(Unit)
+        runCurrent()
+        assertTrue(drained)
+        assertEquals(42L, source.saved.status.syncedRevision)
+        assertEquals(CopyState.PENDING, copies.status.value.state)
+        resume.complete(Unit)
+        runCurrent()
+        assertEquals(43L, source.saved.status.syncedRevision)
+        assertEquals("doc1", source.saved.previous?.uri)
+    }
+
+    @Test
+    fun mergeRetryAndRestartCompensation() = runTest {
+        val copies = open()
+        copies.configure("one")
+        runCurrent()
+        repeat(8) {
+            source.revision++
+            copies.onLedgerChanged("book", source.revision)
+            advanceTimeBy(2000)
+        }
+        assertEquals(2, source.attempts)
+        assertEquals(8L, source.saved.status.syncedRevision)
+        source.revision++
+        open()
+        runCurrent()
+        assertEquals(9L, source.saved.status.syncedRevision)
+        open()
+        runCurrent()
+        assertEquals(3, source.attempts)
+    }
+
+    @Test
+    fun missingLatestOnRestartKeepsPreviousAndRetriesAreBounded() = runTest {
+        val copies = open()
+        copies.configure("one")
+        runCurrent()
+        copies.retry()
+        runCurrent()
+        source.verified = false
+        val restarted = open()
+        runCurrent()
+        assertEquals("doc3", source.saved.latest?.uri)
+        assertEquals("doc1", source.saved.previous?.uri)
+        assertTrue(source.removed.isEmpty())
+        source.fail = true
+        restarted.retry()
+        advanceTimeBy(1_000_000)
+        assertEquals(CopyState.BLOCKED, restarted.status.value.state)
+        assertEquals(9, source.attempts)
+        assertEquals("doc3", source.saved.latest?.uri)
+    }
+
+    @Test
+    fun changingTargetDuringWriteCannotPublishOldResult() = runTest {
+        val copies = open()
+        val release = CompletableDeferred<Unit>()
+        source.hold = release
+        copies.configure("one")
+        runCurrent()
+        copies.configure("two")
+        release.complete(Unit)
+        runCurrent()
+        assertEquals("two", source.saved.status.directoryUri)
+        assertEquals("doc2", source.saved.latest?.uri)
+        assertNull(source.saved.previous)
+        assertTrue(source.removed.isEmpty())
+    }
+}

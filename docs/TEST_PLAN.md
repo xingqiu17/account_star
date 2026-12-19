@@ -140,3 +140,10 @@
 - `Verify-Offline.ps1 -Scope All` 最终通过，82 秒，179 项执行。JVM XML 48/48（domain 20、data 8、app 20），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20，不计为测试。Debug、两个 androidTest 包编译、Detekt 和 ktlintCheck 通过；Lint 0 错误，app 仅既有单色启动图标警告，data 无问题。
 - JVM 覆盖关键词原文校验、日期边界、类别合并与排序、趋势补零和日均、绑定参数数量与筛选谓词、300 ms 防抖和查询代次、跨日更新及选中项失效。Room v1 和导出 schema 未变。
 - 待设备：在隔离账本运行 `LedgerRepositoryTest` 新增两项 T08，核对组合筛选跨页小计、改名使分页失效、转收入后汇总刷新、图表不抵减收入。手工复测从三主页搜索、图表排行和单日跳转、编辑返回保留筛选与位置、跨北京零点、折线拖动不切月及读屏。排行历史月取完整自然月，当月上限取北京今天。
+
+## M4A 手动备份、恢复点与自动副本
+
+- 本机 `Verify-Offline.ps1 -Scope All` 通过，79 秒，179 项执行。核对 JVM XML：domain 22、data 19、app 22，共 63/63，失败、错误、跳过均为 0。Gradle SKIPPED 4、NO-SOURCE 20 不计入测试。Debug、两个 androidTest 包编译、Detekt 和 ktlintCheck 通过。Lint 0 错误，app 原有单色启动图标警告 1，data 0。
+- JVM：v1 严格解析、原始字节摘要、格式/业务错误及限额拒绝，100001 笔合成记录流式往返；空账本、合并窗口、发布中变更、暂停排空、双代轮换、旧目录保护、重试上限、缺失最新文件后的启动补偿；替换事件与迟到故障隔离、首页只重试副本、备份白名单。实际限制：压缩包 128 MiB，清单 16 KiB，类别 16 MiB / 5 万条，账目 180 MiB / 50 万条，解压总量 192 MiB。JVM 往返不等于真机性能验收。
+- 设备未运行：在隔离测试机执行 `BookTransfersTest` 四项，验证 T09 固定快照、版本冲突、恢复点失败和再次轮换、旧句柄拒写、并发导出与 T10 读回失败不轮换。另用真实 SAF 复测首次授权、重名、断电、空间不足、权限失效、关闭重选和未加密提示。恢复点及暂存在 `no_backup/ledger/` 下，副本配置为 `no_backup/copies.preferences_pb`，系统备份白名单不变。
+- 4A 只有活跃期调度与健康开库补偿。WorkManager、Q71 故障换库、Q72 日志留待 4B。

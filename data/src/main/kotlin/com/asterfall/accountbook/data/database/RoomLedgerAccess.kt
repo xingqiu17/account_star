@@ -8,12 +8,21 @@ import com.asterfall.accountbook.data.storage.LedgerProblem
 import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
 
-private class RoomHandle(val session: LedgerSession) : LedgerHandle {
+internal class RoomHandle(val session: LedgerSession) : LedgerHandle {
+    override val isReplaced get() = session.replacement.value != null
+    override val events = combine(session.replacement, session.guard.invalidation) { next, fault ->
+        val replacement = session.replacement.value ?: next
+        replacement?.let { LedgerSessionEvent.Replaced(it) }
+            ?: fault?.let { LedgerSessionEvent.Fault(it.error()) }
+    }.filterNotNull().take(1)
     override val invalidation = session.guard.invalidation.filterNotNull().map { it.error() }
 }
 
@@ -28,7 +37,7 @@ class RoomLedgerAccess(private val manager: LedgerSessionManager) : LedgerAccess
         AppResult.Failure(fault.problem.error())
     }
 
-    override suspend fun close() = manager.close()
+    override suspend fun close(handle: LedgerHandle) = manager.close(handle.session)
 }
 
 internal suspend fun <T> LedgerSession.result(block: suspend LedgerSession.() -> T) = try {
@@ -58,7 +67,7 @@ internal fun LedgerSession.advance(affected: Int = 1) {
 
 internal fun CategoryEntity.model() = Category(id, type, name, iconKey, isPreset, isEnabled)
 
-private fun LedgerProblem.error(): AppError = when (this) {
+internal fun LedgerProblem.error(): AppError = when (this) {
     LedgerProblem.INCOMPLETE, LedgerProblem.INVALID_LOCATOR -> AppError.LEDGER_INCOMPLETE
     LedgerProblem.MISMATCH -> AppError.LEDGER_MISMATCH
     LedgerProblem.UNAVAILABLE -> AppError.LEDGER_UNAVAILABLE

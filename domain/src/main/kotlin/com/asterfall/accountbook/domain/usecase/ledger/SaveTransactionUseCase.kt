@@ -45,7 +45,7 @@ class SaveTransactionUseCase(
         return when {
             amount is AppResult.Failure -> amount
 
-            id == null || id <= 0 -> AppResult.Failure(AppError.INVALID_CATEGORY)
+            id == null || id < 0 -> AppResult.Failure(AppError.INVALID_CATEGORY)
 
             name is AppResult.Failure -> name
 

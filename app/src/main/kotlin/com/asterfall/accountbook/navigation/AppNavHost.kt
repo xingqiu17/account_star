@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +40,9 @@ import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.ThemeMode
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.usecase.ledger.EntryMode
+import com.asterfall.accountbook.feature.backup.CopyScreen
+import com.asterfall.accountbook.feature.backup.ProtectionSettings
+import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -71,7 +75,9 @@ internal fun AppNavHost(
 
             is Startup.Fault -> FaultScreen(state.error, model::open)
 
-            is Startup.Ready -> MainRoutes(model, state.handle, mode, applyTheme)
+            is Startup.Ready -> key(state.sessionEpoch) {
+                MainRoutes(model, state.handle, mode, applyTheme)
+            }
         }
     }
 }
@@ -83,6 +89,8 @@ private fun MainRoutes(
     mode: ThemeMode,
     applyTheme: (ThemeMode) -> Unit
 ) {
+    val protection: ProtectionViewModel = hiltViewModel()
+    LaunchedEffect(handle) { protection.activate(handle) }
     val nav = rememberNavController()
     val today by model.today.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
@@ -98,11 +106,16 @@ private fun MainRoutes(
     ) {
         composable("ledger") {
             feed?.let { current ->
-                LedgerScreen(model, current, today, nav.actions(handle)) {
-                    SettingsScreen(theme, applyTheme) { manage(TransactionType.EXPENSE) }
+                LedgerScreen(model, current, today, nav.actions(handle, protection)) {
+                    SettingsScreen(theme, applyTheme, { manage(TransactionType.EXPENSE) }) {
+                        ProtectionSettings(protection) {
+                            nav.navigate("copies") { launchSingleTop = true }
+                        }
+                    }
                 }
             }
         }
+        composable("copies") { CopyScreen(protection) { nav.popBackStack() } }
         composable(SEARCH_ROUTE) { destination ->
             val args = requireNotNull(destination.arguments)
             val start = args.getString("start")?.takeUnless { it == "all" }?.let(LocalDate::parse)
@@ -117,11 +130,11 @@ private fun MainRoutes(
             val type = TransactionType.valueOf(
                 requireNotNull(destination.arguments?.getString("type"))
             )
-            CategoryScreen(handle, type, model::fault) { nav.popBackStack() }
+            CategoryScreen(handle, type, { model.fault(handle, it) }) { nav.popBackStack() }
         }
         val entry: @Composable (EntryMode) -> Unit = { action ->
             val route = EntryRoute(handle, today, feed?.month ?: YearMonth.from(today), action)
-            EntryScreen(route, model::fault, { saved ->
+            EntryScreen(route, { model.fault(handle, it) }, { saved ->
                 if (nav.currentDestination?.route?.startsWith("entry") == true) {
                     if (nav.previousBackStackEntry?.destination?.route == "ledger") {
                         saved?.let(model::saved)
@@ -139,20 +152,22 @@ private fun MainRoutes(
 
 private const val SEARCH_ROUTE = "search/{start}/{end}/{category}"
 
-private fun NavHostController.actions(handle: LedgerHandle) = MainActions(
-    handle,
-    entry = { id ->
-        if (currentDestination?.route == "ledger") {
-            navigate(if (id == null) "entry" else "entry/$id") { launchSingleTop = true }
+private fun NavHostController.actions(handle: LedgerHandle, protection: ProtectionViewModel) =
+    MainActions(
+        handle,
+        protection,
+        entry = { id ->
+            if (currentDestination?.route == "ledger") {
+                navigate(if (id == null) "entry" else "entry/$id") { launchSingleTop = true }
+            }
+        },
+        search = { filter ->
+            if (currentDestination?.route == "ledger") {
+                val category = filter.categoryIds.singleOrNull() ?: "all"
+                navigate("search/${filter.startDate ?: "all"}/${filter.endDate ?: "all"}/$category")
+            }
         }
-    },
-    search = { filter ->
-        if (currentDestination?.route == "ledger") {
-            val category = filter.categoryIds.singleOrNull() ?: "all"
-            navigate("search/${filter.startDate ?: "all"}/${filter.endDate ?: "all"}/$category")
-        }
-    }
-)
+    )
 
 @Composable
 internal fun FaultScreen(error: AppError, retry: () -> Unit) {

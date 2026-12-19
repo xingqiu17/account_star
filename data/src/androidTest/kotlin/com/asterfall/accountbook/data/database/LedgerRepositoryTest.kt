@@ -112,7 +112,7 @@ class LedgerRepositoryTest {
         val income = entry.copy(categoryId = 35, type = TransactionType.INCOME)
         assertTrue(repo.add(handle, income) is AppResult.Success)
         assertTrue(repo.add(handle, entry.copy(date = date.minusDays(1))) is AppResult.Success)
-        repo.close()
+        repo.close(handle)
         val reopened = (repo.open() as AppResult.Success).data
         assertEquals(AppResult.Failure(AppError.STALE_SESSION), repo.add(handle, entry))
         val totals = repo.monthly(reopened, range).first()

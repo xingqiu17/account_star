@@ -29,7 +29,8 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
         iconKey: String
     ) = manager.change(handle) {
         if (iconKey !in CategoryIconKeys.all) throw Rejected(AppError.INVALID_ICON)
-        save(CategoryEntity(0, type, name, NameRules.normalize(name), iconKey, false, true))
+        val row = CategoryEntity(0, type, name, NameRules.normalize(name), iconKey, false, true)
+        save(row, creating = true)
     }.outcome()
 
     override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
@@ -42,13 +43,18 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
             }
         }.outcome()
 
-    private fun LedgerSession.save(row: CategoryEntity): CategorySaveResult {
+    private fun LedgerSession.save(
+        row: CategoryEntity,
+        creating: Boolean = false
+    ): CategorySaveResult {
         val valid = NameRules.category(row.name)
         if (valid is AppResult.Failure) throw Rejected(valid.error)
         val dao = database.categories()
         val match = dao.matching(row.type, row.normalizedName)
-        if (match != null && match.id != row.id) return CategoryRules.duplicate(match.model())
-        val saved = if (row.id == 0L) {
+        if (match != null && (creating || match.id != row.id)) {
+            return CategoryRules.duplicate(match.model())
+        }
+        val saved = if (creating) {
             dao.insert(row).also { advance() }
         } else {
             advance(dao.rename(row.id, row.name, row.normalizedName))

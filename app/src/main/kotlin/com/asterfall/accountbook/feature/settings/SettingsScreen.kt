@@ -33,7 +33,12 @@ private val ThemeMode.label get() = when (this) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScreen(mode: ThemeMode, apply: (ThemeMode) -> Unit, categories: () -> Unit) {
+internal fun SettingsScreen(
+    mode: ThemeMode,
+    apply: (ThemeMode) -> Unit,
+    categories: () -> Unit,
+    protection: @Composable () -> Unit
+) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text(stringResource(R.string.settings), style = MaterialTheme.typography.headlineSmall)
@@ -41,10 +46,7 @@ internal fun SettingsScreen(mode: ThemeMode, apply: (ThemeMode) -> Unit, categor
         Setting(R.string.appearance, mode.label) { choosing = true }
         Setting(R.string.categories, action = categories)
         SectionTitle(R.string.protection)
-        Setting(R.string.backup_auto, R.string.later_backup)
-        Setting(R.string.backup_export, R.string.later_backup)
-        Setting(R.string.backup_import, R.string.later_backup)
-        Setting(R.string.backup_restore, R.string.later_backup)
+        protection()
     }
     if (choosing) {
         ModalBottomSheet(onDismissRequest = { choosing = false }) {

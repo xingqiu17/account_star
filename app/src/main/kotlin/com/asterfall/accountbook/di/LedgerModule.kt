@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.di
 
 import android.content.Context
+import com.asterfall.accountbook.data.backup.LedgerProtection
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
@@ -27,6 +28,24 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import java.time.Clock
 import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object ProtectionModule {
+    @Provides
+    @Singleton
+    fun protection(
+        @ApplicationContext context: Context,
+        manager: LedgerSessionManager,
+        calendar: LedgerCalendar
+    ) = LedgerProtection(context, manager, calendar)
+
+    @Provides
+    fun backups(protection: LedgerProtection) = protection.backups
+
+    @Provides
+    fun copies(protection: LedgerProtection) = protection.copies
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
