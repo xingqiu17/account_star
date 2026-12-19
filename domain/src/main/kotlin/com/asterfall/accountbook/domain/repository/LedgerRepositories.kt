@@ -2,6 +2,10 @@ package com.asterfall.accountbook.domain.repository
 
 import androidx.paging.PagingData
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.CategoryShare
+import com.asterfall.accountbook.domain.model.DailyExpense
+import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.ExpenseSummary
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
@@ -51,6 +55,7 @@ data class UpdateTransaction(
 }
 
 interface TransactionRepository {
+    fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter): Flow<PagingData<Transaction>>
     suspend fun getById(handle: LedgerHandle, id: Long): AppResult<Transaction>
     suspend fun update(handle: LedgerHandle, command: UpdateTransaction): AppResult<Long>
     suspend fun delete(handle: LedgerHandle, id: Long): AppResult<Unit>
@@ -88,6 +93,13 @@ interface SettingsRepository {
 }
 
 interface StatisticsRepository {
+    fun observeExpenseSummary(handle: LedgerHandle, filter: ExpenseFilter): Flow<ExpenseSummary>
+    fun observeSearchDailyTotals(
+        handle: LedgerHandle,
+        filter: ExpenseFilter
+    ): Flow<Map<LocalDate, Long>>
+    fun observeCategoryShare(handle: LedgerHandle, range: MonthRange): Flow<List<CategoryShare>>
+    fun observeDailyTrend(handle: LedgerHandle, range: MonthRange): Flow<List<DailyExpense>>
     fun monthly(handle: LedgerHandle, range: MonthRange): Flow<LedgerTotals>
     fun daily(handle: LedgerHandle, range: MonthRange): Flow<Map<LocalDate, LedgerTotals>>
 }

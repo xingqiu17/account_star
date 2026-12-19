@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.feature.ledger
 
 import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerAccess
@@ -45,6 +46,16 @@ class LedgerViewModelTest {
 
     private val store = object : TestStore {
         override val invalidation = this@LedgerViewModelTest.invalidation
+        override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeExpenseSummary(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeSearchDailyTotals(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
+        override fun observeCategoryShare(handle: LedgerHandle, range: MonthRange) =
+            error("unexpected")
+        override fun observeDailyTrend(handle: LedgerHandle, range: MonthRange) =
+            error("unexpected")
         override suspend fun open() = AppResult.Success<LedgerHandle>(this)
         override suspend fun close() = Unit
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction) = error("unexpected")

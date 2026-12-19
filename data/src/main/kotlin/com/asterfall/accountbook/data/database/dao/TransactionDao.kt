@@ -5,7 +5,9 @@ import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.RawQuery
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteQuery
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.repository.UpdateTransaction
@@ -17,7 +19,7 @@ internal data class LedgerRow(
     @Embedded(prefix = "c_") val category: CategoryEntity
 )
 
-private const val ROW_SQL = """
+internal const val ROW_SQL = """
     SELECT t.*, c.id AS c_id, c.type AS c_type, c.name AS c_name,
         c.normalized_name AS c_normalized_name, c.icon_key AS c_icon_key,
         c.is_enabled AS c_is_enabled, c.is_preset AS c_is_preset
@@ -31,6 +33,9 @@ internal const val MONTH_SQL = """
 
 @Dao
 internal interface TransactionDao {
+    @RawQuery(observedEntities = [TransactionEntity::class, CategoryEntity::class])
+    fun search(query: SupportSQLiteQuery): PagingSource<Int, LedgerRow>
+
     @Insert
     fun insert(entry: TransactionEntity): Long
 

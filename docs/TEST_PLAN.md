@@ -134,3 +134,9 @@
 - 对照 `cdbfef6`：由仅看名称焦点改为跟踪本次 IME 显隐，金额光标空值在占位前、有值在末尾。首页由逐行约束子组合和逐笔计数改为外层判断宽度、按有序快照二分日期边界。新增页按网格行数预留高度，移除默认淡入淡出，按键从最新草稿续输。
 - `Verify-Offline.ps1 -Scope All` 整改后通过，98 秒，177 项执行。JVM XML 33/33（domain 13、data 7、app 13），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 22，不计入测试。Debug、两份 androidTest 包编译、Detekt、ktlintCheck 通过；Lint 0 错误，app 1 警告、data 0 警告。
 - 未运行设备测试。上表三项交互和性能对照、M1 遗留 data 22 项与 app 5 项设备验收仍待用户实测，无帧耗时结论。
+
+## M3 检索与图表
+
+- `Verify-Offline.ps1 -Scope All` 最终通过，82 秒，179 项执行。JVM XML 48/48（domain 20、data 8、app 20），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20，不计为测试。Debug、两个 androidTest 包编译、Detekt 和 ktlintCheck 通过；Lint 0 错误，app 仅既有单色启动图标警告，data 无问题。
+- JVM 覆盖关键词原文校验、日期边界、类别合并与排序、趋势补零和日均、绑定参数数量与筛选谓词、300 ms 防抖和查询代次、跨日更新及选中项失效。Room v1 和导出 schema 未变。
+- 待设备：在隔离账本运行 `LedgerRepositoryTest` 新增两项 T08，核对组合筛选跨页小计、改名使分页失效、转收入后汇总刷新、图表不抵减收入。手工复测从三主页搜索、图表排行和单日跳转、编辑返回保留筛选与位置、跨北京零点、折线拖动不切月及读屏。排行历史月取完整自然月，当月上限取北京今天。

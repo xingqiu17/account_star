@@ -14,9 +14,11 @@ import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.TransactionRepository
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.ObserveChartsUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
 import dagger.Module
 import dagger.Provides
@@ -64,6 +66,16 @@ object LedgerModule {
 @Module
 @InstallIn(SingletonComponent::class)
 object MaintenanceModule {
+    @Provides
+    fun charts(repository: StatisticsRepository) = ObserveChartsUseCase(repository)
+
+    @Provides
+    fun search(
+        transactions: TransactionRepository,
+        stats: StatisticsRepository,
+        calendar: LedgerCalendar
+    ) = SearchExpensesUseCase(transactions, stats, calendar)
+
     @Provides
     fun delete(repository: TransactionRepository) = DeleteTransactionUseCase(repository)
 

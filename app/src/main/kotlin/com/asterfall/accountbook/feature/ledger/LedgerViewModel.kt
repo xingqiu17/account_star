@@ -33,7 +33,7 @@ internal sealed interface Load<out T> {
     data class Data<T>(val value: T) : Load<T>
 }
 
-private fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Data(it) }
+internal fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Data(it) }
     .catch { emit(Load.Failed) }
     .stateIn(scope, SharingStarted.Eagerly, Load.Loading)
 

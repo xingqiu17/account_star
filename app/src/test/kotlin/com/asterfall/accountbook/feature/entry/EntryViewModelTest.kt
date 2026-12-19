@@ -2,6 +2,7 @@ package com.asterfall.accountbook.feature.entry
 
 import androidx.paging.PagingData
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -50,6 +51,8 @@ class EntryViewModelTest {
         override val invalidation = emptyFlow<AppError>()
     }
     private val store = object : TransactionRepository {
+        override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+            error("unexpected")
         override suspend fun getById(handle: LedgerHandle, id: Long): AppResult<Transaction> {
             if (id != 1L) return AppResult.Failure(AppError.TRANSACTION_NOT_FOUND)
             val category = Category(2, TransactionType.EXPENSE, "餐饮", "meal", true, false)

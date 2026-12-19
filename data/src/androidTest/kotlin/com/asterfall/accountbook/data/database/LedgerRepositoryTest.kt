@@ -2,8 +2,11 @@ package com.asterfall.accountbook.data.database
 
 import androidx.paging.PagingSource
 import androidx.test.platform.app.InstrumentationRegistry
+import com.asterfall.accountbook.data.database.dao.ExpenseFilterQuery
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
+import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.ExpenseSummary
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
@@ -25,6 +28,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +38,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -185,6 +190,78 @@ class LedgerRepositoryTest {
         assertTrue(results.contains(AppResult.Failure(AppError.LAST_ENABLED_CATEGORY)))
         assertEquals(1, repo.enabled(h).first().count { it.type == TransactionType.INCOME })
         assertEquals(4L, manager.revision())
+    }
+
+    @Test
+    fun expenseSearchAndChartsAgreeAcrossPagesAndMonths() = fixture { repo, manager, h ->
+        val previous = date.minusDays(1)
+        val matching = entry.copy(name = "A%_")
+        repeat(12) { repo.add(h, matching) }
+        repo.add(h, matching.copy(categoryId = 2, date = previous))
+        repo.add(h, matching.copy(categoryId = 3))
+        repo.add(h, matching.copy(name = "Axx"))
+        repo.add(h, matching.copy(type = TransactionType.INCOME, categoryId = 35))
+        repo.setEnabled(h, 2, false)
+        val filter = ExpenseFilter(" a%_ ", previous, date, setOf(1, 2))
+        val dao = manager.open().database.transactions()
+        val source = dao.search(ExpenseFilterQuery(filter).rows())
+        val first = source.load(
+            PagingSource.LoadParams.Refresh(null, 10, false)
+        ) as PagingSource.LoadResult.Page
+        val next = source.load(
+            PagingSource.LoadParams.Append(requireNotNull(first.nextKey), 10, false)
+        ) as PagingSource.LoadResult.Page
+        val rows = first.data + next.data
+        assertEquals(13, rows.size)
+        assertEquals(2L, rows.last().category.id)
+        val summary = repo.observeExpenseSummary(h, filter).first()
+        assertEquals(ExpenseSummary(13, rows.sumOf { it.entry.amountFen }), summary)
+        assertEquals(
+            mapOf(date to 1200L, previous to 100L),
+            repo.observeSearchDailyTotals(h, filter).first()
+        )
+        val shares = repo.observeCategoryShare(h, range).first()
+        assertEquals(listOf(1300L, 100L), shares.map { it.amountFen })
+        assertEquals(1400L, repo.observeDailyTrend(h, range).first().single().amountFen)
+        val many = filter.copy(categoryIds = (1L..1100L).toSet())
+        assertEquals(ExpenseSummary(14, 1400), repo.observeExpenseSummary(h, many).first())
+        val invalidated = CompletableDeferred<Unit>()
+        source.registerInvalidatedCallback { invalidated.complete(Unit) }
+        repo.rename(h, 2, "新名")
+        withTimeout(5000) { invalidated.await() }
+        val refreshed = dao.search(ExpenseFilterQuery(filter).rows()).load(
+            PagingSource.LoadParams.Refresh(null, 20, false)
+        ) as PagingSource.LoadResult.Page
+        assertEquals("新名", refreshed.data.last().category.name)
+    }
+
+    @Test
+    fun activeSearchObservesExpenseBecomingIncome() = fixture { repo, _, h ->
+        repo.add(h, entry)
+        val row = (repo.getById(h, 1) as AppResult.Success).data
+        val edit =
+            UpdateTransaction(
+                1,
+                row.updatedAt,
+                row.amount,
+                35,
+                TransactionType.INCOME,
+                row.name,
+                date
+            )
+        val summary = repo.observeExpenseSummary(h, ExpenseFilter())
+        var edited = false
+        val result = withTimeout(5000) {
+            summary.first {
+                if (!edited) {
+                    assertEquals(1L, it.count)
+                    edited = true
+                    repo.update(h, edit)
+                }
+                it.count == 0L
+            }
+        }
+        assertEquals(ExpenseSummary(0, 0), result)
     }
 
     @Test

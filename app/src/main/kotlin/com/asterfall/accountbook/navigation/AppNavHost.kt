@@ -26,12 +26,14 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.ThemeMode
@@ -41,9 +43,12 @@ import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
 import com.asterfall.accountbook.feature.ledger.LedgerViewModel
+import com.asterfall.accountbook.feature.ledger.MainActions
 import com.asterfall.accountbook.feature.ledger.Startup
+import com.asterfall.accountbook.feature.search.SearchScreen
 import com.asterfall.accountbook.feature.settings.CategoryScreen
 import com.asterfall.accountbook.feature.settings.SettingsScreen
+import java.time.LocalDate
 import java.time.YearMonth
 
 @Composable
@@ -93,15 +98,19 @@ private fun MainRoutes(
     ) {
         composable("ledger") {
             feed?.let { current ->
-                LedgerScreen(model, current, today, { id ->
-                    if (nav.currentDestination?.route == "ledger") {
-                        nav.navigate(if (id == null) "entry" else "entry/$id") {
-                            launchSingleTop = true
-                        }
-                    }
-                }) {
+                LedgerScreen(model, current, today, nav.actions(handle)) {
                     SettingsScreen(theme, applyTheme) { manage(TransactionType.EXPENSE) }
                 }
+            }
+        }
+        composable(SEARCH_ROUTE) { destination ->
+            val args = requireNotNull(destination.arguments)
+            val start = args.getString("start")?.takeUnless { it == "all" }?.let(LocalDate::parse)
+            val end = args.getString("end")?.takeUnless { it == "all" }?.let(LocalDate::parse)
+            val ids = setOfNotNull(args.getString("category")?.toLongOrNull())
+            val initial = ExpenseFilter(startDate = start, endDate = end, categoryIds = ids)
+            SearchScreen(handle, initial, today, { nav.popBackStack() }) { id ->
+                if (nav.currentDestination?.route == SEARCH_ROUTE) nav.navigate("entry/$id")
             }
         }
         composable("categories/{type}") { destination ->
@@ -114,7 +123,9 @@ private fun MainRoutes(
             val route = EntryRoute(handle, today, feed?.month ?: YearMonth.from(today), action)
             EntryScreen(route, model::fault, { saved ->
                 if (nav.currentDestination?.route?.startsWith("entry") == true) {
-                    saved?.let(model::saved)
+                    if (nav.previousBackStackEntry?.destination?.route == "ledger") {
+                        saved?.let(model::saved)
+                    }
                     nav.popBackStack()
                 }
             }, ::manage)
@@ -125,6 +136,23 @@ private fun MainRoutes(
         }
     }
 }
+
+private const val SEARCH_ROUTE = "search/{start}/{end}/{category}"
+
+private fun NavHostController.actions(handle: LedgerHandle) = MainActions(
+    handle,
+    entry = { id ->
+        if (currentDestination?.route == "ledger") {
+            navigate(if (id == null) "entry" else "entry/$id") { launchSingleTop = true }
+        }
+    },
+    search = { filter ->
+        if (currentDestination?.route == "ledger") {
+            val category = filter.categoryIds.singleOrNull() ?: "all"
+            navigate("search/${filter.startDate ?: "all"}/${filter.endDate ?: "all"}/$category")
+        }
+    }
+)
 
 @Composable
 internal fun FaultScreen(error: AppError, retry: () -> Unit) {

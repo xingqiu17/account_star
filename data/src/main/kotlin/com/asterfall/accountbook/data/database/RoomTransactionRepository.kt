@@ -3,8 +3,10 @@ package com.asterfall.accountbook.data.database
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.map
+import com.asterfall.accountbook.data.database.dao.ExpenseFilterQuery
 import com.asterfall.accountbook.data.database.dao.LedgerRow
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -76,6 +78,12 @@ class RoomTransactionRepository(
         handle.session.database.transactions().names(categoryId).map { names ->
             names.map(NameRules::suggestion)
         }
+
+    override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) = Pager(
+        PagingConfig(pageSize = PAGE_SIZE, enablePlaceholders = false)
+    ) {
+        handle.session.database.transactions().search(ExpenseFilterQuery(filter).rows())
+    }.flow.map { page -> page.map { it.model() } }
 
     override fun pages(handle: LedgerHandle, range: MonthRange) = Pager(
         PagingConfig(pageSize = PAGE_SIZE, enablePlaceholders = false)

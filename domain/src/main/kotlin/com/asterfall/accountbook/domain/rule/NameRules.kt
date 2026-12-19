@@ -11,6 +11,15 @@ object NameRules {
 
     fun category(raw: String): AppResult<String> = validate(raw, CATEGORY_LIMIT)
 
+    fun searchKeyword(raw: String): AppResult<String> {
+        val result = entry(raw)
+        return if (result is AppResult.Failure && result.error != AppError.EMPTY_NAME) {
+            result
+        } else {
+            AppResult.Success(normalize(raw))
+        }
+    }
+
     private fun validate(raw: String, limit: Int): AppResult<String> = when {
         raw.codePointCount(0, raw.length) > limit -> AppResult.Failure(AppError.NAME_TOO_LONG)
 

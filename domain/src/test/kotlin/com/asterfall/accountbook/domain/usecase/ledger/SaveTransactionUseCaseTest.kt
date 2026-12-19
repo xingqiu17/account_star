@@ -2,6 +2,7 @@ package com.asterfall.accountbook.domain.usecase.ledger
 
 import androidx.paging.PagingData
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -33,6 +34,8 @@ class SaveTransactionUseCaseTest {
     private var deleted: Long? = null
     private val store =
         object : TransactionRepository {
+            override fun searchExpenses(handle: LedgerHandle, filter: ExpenseFilter) =
+                error("unexpected")
             override suspend fun getById(handle: LedgerHandle, id: Long) = error("unexpected")
             override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
                 AppResult.Success(command.id).also { updated = command }
