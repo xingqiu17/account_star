@@ -171,9 +171,12 @@
 | M3 | 20 | 8 | 20 | 48/48 |
 | M4a～M4b | 22 | 19 | 22 | 63/63 |
 | M4c | 22 | 28 | 23 | 73/73 |
-| M5 | 22 | 28 | 23 | 73/73 |
+| M5 初验 | 22 | 28 | 23 | 73/73 |
+| M5 阻塞修复复验 | 22 | 31 | 24 | 77/77 |
 
-- `Verify-Offline.ps1 -Scope All`：81 秒，179 项执行，BUILD SUCCESSFUL。按 `domain/build/test-results/test` 和 `data`、`app` 的 `build/test-results/testDebugUnitTest` XML 统计，失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20 不计为用例。Debug APK 和两份 androidTest APK 编译通过。Detekt、ktlintCheck 0 问题；Lint 0 错误，data 无警告，app 仅既有 `MonochromeLauncherIcon` 警告。
+- 阻塞修复后 `Verify-Offline.ps1 -Scope All`：80 秒，179 项执行，BUILD SUCCESSFUL。按 `domain/build/test-results/test` 和 `data`、`app` 的 `build/test-results/testDebugUnitTest` XML 统计，失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20 不计为用例。Debug APK 和两份 androidTest APK 编译通过。Detekt、ktlintCheck 0 问题；默认启动图标复用已有单色资源，app、data Lint 均 0 警告、0 错误。
+- 修复前复现、修复后通过的 JVM 用例：切换目录和关闭副本分别等待在途写入结束、普通变更遇到最新副本损坏时保留上一代、类别与账目主键限制为 `1 until Long.MAX_VALUE`、编辑失败后确认删除优先于保存重试。原目录切换用例改为两项，JVM 总数净增 4。Release R8 离线重新执行 92 项，89 秒通过，0 警告、0 错误。
+- 新增 3 项 androidTest 仅编译，待设备执行：`SwitchRestartTest` 验证后台会话撤销后重新打开及故障独占；`BookTransfersTest` 验证非法归档不污染 `sqlite_sequence`、本地序列已耗尽时普通替换整体回滚。
 - 首次离线 Release 缺少 `org.jetbrains.kotlin:compose-group-mapping:2.3.20`。关闭额外 Compose 分组映射，不关闭 R8，不跳过检查任务。`--offline --no-daemon :app:assembleRelease --rerun-tasks` 复验 89 秒，92 项执行，含 `minifyReleaseWithR8`，无 R8 警告。`app-release-unsigned.apk` 经 apksigner 确认为未签名，不可直接安装。
 - 核对 `app/build/outputs/mapping/release/` 的 configuration、mapping、seeds 和 APK 中解出的 DEX。业务 ViewModel 已混淆；`CopySyncWorker` 原类名、公开 `(Context, WorkerParameters)` 构造器和 Room `LedgerDatabase_Impl` 保留。Room、DataStore、Hilt 和导航沿用库规则，路由使用字符串和基本类型，无全包保留或忽略警告。静态核验不替代优化构建实机启动。
 - Debug / Release 合并清单与 APK：版本均为 1.0.0（3），最低 API 31、目标 36。权限仅 WAKE_LOCK、RECEIVE_BOOT_COMPLETED 和各自包名下的动态接收器签名权限；无 INTERNET、ACCESS_NETWORK_STATE、FOREGROUND_SERVICE。`allowBackup=true`；按资源表解析两包的 `data_extraction_rules`，云备份与设备迁移均仅包含 `database/ledger.db`、其 `-wal`、`-shm`、`-journal` 和 `file/ledger/active`。

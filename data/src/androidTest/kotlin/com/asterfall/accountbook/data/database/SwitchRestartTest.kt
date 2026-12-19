@@ -2,6 +2,7 @@ package com.asterfall.accountbook.data.database
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
+import com.asterfall.accountbook.data.storage.LedgerProblem
 import com.asterfall.accountbook.data.storage.LedgerSwitch
 import com.asterfall.accountbook.data.storage.OpenPlan
 import java.io.File
@@ -40,6 +41,27 @@ class SwitchRestartTest {
         store.publish(id)
         assertNull(manager.openExistingOnly())
         assertEquals("invalid", store.database.readText())
+    }
+
+    @Test
+    fun revokedBackgroundSessionDoesNotBlockReopenOrRecovery() = runBlocking {
+        val manager = LedgerSessionManager(context, store)
+        val id = manager.open().id
+        manager.close()
+        try {
+            val first = requireNotNull(manager.openExistingOnly())
+            first.guard.revoke(LedgerProblem.CORRUPT)
+            val reopened = manager.open()
+            assertEquals(id, reopened.id)
+            assertFalse(first.database.isOpen)
+            manager.close()
+            val second = requireNotNull(manager.openExistingOnly())
+            second.guard.revoke(LedgerProblem.CORRUPT)
+            manager.faultExclusive { assertFalse(second.database.isOpen) }
+            assertEquals(id, manager.openExistingOnly()?.id)
+        } finally {
+            manager.close()
+        }
     }
 
     @Test

@@ -138,8 +138,12 @@ internal class EntryViewModel @Inject constructor(
         val session = handle ?: return
         val snapshot = current
         if (snapshot.locked) return
-        val action = snapshot.retry ?: intent
-        state.value = snapshot.copy(saving = true, error = null)
+        val action = if (intent == SaveIntent.DELETE) intent else snapshot.retry ?: intent
+        state.value = snapshot.copy(
+            saving = true,
+            error = null,
+            retry = snapshot.retry.takeUnless { action == SaveIntent.DELETE }
+        )
         viewModelScope.launch {
             val result = if (action == SaveIntent.DELETE) {
                 delete(session, requireNotNull(snapshot.original).id)

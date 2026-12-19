@@ -25,14 +25,14 @@ class ArchiveTest {
     private val info = BackupInfo(Instant.EPOCH, Long.MAX_VALUE, BookCounts(0, 1, 3))
     private val input = object : BookSource {
         override fun categories(accept: (CategoryEntity) -> Unit) {
-            val expense = CategoryEntity(0, TransactionType.EXPENSE, "餐饮", "餐饮", "meal", true, true)
+            val expense = CategoryEntity(3, TransactionType.EXPENSE, "餐饮", "餐饮", "meal", true, true)
             accept(expense)
             accept(expense.copy(id = 1, name = "停用", isEnabled = false))
             accept(expense.copy(id = 2, type = TransactionType.INCOME))
         }
 
         override fun transactions(accept: (TransactionEntity) -> Unit) {
-            accept(TransactionEntity(0, 1, " A\\\"🍜 ", "", 123, day.toString(), 0, Long.MAX_VALUE))
+            accept(TransactionEntity(1, 1, " A\\\"🍜 ", "", 123, day.toString(), 0, Long.MAX_VALUE))
         }
     }
 
@@ -130,10 +130,28 @@ class ArchiveTest {
     }
 
     @Test
+    fun bothPrimaryKeysMustBePositiveAndLeaveRoomForAutoIncrement() {
+        val good = entries()
+        for ((entry, id) in listOf(CATEGORIES to 3, TRANSACTIONS to 1)) {
+            val rows = good.getValue(entry)
+            for (value in listOf(-1L, 0L, Long.MAX_VALUE, Long.MAX_VALUE - 1)) {
+                val changed = rows.replace("\"id\":$id", "\"id\":$value")
+                val manifest = good.getValue(MANIFEST).replace(hash(rows), hash(changed))
+                val file = zip(good + (MANIFEST to manifest) + (entry to changed))
+                if (value == Long.MAX_VALUE - 1) {
+                    assertEquals(info, readArchive(file, day))
+                } else {
+                    assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+                }
+            }
+        }
+    }
+
+    @Test
     fun streamsMoreThanOneHundredThousandRecords() {
         val large = object : BookSource by input {
             override fun transactions(accept: (TransactionEntity) -> Unit) {
-                input.transactions { row -> repeat(100_001) { accept(row.copy(id = it.toLong())) } }
+                input.transactions { row -> repeat(100_001) { accept(row.copy(id = it + 1L)) } }
             }
         }
         val metadata = info.copy(counts = info.counts.copy(expense = 100_001))

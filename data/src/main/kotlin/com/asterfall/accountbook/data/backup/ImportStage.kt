@@ -5,6 +5,7 @@ import androidx.sqlite.db.SupportSQLiteStatement
 import com.asterfall.accountbook.data.database.Rejected
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.data.database.verifySequences
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupPreview
@@ -63,6 +64,7 @@ internal class ImportStage(private val file: File, private val source: BackupInf
 
     fun install(db: SupportSQLiteDatabase, preview: BackupPreview, recovery: String, job: Job) {
         load(db, job)
+        db.verifySequences()
         db.compileStatement(SWITCH).use {
             var index = 1
             it.bindString(index++, recovery)

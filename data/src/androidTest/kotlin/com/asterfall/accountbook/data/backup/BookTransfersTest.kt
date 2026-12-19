@@ -4,6 +4,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
+import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.OpenPlan
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -149,6 +152,56 @@ class BookTransfersTest {
         val cancel = transfers.preview(current, null).success()
         transfers.discard(cancel)
         assertTrue(File(home, "staging").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun exhaustedArchiveIdsNeverReachMainSequences() = fixture { handle ->
+        transactions.add(handle, entry).success()
+        val db = handle.session.connection
+        val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
+        val info = BackupInfo(clock.instant(), db.versionInfo().revision, db.counts())
+        val sql = "SELECT name, seq FROM sqlite_sequence ORDER BY name"
+        fun sequences() = db.query(sql).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getLong(1)) }
+        }
+        val before = sequences()
+        for (category in listOf(true, false)) {
+            val source = object : BookSource {
+                override fun categories(accept: (CategoryEntity) -> Unit) {
+                    snapshot.categories {
+                        accept(if (category && it.id == 2L) it.copy(id = Long.MAX_VALUE) else it)
+                    }
+                }
+
+                override fun transactions(accept: (TransactionEntity) -> Unit) {
+                    snapshot.transactions {
+                        accept(if (category) it else it.copy(id = Long.MAX_VALUE))
+                    }
+                }
+            }
+            val file = temp.newFile()
+            writeArchive(file, source, info)
+            docs.write("invalid", file)
+            val result = transfers.preview(handle, "invalid")
+            assertEquals(AppResult.Failure(AppError.INVALID_BACKUP), result)
+            assertEquals(before, sequences())
+        }
+        assertEquals(2L, transactions.add(handle, entry).success())
+    }
+
+    @Test
+    fun exhaustedLocalSequenceRollsBackNormalReplacement() = fixture { handle ->
+        transfers.export(handle, "empty").success()
+        transactions.add(handle, entry).success()
+        manager.write(handle.session) {
+            it.execSQL("UPDATE sqlite_sequence SET seq=${Long.MAX_VALUE} WHERE name='transactions'")
+        }
+        val before = handle.session.connection.versionInfo()
+        val preview = transfers.preview(handle, "empty").success()
+        assertTrue(transfers.replace(handle, preview) is AppResult.Failure)
+        assertFalse(handle.isReplaced)
+        assertEquals(before, handle.session.connection.versionInfo())
+        assertEquals(1L, handle.session.connection.counts().expense)
     }
 
     @Test

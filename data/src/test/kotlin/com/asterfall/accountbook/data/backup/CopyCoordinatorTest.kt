@@ -33,6 +33,7 @@ private class CopyFixture :
     override fun available(tree: String) = permission
     var hold: CompletableDeferred<Unit>? = null
     val removed = mutableListOf<String>()
+    val writes = mutableListOf<Pair<String, Long>>()
     override suspend fun read() = saved
     override suspend fun save(record: CopyRecord) {
         saved = record
@@ -46,6 +47,7 @@ private class CopyFixture :
         val snapshot = version(handle)
         attempts++
         hold?.await()
+        writes.add(requireNotNull(record.status.directoryUri) to snapshot.revision)
         if (noSpace) throw com.asterfall.accountbook.data.database.Rejected(AppError.NO_SPACE)
         if (fail) throw IOException()
         return Published(DocumentRef("doc$attempts", "name$attempts", "hash"), snapshot)
@@ -228,18 +230,54 @@ class CopyCoordinatorTest {
     }
 
     @Test
-    fun changingTargetDuringWriteCannotPublishOldResult() = runTest {
+    fun changingTargetDrainsOldWrites() = checkDrain("two")
+
+    @Test
+    fun disablingCopiesDrainsOldWrites() = checkDrain(null)
+
+    private fun checkDrain(next: String?) = runTest {
         val copies = open()
         val release = CompletableDeferred<Unit>()
         source.hold = release
         copies.configure("one")
         runCurrent()
-        copies.configure("two")
+        assertEquals(1, source.attempts)
+        val change = launch {
+            copies.configure(next)
+            assertEquals("one" to 0L, source.writes.first())
+        }
+        runCurrent()
+        assertFalse(change.isCompleted)
+        assertEquals("one", source.saved.status.directoryUri)
         release.complete(Unit)
         runCurrent()
-        assertEquals("two", source.saved.status.directoryUri)
-        assertEquals("doc2", source.saved.latest?.uri)
+        assertTrue(change.isCompleted)
+        assertEquals(next, source.saved.status.directoryUri)
         assertNull(source.saved.previous)
+        source.revision++
+        copies.onLedgerChanged("book", source.revision)
+        advanceTimeBy(4000)
+        assertEquals(listOf("one" to 0L), source.writes.filter { it.first == "one" })
+        assertEquals(if (next == null) 1 else 3, source.writes.size)
+        if (next != null) assertEquals(next to 1L, source.writes.last())
+    }
+
+    @Test
+    fun ordinaryChangePreservesPreviousWhenLatestWasDamaged() = runTest {
+        val copies = open()
+        copies.configure("one")
+        runCurrent()
+        source.revision++
+        copies.onLedgerChanged("book", source.revision)
+        advanceTimeBy(4000)
+        assertEquals("doc1", source.saved.previous?.uri)
+        assertEquals("doc2", source.saved.latest?.uri)
+        source.verified = false
+        source.revision++
+        copies.onLedgerChanged("book", source.revision)
+        advanceTimeBy(4000)
+        assertEquals("doc3", source.saved.latest?.uri)
+        assertEquals("doc1", source.saved.previous?.uri)
         assertTrue(source.removed.isEmpty())
     }
 }

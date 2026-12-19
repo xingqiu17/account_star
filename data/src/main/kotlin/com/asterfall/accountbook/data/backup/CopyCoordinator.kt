@@ -113,20 +113,22 @@ internal class CopyCoordinator(
     }
 
     override suspend fun configure(directory: String?) = protectedResult {
-        val next = if (directory == null) {
-            CopyRecord()
-        } else {
-            val name = source.authorize(directory)
-            CopyRecord(CopyStatus(CopyState.PENDING, directory, name))
-        }
-        control.withLock {
-            val bound = next.forLedger(wanted.id)
-            records.save(bound)
-            timer?.cancel()
-            firstChange = null
-            record = bound
-            status.value = bound.status
-            if (directory != null) schedule(0)
+        paused {
+            val next = if (directory == null) {
+                CopyRecord()
+            } else {
+                val name = source.authorize(directory)
+                CopyRecord(CopyStatus(CopyState.PENDING, directory, name))
+            }
+            control.withLock {
+                val bound = next.forLedger(wanted.id)
+                records.save(bound)
+                timer?.cancel()
+                firstChange = null
+                record = bound
+                status.value = bound.status
+                if (directory != null) schedule(0)
+            }
         }
     }
 
@@ -254,9 +256,9 @@ private class CopyTask(
         ) {
             throw SecurityException()
         }
-        if (verify && initial.latest != null) {
+        if (initial.latest != null) {
             val valid = source.verified(initial)
-            if (valid && initial.status.covers(version.id, version.revision)) return null
+            if (verify && valid && initial.status.covers(version.id, version.revision)) return null
             // 最新文件缺失或已被外部修改时，不能让它挤掉仍可恢复的上一代。
             if (!valid) rotation = initial.copy(latest = initial.previous, previous = null)
         }

@@ -47,6 +47,9 @@ class EntryViewModelTest {
     private val month = YearMonth.from(calendar.today())
     private val outcomes = Channel<AppResult<Long>>(Channel.UNLIMITED)
     private val entries = mutableListOf<NewTransaction>()
+    private var updateError = AppError.TRANSACTION_CONFLICT
+    private var updates = 0
+    private val deletions = mutableListOf<Long>()
     private val handle = object : LedgerHandle {
         override val invalidation = emptyFlow<AppError>()
     }
@@ -61,8 +64,9 @@ class EntryViewModelTest {
         }
 
         override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
-            AppResult.Failure(AppError.TRANSACTION_CONFLICT)
-        override suspend fun delete(handle: LedgerHandle, id: Long) = AppResult.Success(Unit)
+            AppResult.Failure(updateError).also { updates++ }
+        override suspend fun delete(handle: LedgerHandle, id: Long) =
+            AppResult.Success(Unit).also { deletions.add(id) }
 
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction): AppResult<Long> {
             entries.add(entry)
@@ -116,6 +120,25 @@ class EntryViewModelTest {
         dispatcher.scheduler.runCurrent()
         assertTrue(model.state.value.deleted)
         assertTrue(entries.isEmpty())
+    }
+
+    @Test
+    fun confirmedDeleteOverridesFailedEditRetry() {
+        updateError = AppError.NO_SPACE
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(1))
+        dispatcher.scheduler.runCurrent()
+        model.amount("12.34")
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(SaveIntent.RETURN, model.state.value.retry)
+        model.submit(SaveIntent.DELETE, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1, updates)
+        assertEquals(listOf(1L), deletions)
+        assertTrue(model.state.value.deleted)
+        assertNull(model.state.value.retry)
+        assertNull(model.state.value.completed)
     }
 
     @Test

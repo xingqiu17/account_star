@@ -79,13 +79,17 @@ internal class LedgerOpener(private val context: Context, private val store: Act
                 WHERE is_enabled=1 AND type IN ('INCOME','EXPENSE')"""
             db.query(enabled).use { check(it.moveToFirst() && it.getInt(0) == 2) }
             stage?.verify(db)
-            db.verifySequence("categories")
-            db.verifySequence("transactions")
+            db.verifySequences()
             db.checkpoint()
         } finally {
             session.database.close()
         }
     }
+}
+
+internal fun SupportSQLiteDatabase.verifySequences() {
+    verifySequence("categories")
+    verifySequence("transactions")
 }
 
 private fun SupportSQLiteDatabase.verifySequence(table: String) {
