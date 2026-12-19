@@ -34,7 +34,16 @@ class BackupRulesTest {
             }
             assertEquals(expected, paths.toSet())
             val privatePaths =
-                listOf("staging", "recovery", "copies.preferences_pb", "appearance.preferences_pb")
+                listOf(
+                    "staging",
+                    "quarantine",
+                    "logs",
+                    "recovery",
+                    "copies.preferences_pb",
+                    "appearance.preferences_pb",
+                    "androidx.work.workdb",
+                    "WorkManager"
+                )
             assertTrue(paths.none { path -> privatePaths.any { it in path } })
             assertEquals(0, group.getElementsByTagName("exclude").length)
         }

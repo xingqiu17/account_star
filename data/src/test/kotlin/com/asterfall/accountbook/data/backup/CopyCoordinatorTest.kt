@@ -28,6 +28,9 @@ private class CopyFixture :
     var attempts = 0
     var fail = false
     var verified = true
+    var permission = true
+    var noSpace = false
+    override fun available(tree: String) = permission
     var hold: CompletableDeferred<Unit>? = null
     val removed = mutableListOf<String>()
     override suspend fun read() = saved
@@ -43,6 +46,7 @@ private class CopyFixture :
         val snapshot = version(handle)
         attempts++
         hold?.await()
+        if (noSpace) throw com.asterfall.accountbook.data.database.Rejected(AppError.NO_SPACE)
         if (fail) throw IOException()
         return Published(DocumentRef("doc$attempts", "name$attempts", "hash"), snapshot)
     }
@@ -164,6 +168,63 @@ class CopyCoordinatorTest {
         assertEquals(CopyState.BLOCKED, restarted.status.value.state)
         assertEquals(9, source.attempts)
         assertEquals("doc3", source.saved.latest?.uri)
+    }
+
+    @Test
+    fun restoredWithoutPermissionBlocksAndForgetsSuccess() = runTest {
+        val copies = open()
+        copies.configure("one")
+        runCurrent()
+        source.permission = false
+        val restored = open()
+        runCurrent()
+        val status = restored.status.value
+        assertEquals(CopyState.BLOCKED, status.state)
+        assertEquals(AppError.DIRECTORY_UNAVAILABLE, status.lastError)
+        assertNull(status.lastSuccessAtMillis)
+        assertNull(status.syncedRevision)
+        assertEquals(1, source.attempts)
+    }
+
+    @Test
+    fun workerClaimsOnlyOnceAndRejectsChangedTargetOrLedger() = runTest {
+        val copies = open()
+        val queued = mutableListOf<CopyTicket>()
+        copies.enqueue = { ticket, _ -> queued.add(ticket) }
+        copies.configure("one")
+        val first = queued.single()
+        copies.compensate(source, first.copy(ledger = "obsolete"))
+        copies.compensate(source, first.copy(target = "obsolete"))
+        assertEquals(0, source.attempts)
+        copies.compensate(source, first)
+        copies.compensate(source, first)
+        runCurrent()
+        assertEquals(1, source.attempts)
+        copies.configure(null)
+        copies.compensate(source, first)
+        assertEquals(1, source.attempts)
+    }
+
+    @Test
+    fun sharedBudgetAndBackoffSurviveWorkerAndRestart() = runTest {
+        source.fail = true
+        val copies = open()
+        val delays = mutableListOf<Long>()
+        copies.enqueue = { _, wait -> delays.add(wait) }
+        copies.configure("one")
+        copies.compensate(source, CopyTicket("book", source.saved.target, 0))
+        advanceTimeBy(1_000_000)
+        assertEquals(listOf(0L, 30000L, 60000L, 120000L, 240000L, 480000L), delays)
+        assertEquals(5, source.saved.status.retryCount)
+        val blocked = open()
+        runCurrent()
+        assertEquals(CopyState.BLOCKED, blocked.status.value.state)
+        assertEquals(6, source.attempts)
+        source.noSpace = true
+        blocked.retry()
+        runCurrent()
+        assertEquals(AppError.NO_SPACE, blocked.status.value.lastError)
+        assertEquals(CopyState.BLOCKED, blocked.status.value.state)
     }
 
     @Test

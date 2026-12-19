@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,8 +40,10 @@ import com.asterfall.accountbook.domain.repository.ThemeMode
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.usecase.ledger.EntryMode
 import com.asterfall.accountbook.feature.backup.CopyScreen
+import com.asterfall.accountbook.feature.backup.FaultActions
 import com.asterfall.accountbook.feature.backup.ProtectionSettings
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
+import com.asterfall.accountbook.feature.backup.RecoveryViewModel
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -73,7 +74,11 @@ internal fun AppNavHost(
                 Modifier.safeDrawingPadding().padding(24.dp)
             )
 
-            is Startup.Fault -> FaultScreen(state.error, model::open)
+            is Startup.Fault -> FaultScreen(state.error) {
+                val recovery: RecoveryViewModel = hiltViewModel()
+                LaunchedEffect(state) { recovery.report(state.error) }
+                FaultActions(model::open, recovery)
+            }
 
             is Startup.Ready -> key(state.sessionEpoch) {
                 MainRoutes(model, state.handle, mode, applyTheme)
@@ -170,7 +175,7 @@ private fun NavHostController.actions(handle: LedgerHandle, protection: Protecti
     )
 
 @Composable
-internal fun FaultScreen(error: AppError, retry: () -> Unit) {
+internal fun FaultScreen(error: AppError, actions: @Composable () -> Unit) {
     val reason = when (error) {
         AppError.NO_SPACE -> R.string.no_space
         AppError.LEDGER_INCOMPLETE -> R.string.fault_incomplete
@@ -192,7 +197,7 @@ internal fun FaultScreen(error: AppError, retry: () -> Unit) {
         Text(stringResource(R.string.fault_title), style = MaterialTheme.typography.headlineSmall)
         Text(stringResource(reason), color = MaterialTheme.colorScheme.error)
         Text(stringResource(R.string.fault_detail))
-        Button(onClick = retry) { Text(stringResource(R.string.reopen)) }
+        actions()
         Text(
             stringResource(R.string.fault_code, error.name),
             style = MaterialTheme.typography.bodySmall

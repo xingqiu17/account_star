@@ -121,10 +121,13 @@ internal class BookTransfers(
         val file = files.temporary()
         try {
             require(fixed.file.length() <= MAX_ARCHIVE && fixed.file.sha256() == fixed.hash)
-            val stage = ImportStage(file, preview)
+            val stage = ImportStage(file, preview.source)
             stage.prepare(fixed.file, files.calendar.today())
             currentCoroutineContext().ensureActive()
             coordinator.paused { commit(session, preview, stage) }
+            withContext(NonCancellable) {
+                session.replacement.value?.let { coordinator.activate(it) }
+            }
         } finally {
             file.delete()
         }
@@ -144,7 +147,7 @@ internal class BookTransfers(
                     is AppResult.Failure -> throw Rejected(AppError.RECOVERY_FAILED)
                 }
                 val job = currentCoroutineContext().job
-                manager.replaceLocked(session) { stage.install(it, created, job) }
+                manager.replaceLocked(session) { stage.install(it, preview, created, job) }
                 committed = true
             }
         } finally {
@@ -153,7 +156,6 @@ internal class BookTransfers(
             if (committed) {
                 withContext(NonCancellable) {
                     coordinator.onLedgerChanged(preview.ledgerId, preview.revision + 1)
-                    session.replacement.value?.let { coordinator.activate(it) }
                 }
             }
         }

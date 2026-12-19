@@ -5,7 +5,6 @@ import android.database.sqlite.SQLiteDatabaseCorruptException
 import android.database.sqlite.SQLiteDiskIOException
 import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteFullException
-import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.backup.versionInfo
@@ -18,6 +17,7 @@ import com.asterfall.accountbook.domain.rule.NameRules
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -53,6 +53,7 @@ class LedgerSessionManager internal constructor(
     }
 
     private val gate = Mutex()
+    private val opener by lazy { LedgerOpener(context, store) }
 
     @Volatile private var active: LedgerSession? = null
     internal var changed: (String, Long) -> Unit = { _, _ -> }
@@ -79,7 +80,7 @@ class LedgerSessionManager internal constructor(
         install: (SupportSQLiteDatabase) -> Unit
     ) {
         check(active === session && gate.isLocked)
-        val next = connect(session.id, create = false)
+        val next = opener.connect(session.id)
         try {
             val caller = currentCoroutineContext()
             caller.ensureActive()
@@ -117,11 +118,13 @@ class LedgerSessionManager internal constructor(
                 val id = UUID.randomUUID().toString()
                 store.begin(id)
                 // 完成建表事务后关闭并用既有库路径复开，验证成功后才发布。
-                connect(id, create = true).database.close()
+                opener.connect(id, BootstrapMode.FRESH).database.close()
                 publish(id, pending = true)
             }
 
             is OpenPlan.Existing -> publish(plan.id, plan.pending)
+
+            is OpenPlan.Switching -> opener.finish(plan)
         }
     } catch (failure: IOException) {
         throw LedgerFault(LedgerProblem.UNAVAILABLE, failure)
@@ -132,7 +135,7 @@ class LedgerSessionManager internal constructor(
     }
 
     private fun publish(id: String, pending: Boolean): LedgerSession {
-        val session = connect(id, create = false)
+        val session = opener.connect(id)
         var published = false
         try {
             if (pending) verifySeed(session.database.openHelper.readableDatabase)
@@ -145,20 +148,31 @@ class LedgerSessionManager internal constructor(
         }
     }
 
-    private fun connect(id: String, create: Boolean): LedgerSession {
-        val guard = SessionGuard()
-        val room = Room.databaseBuilder(context, LedgerDatabase::class.java, store.database.name)
-            .openHelperFactory(SafeOpenHelperFactory(store.database, create, guard, id))
-            .addCallback(LedgerInitializer(id))
-            .build()
-        var opened = false
-        try {
-            room.openHelper.writableDatabase
-            opened = true
-            return LedgerSession(id, room, guard)
-        } finally {
-            if (!opened) room.close()
+    // 后台只接受已发布的配对，不创建、不续建、不推进切换指针。
+    internal suspend fun openExistingOnly(): LedgerSession? = withContext(Dispatchers.IO) {
+        gate.withLock {
+            try {
+                val plan = store.inspect() as? OpenPlan.Existing
+                if (plan == null || plan.pending) return@withLock null
+                val session = active
+                if (session == null) {
+                    opener.connect(plan.id).also { active = it }
+                } else {
+                    session.guard.checkActive()
+                    verifyIdentity(session.connection, plan.id)
+                    session.takeIf { it.id == plan.id }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
+    }
+
+    internal suspend fun <T> faultExclusive(block: suspend (LedgerOpener) -> T): T = gate.withLock {
+        requireLedger(active == null, LedgerProblem.STALE_SESSION)
+        block(opener)
     }
 
     internal suspend fun <T> write(

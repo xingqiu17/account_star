@@ -4,7 +4,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
+import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
+import com.asterfall.accountbook.data.storage.OpenPlan
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
@@ -38,6 +40,8 @@ import org.junit.rules.TemporaryFolder
 
 private class LocalDocuments(private val root: File) : BackupDocuments {
     var corrupt = false
+    var granted = true
+    override fun available(tree: String) = granted
     override fun open(uri: String) = File(root, uri).inputStream()
     override fun name(uri: String) = uri
     override fun authorize(tree: String) = tree
@@ -65,14 +69,14 @@ class BookTransfersTest {
         NewTransaction(Money(100), 1, TransactionType.EXPENSE, "测试", calendar.today())
     private val job = Job()
     private val scope = CoroutineScope(job + Dispatchers.IO)
-    private val manager by lazy {
-        val store = ActiveLedgerStore(
+    private val store by lazy {
+        ActiveLedgerStore(
             File(temp.root, "db/ledger.db"),
             File(temp.root, "files"),
             File(temp.root, "local")
         )
-        LedgerSessionManager(context, store)
     }
+    private val manager by lazy { LedgerSessionManager(context, store) }
     private val docs by lazy { LocalDocuments(temp.newFolder()) }
     private val home by lazy { temp.newFolder() }
     private val files by lazy { BookFiles({ home }, docs, calendar) }
@@ -159,6 +163,78 @@ class BookTransfersTest {
         assertEquals(1L, preview.revision)
         transfers.discard(preview)
         assertEquals(CopyState.DISABLED, copies.status.value.state)
+    }
+
+    @Test
+    fun isolatedRecoveryPreservesEveryFileAndRejectsOldHandleAndTicket() = fixture { old ->
+        val oldId = old.session.id
+        manager.write(old.session) { db ->
+            db.execSQL("DELETE FROM categories WHERE id=2")
+            db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=3")
+        }
+        transactions.add(old, entry).success()
+        transfers.export(old, "source").success()
+        access.close(old)
+        val originals = listOf("", "-wal", "-shm", "-journal").map {
+            File(store.database.path + it)
+        }
+        originals.forEach { it.writeText("fixture-${it.name}") }
+        assertEquals(null, manager.openExistingOnly())
+        val recovery = IsolatedRecovery(manager, files, copies)
+        val preview = recovery.preview("source").success()
+        assertEquals(38L, preview.source.counts.categories)
+        recovery.recover(preview).success()
+        val saved = File(store.local, "quarantine").listFiles()!!.single()
+        originals.forEach { assertEquals("fixture-${it.name}", File(saved, it.name).readText()) }
+        val handle = access.open().success()
+        val current = handle.session
+        assertTrue(current.id != oldId)
+        assertEquals(OpenPlan.Existing(current.id, false), store.inspect())
+        assertEquals(BookVersion(current.id, 0, ""), current.connection.versionInfo())
+        assertEquals(38L, current.connection.counts().categories)
+        current.connection.query("SELECT is_enabled FROM categories WHERE id=3").use {
+            assertTrue(it.moveToFirst() && it.getInt(0) == 0)
+        }
+        assertEquals(AppResult.Failure(AppError.STALE_SESSION), transactions.add(old, entry))
+        copies.activate(handle)
+        copies.compensate(handle, CopyTicket(oldId, records.read().target, 0))
+        assertEquals(CopyState.DISABLED, copies.status.value.state)
+        assertEquals(2L, transactions.add(handle, entry).success())
+    }
+
+    @Test
+    fun preservationFailureLeavesAllOriginalFiles() = fixture { old ->
+        transfers.export(old, "source").success()
+        access.close(old)
+        val original = store.database.readBytes()
+        val locator = store.inspect()
+        File(store.local, "quarantine").writeText("blocked")
+        val recovery = IsolatedRecovery(manager, files, copies)
+        val pending = recovery.preview("source").success()
+        assertTrue(recovery.recover(pending) is AppResult.Failure)
+        assertTrue(original.contentEquals(store.database.readBytes()))
+        assertEquals(locator, store.inspect())
+    }
+
+    @Test
+    fun missingRecoveryAndLostGrantDoNotBlockPairedLedger() = fixture { old ->
+        transfers.export(old, "source").success()
+        transfers.replace(old, transfers.preview(old, "source").success()).success()
+        val current = (old.events.first() as LedgerSessionEvent.Replaced).newHandle
+        val key = current.session.connection.versionInfo().recovery
+        assertTrue(files.recoveryFile(key).delete())
+        copies.configure("tree").success()
+        withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
+        docs.granted = false
+        access.close(current)
+        val reopened = access.open().success()
+        copies.activate(reopened)
+        assertEquals(CopyState.BLOCKED, copies.status.value.state)
+        assertEquals(AppError.DIRECTORY_UNAVAILABLE, copies.status.value.lastError)
+        assertEquals(null, copies.status.value.lastSuccessAtMillis)
+        val info = transfers.inspect(reopened).success()
+        assertEquals(AppError.RECOVERY_MISSING, info.recoveryError)
+        transactions.add(reopened, entry).success()
     }
 
     @Test

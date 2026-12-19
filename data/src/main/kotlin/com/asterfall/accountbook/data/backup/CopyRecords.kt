@@ -18,7 +18,8 @@ internal data class CopyRecord(
     val status: CopyStatus = CopyStatus(),
     val target: String = UUID.randomUUID().toString(),
     val latest: DocumentRef? = null,
-    val previous: DocumentRef? = null
+    val previous: DocumentRef? = null,
+    val retryAt: Long = 0
 ) {
     fun published(
         document: DocumentRef,
@@ -37,7 +38,7 @@ internal data class CopyRecord(
             lastError = null,
             retryCount = 0
         )
-        return copy(status = result, latest = document, previous = latest)
+        return copy(status = result, latest = document, previous = latest, retryAt = 0)
     }
 }
 
@@ -55,7 +56,8 @@ internal class PreferenceCopyRecords(scope: CoroutineScope, file: () -> File) : 
         val latest = data.document("latest")
         val previous = data.document("previous")
         val status = CopyStatus(
-            state = CopyState.PENDING,
+            state = data[stringPreferencesKey("state")]?.let(CopyState::valueOf)
+                ?: CopyState.PENDING,
             directoryUri = directory,
             directoryName = data[stringPreferencesKey("name")],
             ledgerId = data[stringPreferencesKey("ledger")],
@@ -66,7 +68,13 @@ internal class PreferenceCopyRecords(scope: CoroutineScope, file: () -> File) : 
             lastError = data[stringPreferencesKey("error")]?.let(AppError::valueOf),
             retryCount = data[intPreferencesKey("attempt")] ?: 0
         )
-        return CopyRecord(status, latest = latest, previous = previous)
+        return CopyRecord(
+            status,
+            target = data[stringPreferencesKey("target")] ?: UUID.randomUUID().toString(),
+            latest = latest,
+            previous = previous,
+            retryAt = data[longPreferencesKey("due")] ?: 0
+        )
     }
 
     override suspend fun save(record: CopyRecord) {
@@ -75,6 +83,9 @@ internal class PreferenceCopyRecords(scope: CoroutineScope, file: () -> File) : 
             val status = record.status
             val directory = status.directoryUri ?: return@edit
             data[stringPreferencesKey("tree")] = directory
+            data[stringPreferencesKey("state")] = status.state.name
+            data[stringPreferencesKey("target")] = record.target
+            data[longPreferencesKey("due")] = record.retryAt
             data[stringPreferencesKey("name")] = status.directoryName.orEmpty()
             status.ledgerId?.let { data[stringPreferencesKey("ledger")] = it }
             status.syncedRevision?.let { data[longPreferencesKey("revision")] = it }

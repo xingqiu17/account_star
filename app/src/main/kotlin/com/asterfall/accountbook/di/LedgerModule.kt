@@ -45,6 +45,12 @@ object ProtectionModule {
 
     @Provides
     fun copies(protection: LedgerProtection) = protection.copies
+
+    @Provides
+    fun recovery(protection: LedgerProtection) = protection.recovery
+
+    @Provides
+    fun diagnostics(protection: LedgerProtection) = protection.diagnostics
 }
 
 @Module

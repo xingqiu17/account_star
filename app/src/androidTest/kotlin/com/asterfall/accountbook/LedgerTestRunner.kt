@@ -13,6 +13,7 @@ class LedgerTestRunner : AndroidJUnitRunner() {
 
 // 每次运行创建独立的私有目录，不读取也不清理普通调试版的账本。
 class IsolatedApplication : AccountBookApplication() {
+    override val backgroundCopies = false
     private val sandbox by lazy {
         Files.createTempDirectory(cacheDir.toPath(), "ledger-test").toFile()
     }

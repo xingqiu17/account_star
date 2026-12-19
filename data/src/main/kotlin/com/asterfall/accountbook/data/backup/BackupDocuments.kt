@@ -20,6 +20,7 @@ internal interface BackupDocuments {
     fun name(uri: String): String
     fun location(document: DocumentRef): String = document.name
     fun authorize(tree: String): String
+    fun available(tree: String): Boolean = true
     fun create(tree: String, info: BackupInfo): String
     fun remove(tree: String, document: DocumentRef)
 }
@@ -54,7 +55,21 @@ internal class AndroidDocuments(private val resolver: ContentResolver) : BackupD
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         val uri = Uri.parse(tree)
         resolver.takePersistableUriPermission(uri, flags)
+        if (!available(tree)) throw SecurityException()
         return name(root(uri).toString())
+    }
+
+    override fun available(tree: String): Boolean {
+        val uri = Uri.parse(tree)
+        val granted = resolver.persistedUriPermissions.any {
+            it.uri == uri && it.isReadPermission && it.isWritePermission
+        }
+        if (!granted) return false
+        val columns = arrayOf(Document.COLUMN_FLAGS, Document.COLUMN_MIME_TYPE)
+        return resolver.query(root(uri), columns, null, null, null)?.use {
+            it.moveToFirst() && it.getString(1) == Document.MIME_TYPE_DIR &&
+                it.getInt(0) and Document.FLAG_DIR_SUPPORTS_CREATE != 0
+        } == true
     }
 
     private fun root(tree: Uri) = DocumentsContract.buildDocumentUriUsingTree(

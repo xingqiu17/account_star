@@ -7,14 +7,18 @@ import com.asterfall.accountbook.data.storage.LedgerProblem
 import com.asterfall.accountbook.data.storage.requireLedger
 import com.asterfall.accountbook.domain.rule.NameRules
 
-internal class LedgerInitializer(private val ledgerId: String) : RoomDatabase.Callback() {
+internal enum class BootstrapMode { FRESH, EXISTING, RECOVERY }
+
+internal class LedgerInitializer(private val ledgerId: String, private val mode: BootstrapMode) :
+    RoomDatabase.Callback() {
     // 与 Room 建表和 user_version 更新共用打开器的同一事务。
     override fun onCreate(db: SupportSQLiteDatabase) {
-        check(db.inTransaction())
+        check(db.inTransaction() && mode != BootstrapMode.EXISTING)
         db.execSQL(
             "INSERT INTO ledger_metadata(id,revision,ledger_id,recovery_key) VALUES(1,0,?,'')",
             arrayOf(ledgerId)
         )
+        if (mode != BootstrapMode.FRESH) return
         val sql =
             "INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled) " +
                 "VALUES(?,?,?,?,1,1)"

@@ -22,6 +22,23 @@ data class BackupPreview(
 
 data class BookInfo(val counts: BookCounts, val recovery: BackupInfo?, val recoveryError: AppError?)
 
+data class RecoveryPreview(val token: String, val source: BackupInfo)
+
+interface FaultRecovery {
+    suspend fun preview(uri: String): AppResult<RecoveryPreview>
+    suspend fun recover(preview: RecoveryPreview): AppResult<Unit>
+    suspend fun discard(preview: RecoveryPreview)
+}
+
+enum class DiagnosticModule { LEDGER, RECOVERY, COPY, WORKER }
+enum class DiagnosticEvent { OPEN, INVALIDATED, PREVIEW, SWITCH, SYNC, PERMISSION }
+
+interface Diagnostics {
+    fun report(module: DiagnosticModule, event: DiagnosticEvent, error: AppError)
+    suspend fun details(): String
+    suspend fun export(uri: String): AppResult<Unit>
+}
+
 interface BackupRepository {
     suspend fun inspect(handle: LedgerHandle): AppResult<BookInfo>
     suspend fun export(handle: LedgerHandle, uri: String): AppResult<String>

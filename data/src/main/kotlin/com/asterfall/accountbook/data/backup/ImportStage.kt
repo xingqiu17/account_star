@@ -5,6 +5,8 @@ import androidx.sqlite.db.SupportSQLiteStatement
 import com.asterfall.accountbook.data.database.Rejected
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupPreview
 import com.asterfall.accountbook.domain.result.AppError
 import java.io.DataInputStream
@@ -23,15 +25,16 @@ private const val SWITCH = """UPDATE ledger_metadata SET recovery_key=?, revisio
     WHERE id=1 AND ledger_id=? AND revision=? AND revision < 9223372036854775807"""
 
 // 只在校验阶段解压。事务内按固定字段顺序逐行读取私有暂存，复用编译语句，保留原始 ID。
-internal class ImportStage(private val file: File, private val preview: BackupPreview) {
+internal class ImportStage(private val file: File, private val source: BackupInfo) {
+    private val totals = StageTotals()
     fun prepare(archive: File, today: LocalDate) {
         DataOutputStream(file.outputStream().buffered()).use { output ->
-            require(readArchive(archive, today, StageWriter(output)) == preview.source)
+            require(readArchive(archive, today, StageWriter(output, totals)) == source)
         }
     }
 
-    fun install(db: SupportSQLiteDatabase, recovery: String, job: Job) {
-        val counts = preview.source.counts
+    fun load(db: SupportSQLiteDatabase, job: Job) {
+        val counts = source.counts
         db.execSQL("DELETE FROM transactions")
         db.execSQL("DELETE FROM categories")
         DataInputStream(file.inputStream().buffered()).use { input ->
@@ -49,8 +52,17 @@ internal class ImportStage(private val file: File, private val preview: BackupPr
             }
             check(input.read() == -1)
         }
-        check(db.counts() == counts)
+        verify(db)
+    }
+
+    fun verify(db: SupportSQLiteDatabase) {
+        check(db.counts() == source.counts)
+        totals.verify(db)
         db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
+    }
+
+    fun install(db: SupportSQLiteDatabase, preview: BackupPreview, recovery: String, job: Job) {
+        load(db, job)
         db.compileStatement(SWITCH).use {
             var index = 1
             it.bindString(index++, recovery)
@@ -62,8 +74,33 @@ internal class ImportStage(private val file: File, private val preview: BackupPr
     }
 }
 
-private class StageWriter(private val output: DataOutputStream) : BookSink {
+private class StageTotals {
+    private val incomeIds = mutableSetOf<Long>()
+    private var income = 0L
+    private var expense = 0L
+
+    fun add(row: CategoryEntity) {
+        if (row.type == TransactionType.INCOME) incomeIds.add(row.id)
+    }
+
+    fun add(row: TransactionEntity) {
+        if (row.categoryId in incomeIds) income += row.amountFen else expense += row.amountFen
+    }
+
+    fun verify(db: SupportSQLiteDatabase) {
+        val query = """SELECT SUM(CASE WHEN c.type='INCOME' THEN t.amount_fen ELSE 0 END),
+            SUM(CASE WHEN c.type='EXPENSE' THEN t.amount_fen ELSE 0 END)
+            FROM transactions t JOIN categories c ON c.id=t.category_id"""
+        db.query(query).use {
+            check(it.moveToFirst() && it.getLong(0) == income && it.getLong(1) == expense)
+        }
+    }
+}
+
+private class StageWriter(private val output: DataOutputStream, private val totals: StageTotals) :
+    BookSink {
     override fun category(row: CategoryEntity) = with(output) {
+        totals.add(row)
         writeLong(row.id)
         writeUTF(row.type.name)
         writeUTF(row.name)
@@ -74,6 +111,7 @@ private class StageWriter(private val output: DataOutputStream) : BookSink {
     }
 
     override fun transaction(row: TransactionEntity) = with(output) {
+        totals.add(row)
         writeLong(row.id)
         writeLong(row.categoryId)
         writeUTF(row.name)

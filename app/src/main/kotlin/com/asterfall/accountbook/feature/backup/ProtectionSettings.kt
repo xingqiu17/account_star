@@ -78,6 +78,7 @@ internal fun ProtectionSettings(model: ProtectionViewModel, copies: () -> Unit) 
             }
         }
     }
+    DiagnosticActions()
     ProtectionFeedback(model, state)
 }
 
@@ -99,7 +100,7 @@ private fun Counts(counts: BookCounts) {
 }
 
 @Composable
-private fun BackupSummary(info: BackupInfo) {
+internal fun BackupSummary(info: BackupInfo) {
     Text(stringResource(R.string.backup_time, info.exportedAt.displayTime()))
     Counts(info.counts)
 }
