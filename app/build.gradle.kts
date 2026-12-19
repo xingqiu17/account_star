@@ -14,8 +14,8 @@ android {
         applicationId = "com.asterfall.accountbook"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "1.0.0"
         testInstrumentationRunner = "com.asterfall.accountbook.LedgerTestRunner"
     }
 
@@ -39,6 +39,11 @@ android {
     buildFeatures {
         compose = true
     }
+}
+
+composeCompiler {
+    // 离线构建不生成额外的 Compose 分组映射；保留 R8 标准混淆映射。
+    includeComposeMappingFile.set(false)
 }
 
 kotlin {

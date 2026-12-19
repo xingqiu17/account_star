@@ -1,6 +1,6 @@
 # 记账星 · 测试计划与验收记录
 
-最新状态见 [M1 试用反馈与复测](#m1-试用反馈与复测)。下文按时间保留各轮独立结果。
+最新状态见 [M5 综合回归](#m5-综合回归)及[用户真机待执行](#用户真机待执行)。下文按时间保留各轮独立结果，不将早期设备验证算作 1.0.0 实测。
 
 ## 2026-12-18 · M0 工程验证
 
@@ -135,6 +135,11 @@
 - `Verify-Offline.ps1 -Scope All` 整改后通过，98 秒，177 项执行。JVM XML 33/33（domain 13、data 7、app 13），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 22，不计入测试。Debug、两份 androidTest 包编译、Detekt、ktlintCheck 通过；Lint 0 错误，app 1 警告、data 0 警告。
 - 未运行设备测试。上表三项交互和性能对照、M1 遗留 data 22 项与 app 5 项设备验收仍待用户实测，无帧耗时结论。
 
+## M2.1～M2.4 合并复验
+
+- 本机离线 All 通过，JVM 39/39。按检查点 `8dc7995` 的测试清单复核拆分：domain 16、data 7、app 16。为合并验收结果，不拆作四轮执行。
+- 编辑删除、类别并发停用、主题持久化与联动的真实 SQLite 和界面行为另待设备验证。
+
 ## M3 检索与图表
 
 - `Verify-Offline.ps1 -Scope All` 最终通过，82 秒，179 项执行。JVM XML 48/48（domain 20、data 8、app 20），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20，不计为测试。Debug、两个 androidTest 包编译、Detekt 和 ktlintCheck 通过；Lint 0 错误，app 仅既有单色启动图标警告，data 无问题。
@@ -154,3 +159,50 @@
 - 合并 Debug 清单仅有 `WAKE_LOCK`（执行任务）、`RECEIVE_BOOT_COMPLETED`（重启重排）及应用自有动态接收器签名权限。保留 SystemJobService、ForceStopRunnable 接收器和 RescheduleReceiver；Startup 保留表情、生命周期和 ProfileInstaller，不自动初始化 WorkManager。未引入 INTERNET、网络状态、前台服务权限或 Work 诊断接收器。`LedgerTestRunner` 使用独立目录并关闭后台副本入队和执行。
 - JVM 验证 T06 白名单、失权清除成功状态，T11 同一发布锁、旧目标/库任务拒绝、重试间隔 30/60/120/240/480 秒与停等、定位记录中断续切及保全失败回滚；另测恢复预览确认/取消、防重复安装、Q72 字段过滤、导出复核、写失败隔离和 7 天 / 2 MB 上限。
 - 设备执行 0 项。待在隔离测试机运行 `BookTransfersTest`、`SwitchRestartTest`、`StartupAppearanceTest`，核对实际 SQLite 文件与 WAL/SHM/journal、复开和主键续写、缺失恢复点与失权、空目录后台拒建。另用独立测试账本实测系统迁移、进程终止和重启后 JobScheduler 补偿、SAF 目录失权与日志导出；JVM 调度测试不等于系统实际投递。
+
+## M5 综合回归
+
+版本 `1.0.0`（3）。下表为各检查点本机离线 JVM 通过数，同一用例跨轮重复执行不累加。androidTest 编译和设备执行均不计入表内。
+
+| 阶段 | domain | data | app | 通过 / 总数 |
+| --- | ---: | ---: | ---: | ---: |
+| M2.0 | 13 | 7 | 13 | 33/33 |
+| M2.1～M2.4 | 16 | 7 | 16 | 39/39 |
+| M3 | 20 | 8 | 20 | 48/48 |
+| M4a～M4b | 22 | 19 | 22 | 63/63 |
+| M4c | 22 | 28 | 23 | 73/73 |
+| M5 | 22 | 28 | 23 | 73/73 |
+
+- `Verify-Offline.ps1 -Scope All`：81 秒，179 项执行，BUILD SUCCESSFUL。按 `domain/build/test-results/test` 和 `data`、`app` 的 `build/test-results/testDebugUnitTest` XML 统计，失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20 不计为用例。Debug APK 和两份 androidTest APK 编译通过。Detekt、ktlintCheck 0 问题；Lint 0 错误，data 无警告，app 仅既有 `MonochromeLauncherIcon` 警告。
+- 首次离线 Release 缺少 `org.jetbrains.kotlin:compose-group-mapping:2.3.20`。关闭额外 Compose 分组映射，不关闭 R8，不跳过检查任务。`--offline --no-daemon :app:assembleRelease --rerun-tasks` 复验 89 秒，92 项执行，含 `minifyReleaseWithR8`，无 R8 警告。`app-release-unsigned.apk` 经 apksigner 确认为未签名，不可直接安装。
+- 核对 `app/build/outputs/mapping/release/` 的 configuration、mapping、seeds 和 APK 中解出的 DEX。业务 ViewModel 已混淆；`CopySyncWorker` 原类名、公开 `(Context, WorkerParameters)` 构造器和 Room `LedgerDatabase_Impl` 保留。Room、DataStore、Hilt 和导航沿用库规则，路由使用字符串和基本类型，无全包保留或忽略警告。静态核验不替代优化构建实机启动。
+- Debug / Release 合并清单与 APK：版本均为 1.0.0（3），最低 API 31、目标 36。权限仅 WAKE_LOCK、RECEIVE_BOOT_COMPLETED 和各自包名下的动态接收器签名权限；无 INTERNET、ACCESS_NETWORK_STATE、FOREGROUND_SERVICE。`allowBackup=true`；按资源表解析两包的 `data_extraction_rules`，云备份与设备迁移均仅包含 `database/ledger.db`、其 `-wal`、`-shm`、`-journal` 和 `file/ledger/active`。
+
+### T01～T11 核查范围
+
+| 场景 | 本机证据 | 仍需设备核对 |
+| --- | --- | --- |
+| T01～T03 | 金额、名称码点、日历、表单状态及图表模型单测 | 键盘、编辑回填、真实跨北京零点与回前台 |
+| T04～T05 | 分组范围、总额、预设清单及图标映射单测 | Room 跨页日小计、重开不补种、快捷排名和查询计划 |
+| T06～T07 | 备份白名单、定位记录、失权、类别规则及 ViewModel 单测 | 系统迁移、缺失恢复点、并发停用与回滚 |
+| T08 | SQL 绑定、检索代次、占比和趋势单测 | 实库跨月分页、图表拖动及编辑返回 |
+| T09～T10 | 归档校验、100001 笔合成往返、轮换与退避单测 | SAF 读回、固定预览、事务替换与恢复点 |
+| T11 | 文件切换中断、回滚、旧任务拒绝、确认去重单测 | SQLite 主库及关联文件保全、主键续写、进程重启和真实后台调度 |
+
+### 用户真机待执行
+
+**M5 设备执行 0 项。** 使用无真实数据的隔离测试机，先自动化再手工，步骤见 [README](../README.md#用户真机验收与安装)。
+
+- [ ] Android Studio 依次运行 `:data:connectedDebugAndroidTest`、`:app:connectedDebugAndroidTest`。分别保存报告和 XML，记录通过、失败、错误及跳过。设备未授权则保持待测。
+- [ ] 断网冷启，连续记收支、跨月补记、编辑删除、停用与恢复类别、检索和图表明细往返；强停重开核对账目、汇总、主题。复测首页滑动、点「＋」、收起 IME 后金额续输。用同包名同签名的 0.2.0 测试安装覆盖升级至 1.0.0，不卸载、不清数据。
+- [ ] SAF 手动导出、读回、导入取消及确认、恢复点回退。授权自动副本，连续提交后重启，验证两代均可恢复；模拟失权、换目录、空间不足、损坏文件及中断，确认失败不覆盖有效副本。测试系统迁移、Q71 两处切换中断和 Q72 主动导出脱敏检查。
+- [ ] 在 API 31 与较新系统分别核对冷启、文件授权、后台任务、明暗主题、双倍字号及读屏。另在本地测试签名的优化包核对 Hilt、Room、DataStore、导航、进程重启后的 Worker 反射创建与投递。测试 Runner 禁止真实后台入队，不能替代此项。
+- [ ] **Q70 性能矩阵**：中端真机，优化构建，固定 10 万笔合成交易、500 类、至少 10 年。按[架构 Q70](../ARCHITECTURE.md#2-性能预算与测量口径q70)分别记录设备、系统、构建、样本数、中位数、P95、失败次数、峰值内存及滚动帧耗时。区分首次与稳定、冷启动与热操作。下列均为目标，非实测值。
+
+| 操作 | P95 目标 |
+| --- | ---: |
+| 冷启动至可操作 | ≤ 2 秒 |
+| 主入口切换 / 月份切换 | ≤ 300 / 500 ms |
+| 新增、编辑、删除提交（不含副本） | 各 ≤ 300 ms |
+| 支出检索（不含防抖） / 月度图表 / 高频名称 | ≤ 800 / 500 / 200 ms |
+| 完整备份含复核 / 整本导入含恢复点、不含人工等待 | ≤ 15 / 30 秒 |
