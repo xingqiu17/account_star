@@ -199,6 +199,13 @@
 - 核对 `app/build/outputs/mapping/release/` 的 configuration、mapping、seeds 和 APK 中解出的 DEX。业务 ViewModel 已混淆；`CopySyncWorker` 原类名、公开 `(Context, WorkerParameters)` 构造器和 Room `LedgerDatabase_Impl` 保留。Room、DataStore、Hilt 和导航沿用库规则，路由使用字符串和基本类型，无全包保留或忽略警告。静态核验不替代优化构建实机启动。
 - Debug / Release 合并清单与 APK：版本均为 1.0.0（3），最低 API 31、目标 36。权限仅 WAKE_LOCK、RECEIVE_BOOT_COMPLETED 和各自包名下的动态接收器签名权限；无 INTERNET、ACCESS_NETWORK_STATE、FOREGROUND_SERVICE。`allowBackup=true`；按资源表解析两包的 `data_extraction_rules`，云备份与设备迁移均仅包含 `database/ledger.db`、其 `-wal`、`-shm`、`-journal` 和 `file/ledger/active`。
 
+### 首页与搜索页分页快照回归
+
+- `Verify-Offline.ps1 -Scope All` 复验通过，143 秒、179 项执行。JVM XML 78/78（domain 22、data 32、app 24），失败、错误、跳过均 0。Gradle SKIPPED 4、NO-SOURCE 20 单列。Detekt、ktlintCheck 通过，app、data Lint 均无问题。Debug 与两份 androidTest APK 编译通过。
+- 离线 `:app:assembleRelease --rerun-tasks` 含 R8，140 秒、92 项执行，0 错误、0 警告。
+- [ ] `GroupedRowsTest` 两条列表路径各 2 项，仅编译，设备执行 0 项。隔离测试机运行后核对空快照首次载入历史记录、长列表滚至末尾后缩短、等长换 ID 后按新键定位并点击、清空无残留，以及同日跨页预取、组头唯一和全日小计不变。
+- [ ] 真机使用已有当月历史账目的测试账本，强停后冷启首页，再首次检索历史支出。核对首屏、日期、金额和点击进入的记录，滚动追加及切换条件均无闪退。
+
 ### T01～T11 核查范围
 
 | 场景 | 本机证据 | 仍需设备核对 |
