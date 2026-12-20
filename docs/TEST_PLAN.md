@@ -206,6 +206,13 @@
 - [ ] `GroupedRowsTest` 两条列表路径各 2 项，仅编译，设备执行 0 项。隔离测试机运行后核对空快照首次载入历史记录、长列表滚至末尾后缩短、等长换 ID 后按新键定位并点击、清空无残留，以及同日跨页预取、组头唯一和全日小计不变。
 - [ ] 真机使用已有当月历史账目的测试账本，强停后冷启首页，再首次检索历史支出。核对首屏、日期、金额和点击进入的记录，滚动追加及切换条件均无闪退。
 
+### 2026-12-20 · 性能优化与全应用 UI 精修
+
+- 合并至 `main` 后实测 `Verify-Offline.ps1 -Scope All` 与离线 `:app:assembleStaging :app:assembleRelease` 全部通过（总耗时 3 分 17 秒，退出码 `0,0`）。
+- 核对 JVM XML：**85/85 通过**（domain 22/22、data 32/32、app 31/31），失败、错误、跳过均为 0；新增 `DateWheelTest`（4 项）、暖色表面容器测试、类别首帧预热与换库重置测试、水平切月手势阈值测试。
+- ktlint、Detekt（`maxIssues: 0`）通过；`data` Lint 无问题，`app` Lint 0 错误（仅 9 项既有 `libs.versions.toml` 的 `NewerVersionAvailable` 版本提示，零源码/资源/清单警告）。Debug、本地 debug 签名 `staging`（R8 开启）与未签名 `release`（R8 开启）及两份 androidTest APK 均编译通过。
+- [ ] 设备执行 0 项。待用户在隔离测试机优先选择 Android Studio `staging` 变体实测：首页竖滑/横滑切月跟手度、点「＋」首帧速度、名称转金额 IME 收起与光标恢复、纯 Compose 吸附日期滚轮与底部月份网格、640×320dp 短屏/横屏记账可达性、快速连点返回防白屏、320dp 双倍字号检索筛选栏及两张图表与设置页视觉效果。
+
 ### T01～T11 核查范围
 
 | 场景 | 本机证据 | 仍需设备核对 |

@@ -42,6 +42,7 @@ $env:ANDROID_USER_HOME = 'D:\workspace\gradle-account-book\android-user'
 `All` 离线执行 `verifyM0 --continue --rerun-tasks`，覆盖三个模块 JVM 测试、静态检查、Debug 和两份 androidTest 包编译，不安装、不执行设备测试。可用 `Domain`、`Data`、`App` 单独复检。缺缓存时记录坐标，在 IDE 补齐后再同步。
 
 - Debug：`app/build/outputs/apk/debug/app-debug.apk`，ID `com.asterfall.accountbook.debug`。
+- Staging：`app/build/outputs/apk/staging/app-staging.apk`，ID `com.asterfall.accountbook.staging`。继承 `release` 的 R8 缩减与混淆配置并使用本机 debug 签名，可在 Android Studio 的 Build Variants 中直接选择 `staging` 安装到隔离测试机对比优化构建流畅度。
 - Release：`app/build/outputs/apk/release/app-release-unsigned.apk`，ID `com.asterfall.accountbook`。R8 缩减和混淆开启，映射在 `app/build/outputs/mapping/release/mapping.txt`。不生成额外的 Compose 分组映射。未签名 APK 不能直接安装。
 
 ## 用户真机验收与安装
