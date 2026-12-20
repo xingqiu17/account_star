@@ -6,6 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+
+internal fun TextStyle.tabularNumbers() = copy(fontFeatureSettings = "tnum")
 
 internal data class AccountBookColors(
     val headerStart: Color,
@@ -15,7 +18,10 @@ internal data class AccountBookColors(
     val expenseBackground: Color,
     val incomeBackground: Color,
     val categoryInk: Color,
-    val divider: Color
+    val divider: Color,
+    val card: Color,
+    val highlight: Color,
+    val mutedSurface: Color
 )
 
 private val light = AccountBookColors(
@@ -26,7 +32,10 @@ private val light = AccountBookColors(
     Color(0xFFFFF0CC),
     Color(0xFFE1F1E9),
     LightColors.onSurface,
-    LightColors.outlineVariant
+    LightColors.outlineVariant,
+    card = LightColors.surfaceContainerLow,
+    highlight = LightColors.secondaryContainer,
+    mutedSurface = LightColors.surfaceContainer
 )
 private val dark = AccountBookColors(
     Color(0xFF554020),
@@ -36,7 +45,10 @@ private val dark = AccountBookColors(
     Color(0xFF40331F),
     Color(0xFF1E392E),
     DarkColors.onSurface,
-    DarkColors.outlineVariant
+    DarkColors.outlineVariant,
+    card = DarkColors.surfaceContainerLow,
+    highlight = DarkColors.secondaryContainer,
+    mutedSurface = DarkColors.surfaceContainer
 )
 internal val LocalAccountBookColors = staticCompositionLocalOf { light }
 

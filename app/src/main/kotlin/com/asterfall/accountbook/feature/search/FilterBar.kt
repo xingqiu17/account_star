@@ -1,20 +1,24 @@
 package com.asterfall.accountbook.feature.search
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -27,9 +31,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
@@ -40,7 +46,9 @@ import com.asterfall.accountbook.feature.entry.DateWheel
 import com.asterfall.accountbook.feature.ledger.Load
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
+import com.asterfall.accountbook.feature.settings.CategoryChoice
 import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
 
 private enum class Panel { DATES, CATEGORIES }
@@ -62,28 +70,51 @@ internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchVie
     } else {
         stringResource(R.string.filter_count, filter.categoryIds.size)
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(dates, filter.startDate != null || filter.endDate != null) {
             focus.clearFocus()
             panel = Panel.DATES
-        }, modifier = Modifier.weight(1f)) {
-            Text(dates, color = MaterialTheme.colorScheme.onSurface)
         }
-        TextButton(onClick = {
+        FilterChip(categories, filter.categoryIds.isNotEmpty()) {
             focus.clearFocus()
             model.loadOptions()
             panel = Panel.CATEGORIES
-        }) { Text(categories, color = MaterialTheme.colorScheme.onSurface) }
+        }
         SearchButton(R.string.filter_reset, model::reset)
     }
     panel?.let { active ->
         val close = { panel = null }
-        ModalBottomSheet(onDismissRequest = close) {
+        ModalBottomSheet(
+            onDismissRequest = close,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
             when (active) {
                 Panel.DATES -> Dates(filter, today, close, model::dates)
                 Panel.CATEGORIES -> Categories(filter, model, close)
             }
         }
+    }
+}
+
+@Composable
+private fun FilterChip(text: String, active: Boolean, click: () -> Unit) {
+    val warm = LocalAccountBookColors.current
+    val color = if (active) warm.highlight else warm.mutedSurface
+    TextButton(
+        onClick = click,
+        modifier = Modifier.semantics { selected = active },
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = color,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        contentPadding = PaddingValues(10.dp, 6.dp)
+    ) {
+        if (active) Icon(painterResource(R.drawable.ic_action_check), null, Modifier.size(16.dp))
+        Text(text, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
     }
 }
 
@@ -100,19 +131,25 @@ private fun Dates(
     val valid = filter.copy(startDate = start, endDate = end).validDates(today)
     val first = today.withDayOfMonth(1)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            SearchButton(R.string.last_week) {
-                start = maxOf(today.minusDays(6), LedgerCalendar.FIRST_DATE)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val week = maxOf(today.minusDays(6), LedgerCalendar.FIRST_DATE)
+            FilterChip(stringResource(R.string.last_week), start == week && end == today) {
+                start = week
                 end = today
             }
-            SearchButton(R.string.this_month) {
+            FilterChip(stringResource(R.string.this_month), start == first && end == today) {
                 start = first
                 end = today
             }
             if (first > LedgerCalendar.FIRST_DATE) {
-                SearchButton(R.string.last_month) {
-                    start = first.minusMonths(1)
-                    end = first.minusDays(1)
+                val previous = first.minusMonths(1)
+                val last = first.minusDays(1)
+                FilterChip(stringResource(R.string.last_month), start == previous && end == last) {
+                    start = previous
+                    end = last
                 }
             }
         }
@@ -175,23 +212,16 @@ private fun Categories(filter: ExpenseFilter, model: SearchViewModel, close: () 
 
 @Composable
 private fun Option(item: Category, active: Boolean, toggle: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val background = if (active) colors.primary.copy(alpha = 0.3f) else colors.surface
-    Column(
-        Modifier.background(background).clickable(onClick = toggle)
-            .semantics { selected = active }.padding(6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        CategoryIcon(item)
-        val name = if (item.isEnabled) {
-            item.name
-        } else {
-            stringResource(
-                R.string.disabled_category,
+    CategoryChoice(Modifier, active, toggle) {
+        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            CategoryIcon(item)
+            val name = if (item.isEnabled) {
                 item.name
-            )
+            } else {
+                stringResource(R.string.disabled_category, item.name)
+            }
+            Text(name, textAlign = TextAlign.Center)
         }
-        Text(if (active) stringResource(R.string.selected_symbol) + name else name)
     }
 }
 

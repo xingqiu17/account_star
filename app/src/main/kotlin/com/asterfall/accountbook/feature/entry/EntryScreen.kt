@@ -2,37 +2,40 @@ package com.asterfall.accountbook.feature.entry
 
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +50,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -56,6 +60,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -72,6 +77,8 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.ui.component.dateLabel
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.delay
@@ -85,8 +92,13 @@ internal fun EntryScreen(
     manage: (TransactionType) -> Unit
 ) {
     val model: EntryViewModel = hiltViewModel()
-    val state by model.state.collectAsStateWithLifecycle()
-    LaunchedEffect(route) { model.attach(route.handle, route.mode) }
+    val live by model.state.collectAsStateWithLifecycle()
+    val state = if (live.categories == null && route.initialCategories != null) {
+        live.copy(categories = route.initialCategories)
+    } else {
+        live
+    }
+    LaunchedEffect(model) { model.attach(route.handle, route.mode, route.initialCategories) }
     LaunchedEffect(state.completed, state.deleted, state.fault) {
         if (state.deleted) onExit(null)
         state.completed?.let { onExit(it) }
@@ -99,6 +111,8 @@ internal fun EntryScreen(
     }
 }
 
+private enum class EntryDialog { DATE, DISCARD, DELETE }
+
 @Composable
 private fun EntryForm(
     route: EntryRoute,
@@ -107,61 +121,58 @@ private fun EntryForm(
     onExit: (YearMonth?) -> Unit,
     manage: (TransactionType) -> Unit
 ) {
-    val today = route.today
-    val browsing = route.browsing
-    var picking by rememberSaveable { mutableStateOf(false) }
+    var dialog by rememberSaveable { mutableStateOf<EntryDialog?>(null) }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    var discard by rememberSaveable { mutableStateOf(false) }
-    var deleting by rememberSaveable { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
-    val modal = picking || discard || deleting
-    val input = rememberEntryInput(requester, modal || state.locked)
+    val input = rememberEntryInput(requester, dialog != null || state.locked)
     val focus = LocalFocusManager.current
-    val scroll = rememberScrollState()
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(state.saving) {
-        if (state.saving) {
-            focus.clearFocus()
-            expanded = false
-        }
+    LaunchedEffect(state.saving, input.naming) {
+        if (state.saving) focus.clearFocus()
+        if (state.saving || input.naming) expanded = false
     }
     fun back() {
         when {
             state.locked -> Unit
             input.consumeBack() -> Unit
             expanded -> expanded = false
-            state.dirty -> discard = true
+            state.dirty -> dialog = EntryDialog.DISCARD
             else -> onExit(null)
         }
     }
     BackHandler { back() }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
-        EntryBar(state, { back() }, { deleting = true }) {
-            expanded = false
-            model.type(it)
+    EntryLayout(
+        expanded,
+        input.imeVisible,
+        header = {
+            EntryBar(state, ::back, { dialog = EntryDialog.DELETE }) {
+                expanded = false
+                model.type(it)
+            }
+        },
+        footer = { SaveBar(state) { model.submit(it, route.browsing) } }
+    ) { grid ->
+        AmountField(state, requester, input::amount, model::press, model::amount)
+        Box(grid.padding(horizontal = 12.dp)) {
+            CategoryGrid(state, expanded, {
+                input.amount()
+                expanded = !expanded
+            }, model::category, manage)
+            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
-        Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp)) {
-            AmountField(state, requester, input::amount, model::press, model::amount)
-            CategoryGrid(state, expanded, { expanded = !expanded }, model::category, manage)
-            FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
-            NameField(state, input, model::name)
-            Suggestions(state, model::name)
-            DateRow(state, today, { picking = true }, { model.amount("") })
-            if (!input.naming) AmountKeyboard(state.locked, model::press)
-        }
-        SnackbarHost(snackbar)
-        SaveBar(state) { model.submit(it, browsing) }
+        FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
+        input.InputPanel(state, model, route, expanded) { dialog = EntryDialog.DATE }
     }
     SavedNotice(state.notice, snackbar, model::dismissNotice)
-    if (picking) {
-        DateWheel(state.draft.date, today, { picking = false }) {
+    if (dialog == EntryDialog.DATE) {
+        DateWheel(state.draft.date, route.today, { dialog = null }) {
             model.date(it)
-            picking = false
+            dialog = null
         }
     }
-    if (discard) DiscardDialog({ discard = false }) { onExit(null) }
-    DeleteConfirmation(deleting, state.original, { deleting = false }) {
-        model.submit(SaveIntent.DELETE, browsing)
+    if (dialog == EntryDialog.DISCARD) DiscardDialog({ dialog = null }) { onExit(null) }
+    DeleteConfirmation(dialog == EntryDialog.DELETE, state.original, { dialog = null }) {
+        model.submit(SaveIntent.DELETE, route.browsing)
     }
 }
 
@@ -173,37 +184,35 @@ private fun EntryBar(
     select: (TransactionType) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val description = stringResource(R.string.back)
+    val shape = RoundedCornerShape(20.dp)
+    val track = LocalAccountBookColors.current.mutedSurface
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(
-            onClick = back,
-            modifier = Modifier.semantics {
-                contentDescription = description
-            }
-        ) {
-            Text(stringResource(R.string.symbol_back), fontSize = 32.sp)
+        IconButton(onClick = back) {
+            Icon(painterResource(R.drawable.ic_action_back), stringResource(R.string.back))
         }
-        TransactionType.entries.forEach { type ->
-            val active = state.draft.type == type
-            val label = if (type == TransactionType.EXPENSE) R.string.expense else R.string.income
-            Box(
-                Modifier.weight(1f).heightIn(min = 48.dp)
-                    .background(
-                        if (active) colors.primary else colors.background,
-                        RoundedCornerShape(16.dp)
+        Row(Modifier.background(track, shape).padding(3.dp)) {
+            TransactionType.entries.forEach { type ->
+                val active = state.draft.type == type
+                val expense = type == TransactionType.EXPENSE
+                val label = if (expense) R.string.expense else R.string.income
+                Surface(
+                    onClick = { select(type) },
+                    enabled = !state.locked,
+                    modifier = Modifier.semantics { selected = active },
+                    shape = shape,
+                    color = if (active) colors.primary else track
+                ) {
+                    Text(
+                        stringResource(label),
+                        Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                        color = if (active) colors.onPrimary else colors.onSurface,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
                     )
-                    .clickable(enabled = !state.locked) { select(type) }
-                    .semantics { selected = active },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    stringResource(label),
-                    color = if (active) colors.onPrimary else colors.onSurface,
-                    fontWeight = FontWeight.SemiBold
-                )
+                }
             }
         }
         Box(Modifier.size(48.dp)) {
@@ -222,30 +231,42 @@ private fun AmountField(
 ) {
     val context = LocalContext.current
     var focused by remember { mutableStateOf(false) }
-    val amount = state.draft.amount
     val colors = MaterialTheme.colorScheme
+    val warm = LocalAccountBookColors.current
+    val shape = RoundedCornerShape(16.dp)
+    val active = focused && !state.locked
+    val stroke = if (active) {
+        BorderStroke(1.5.dp, colors.primary)
+    } else {
+        BorderStroke(1.dp, warm.divider)
+    }
     fun paste() {
         val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-        clip?.getItemAt(0)?.text?.let { change(it.toString()) }
+        clip?.getItemAt(0)?.text?.takeIf { it.isNotEmpty() }?.let { change(it.toString()) }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(
-            Modifier.weight(1f).focusRequester(requester).onFocusChanged { focused = it.isFocused }
-                .onPreviewKeyEvent { event ->
-                    AmountKey(
-                        !state.locked && event.type == KeyEventType.KeyDown,
-                        event.utf16CodePoint.toChar(),
-                        event.key == Key.Backspace,
-                        event.isCtrlPressed && event.key == Key.V
-                    ).consume(press, ::paste)
-                }.focusable().clickable(enabled = !state.locked, onClick = focus)
-                .padding(vertical = 8.dp)
-        ) {
-            Text(stringResource(R.string.amount), color = colors.onSurfaceVariant, fontSize = 13.sp)
-            AmountText(amount, focused && !state.locked)
-        }
-        TextButton(onClick = { paste() }, enabled = !state.locked) {
-            Text(stringResource(R.string.paste), color = colors.onSurfaceVariant)
+    Column(
+        Modifier.padding(horizontal = 12.dp).fillMaxWidth().background(warm.card, shape)
+            .border(stroke, shape)
+            .focusRequester(requester).onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                AmountKey(
+                    !state.locked && event.type == KeyEventType.KeyDown,
+                    event.utf16CodePoint.toChar(),
+                    event.key == Key.Backspace,
+                    event.isCtrlPressed && event.key == Key.V
+                ).consume(press, ::paste)
+            }.focusable(enabled = !state.locked)
+            .combinedClickable(
+                enabled = !state.locked,
+                onClick = focus,
+                onLongClickLabel = stringResource(R.string.paste),
+                onLongClick = ::paste
+            ).padding(horizontal = 16.dp, vertical = 6.dp)
+    ) {
+        Text(stringResource(R.string.amount), color = colors.onSurfaceVariant, fontSize = 13.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.currency_yuan), fontSize = 24.sp)
+            AmountText(state.draft.amount, active)
         }
     }
     FieldError(
@@ -273,47 +294,98 @@ private fun AmountText(amount: String, focused: Boolean) {
             blink.value = !blink.value
         }
     }
-    Text(
+    BasicText(
         amount.ifEmpty { stringResource(R.string.amount_hint) },
-        modifier = Modifier.drawWithContent {
+        modifier = Modifier.padding(horizontal = 6.dp).drawWithContent {
             drawContent()
             if (focused && blink.value) {
                 val result = layout.value ?: return@drawWithContent
                 val index = if (amount.isEmpty()) 0 else result.layoutInput.text.length
                 val end = result.getCursorRect(index)
-                drawLine(colors.onSurface, end.topLeft, Offset(end.left, end.bottom), 2.dp.toPx())
+                drawLine(colors.secondary, end.topLeft, Offset(end.left, end.bottom), 2.dp.toPx())
             }
         },
         onTextLayout = { layout.value = it },
-        fontSize = 34.sp,
-        lineHeight = 40.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = if (amount.isEmpty()) colors.onSurfaceVariant else colors.onSurface
+        maxLines = 1,
+        autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 34.sp),
+        style = MaterialTheme.typography.headlineLarge.tabularNumbers().copy(
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (amount.isEmpty()) colors.onSurfaceVariant else colors.onSurface
+        )
     )
 }
 
 @Composable
+private fun EntryInput.InputPanel(
+    state: EntryUiState,
+    model: EntryViewModel,
+    route: EntryRoute,
+    expanded: Boolean,
+    pick: () -> Unit
+) {
+    val warm = LocalAccountBookColors.current
+    Surface(color = warm.card, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
+        Column {
+            HorizontalDivider(thickness = 1.dp, color = warm.divider)
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
+                NameField(state, this@InputPanel, model::name)
+                Suggestions(state, model::name)
+                DateRow(state, route.today, pick) { model.amount("") }
+                // Compose 动画跟随系统时长缩放；退出不保留键盘，避免与输入法叠加。
+                AnimatedVisibility(
+                    visible = !naming && !imeVisible && !expanded,
+                    enter = fadeIn(tween(120)),
+                    exit = ExitTransition.None
+                ) {
+                    AmountKeyboard(state.locked, model::press)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -> Unit) {
-    val clear = stringResource(R.string.clear_name)
-    OutlinedTextField(
-        state.draft.name, change,
-        modifier = Modifier.fillMaxWidth().onFocusChanged { input.nameFocus(it.isFocused) },
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
+    val outline = if (input.naming) Modifier.border(1.5.dp, colors.primary, shape) else Modifier
+    val label = stringResource(R.string.name)
+    BasicTextField(
+        value = state.draft.name,
+        onValueChange = change,
+        modifier = Modifier.fillMaxWidth()
+            .background(LocalAccountBookColors.current.mutedSurface, shape)
+            .then(outline).onFocusChanged { input.nameFocus(it.isFocused) }
+            .semantics { contentDescription = label },
         enabled = !state.locked,
         singleLine = true,
-        label = { Text(stringResource(R.string.name)) },
-        placeholder = { Text(stringResource(R.string.name_hint)) },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+        cursorBrush = SolidColor(colors.secondary),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { input.amount() }),
-        trailingIcon = {
-            if (state.draft.name.isNotEmpty()) {
-                IconButton(
-                    onClick = { change("") },
-                    modifier = Modifier.semantics {
-                        contentDescription =
-                            clear
+        decorationBox = { field ->
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painterResource(R.drawable.ic_action_note),
+                    null,
+                    Modifier.padding(horizontal = 12.dp).size(20.dp),
+                    tint = colors.onSurfaceVariant
+                )
+                Box(Modifier.weight(1f)) {
+                    if (state.draft.name.isEmpty()) {
+                        Text(stringResource(R.string.name_hint), color = colors.onSurfaceVariant)
                     }
-                ) {
-                    Text(stringResource(R.string.symbol_clear), fontSize = 20.sp)
+                    field()
+                }
+                if (state.draft.name.isNotEmpty()) {
+                    IconButton(onClick = { change("") }, enabled = !state.locked) {
+                        Icon(
+                            painterResource(R.drawable.ic_action_clear_circle),
+                            stringResource(R.string.clear_name),
+                            Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -328,13 +400,31 @@ private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -
 
 @Composable
 private fun DateRow(state: EntryUiState, today: LocalDate, pick: () -> Unit, clear: () -> Unit) {
-    val ink = MaterialTheme.colorScheme.onSurface
+    val fill = LocalAccountBookColors.current.mutedSurface
+    val shape = RoundedCornerShape(16.dp)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = pick, enabled = !state.locked) {
-            Text(dateLabel(state.draft.date, today), color = ink)
+        Surface(
+            onClick = pick,
+            modifier = Modifier.weight(1f, fill = false),
+            enabled = !state.locked,
+            color = fill,
+            shape = shape
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(painterResource(R.drawable.ic_action_calendar), null, Modifier.size(18.dp))
+                Text(dateLabel(state.draft.date, today), fontSize = 14.sp)
+            }
         }
-        TextButton(onClick = clear, enabled = !state.locked) {
-            Text(stringResource(R.string.clear_amount), color = ink)
+        Surface(onClick = clear, enabled = !state.locked, color = fill, shape = shape) {
+            Text(
+                stringResource(R.string.clear_amount),
+                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                fontSize = 14.sp
+            )
         }
     }
     FieldError(state.error, AppError.INVALID_DATE to R.string.date_invalid)
@@ -343,13 +433,11 @@ private fun DateRow(state: EntryUiState, today: LocalDate, pick: () -> Unit, cle
 @Composable
 private fun FieldError(error: AppError?, vararg options: Pair<AppError, Int>) {
     val message = options.firstOrNull { it.first == error }?.second ?: return
-    val target = remember { BringIntoViewRequester() }
     Text(
         stringResource(message),
-        Modifier.bringIntoViewRequester(target),
+        Modifier.padding(horizontal = 12.dp),
         color = MaterialTheme.colorScheme.error
     )
-    LaunchedEffect(message) { target.bringIntoView() }
 }
 
 @Composable
@@ -360,12 +448,21 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
         state.original != null -> R.string.save_changes
         else -> R.string.save
     }
-    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().background(LocalAccountBookColors.current.card)
+            .padding(12.dp, 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        val button = Modifier.weight(1f).heightIn(min = 48.dp)
         if (state.original == null) {
             OutlinedButton(
                 onClick = { submit(SaveIntent.NEXT) },
                 enabled = !state.locked && state.retry == null,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                modifier = button,
+                shape = shape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                contentPadding = PaddingValues(6.dp)
             ) {
                 Text(stringResource(R.string.another), color = MaterialTheme.colorScheme.onSurface)
             }
@@ -373,22 +470,9 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
         Button(
             onClick = { submit(SaveIntent.RETURN) },
             enabled = !state.locked,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+            modifier = button,
+            shape = shape,
+            contentPadding = PaddingValues(6.dp)
         ) { Text(stringResource(label), textAlign = TextAlign.Center) }
     }
-}
-
-@Composable
-private fun DiscardDialog(keep: () -> Unit, discard: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = keep,
-        title = { Text(stringResource(R.string.discard_title)) },
-        text = { Text(stringResource(R.string.discard_message)) },
-        confirmButton = { Button(onClick = keep) { Text(stringResource(R.string.keep)) } },
-        dismissButton = {
-            TextButton(onClick = discard) {
-                Text(stringResource(R.string.discard), color = MaterialTheme.colorScheme.error)
-            }
-        }
-    )
 }

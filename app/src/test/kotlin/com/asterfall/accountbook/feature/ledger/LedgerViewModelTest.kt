@@ -1,9 +1,11 @@
 package com.asterfall.accountbook.feature.ledger
 
 import androidx.paging.PagingData
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
+import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
@@ -16,6 +18,7 @@ import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.MonthRange
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
+import com.asterfall.accountbook.feature.settings.FakeCategories
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -77,11 +80,26 @@ class LedgerViewModelTest {
     }
 
     @Test
+    fun monthSwipeRequiresDistanceAndHorizontalDominance() {
+        assertEquals(1, horizontalSwipeDirection(-80f, 20f, 60f))
+        assertEquals(-1, horizontalSwipeDirection(60f, -10f, 60f))
+        assertEquals(0, horizontalSwipeDirection(59f, 0f, 60f))
+        assertEquals(0, horizontalSwipeDirection(-60f, 40f, 60f))
+        assertEquals(0, horizontalSwipeDirection(70f, -100f, 60f))
+    }
+
+    @Test
     fun replacementRebuildsFeedAndRejectsLateFaultsFromOldHandle() {
         val dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
         try {
+            val nextCategories = MutableSharedFlow<List<Category>>()
+            val categories = object : CategoryRepository by FakeCategories() {
+                override fun enabled(handle: LedgerHandle) =
+                    if (handle === store) flowOf(emptyList<Category>()) else nextCategories
+            }
             val model = LedgerViewModel(
+                categories,
                 store,
                 ObserveMonthlyLedgerUseCase(store, store),
                 LedgerCalendar(clock)
@@ -91,10 +109,13 @@ class LedgerViewModelTest {
                 override val invalidation = nextErrors
             }
             dispatcher.scheduler.runCurrent()
+            assertEquals(emptyList<Category>(), model.enabledCategories.value)
             val old = model.feed.value
             model.saved(YearMonth.of(2026, 9))
             events.tryEmit(LedgerSessionEvent.Replaced(next))
             dispatcher.scheduler.runCurrent()
+            assertNull(model.enabledCategories.value)
+            assertEquals(1, nextCategories.subscriptionCount.value)
             model.fault(store, AppError.STALE_SESSION)
             events.tryEmit(LedgerSessionEvent.Fault(AppError.LEDGER_UNAVAILABLE))
             dispatcher.scheduler.runCurrent()
@@ -116,6 +137,7 @@ class LedgerViewModelTest {
         try {
             val model =
                 LedgerViewModel(
+                    FakeCategories(),
                     store,
                     ObserveMonthlyLedgerUseCase(store, store),
                     LedgerCalendar(clock)

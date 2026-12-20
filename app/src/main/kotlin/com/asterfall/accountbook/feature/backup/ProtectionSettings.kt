@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +30,8 @@ import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupPreview
 import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.feature.settings.SettingDivider
+import com.asterfall.accountbook.feature.settings.SettingRow
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -54,22 +55,19 @@ internal fun ProtectionSettings(model: ProtectionViewModel, copies: () -> Unit) 
     }
     LaunchedEffect(model) { model.inspect() }
     val ready = !state.busy
-    TextButton(onClick = copies, enabled = ready) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.backup_auto), color = MaterialTheme.colorScheme.onSurface)
-            CopyLabel(status)
-        }
-    }
-    ProtectionAction(R.string.backup_export, ready && state.info != null) { exporting = true }
-    ProtectionAction(R.string.backup_import, ready) { open.launch(arrayOf("*/*")) }
-    val recovery = state.info?.recovery
-    ProtectionAction(R.string.backup_restore, ready && recovery != null) { model.preview(null) }
-    if (recovery != null) {
-        BackupSummary(recovery)
-    } else if (state.info != null) {
-        val missing = state.info?.recoveryError == AppError.RECOVERY_MISSING
-        Text(stringResource(if (missing) R.string.recovery_missing else R.string.recovery_invalid))
-    }
+    SettingRow(R.string.backup_auto, lastSuccess(status), ready, { CopyLabel(status) }, copies)
+    SettingDivider()
+    SettingRow(R.string.backup_export, enabled = ready && state.info != null) { exporting = true }
+    SettingDivider()
+    SettingRow(R.string.backup_import, enabled = ready) { open.launch(arrayOf("*/*")) }
+    SettingDivider()
+    SettingRow(
+        R.string.backup_restore,
+        recoverySubtitle(state),
+        enabled = ready && state.info?.recovery != null
+    ) { model.preview(null) }
+    SettingDivider()
+    DiagnosticSetting()
     if (exporting) {
         state.info?.let { info ->
             ConfirmExport(info.counts, { exporting = false }) {
@@ -78,19 +76,27 @@ internal fun ProtectionSettings(model: ProtectionViewModel, copies: () -> Unit) 
             }
         }
     }
-    DiagnosticActions()
     ProtectionFeedback(model, state)
 }
 
 @Composable
-private fun ProtectionAction(label: Int, enabled: Boolean, click: () -> Unit) {
-    TextButton(onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-        val color = MaterialTheme.colorScheme.onSurface
-        Text(
-            stringResource(label),
-            Modifier.fillMaxWidth(),
-            color.copy(alpha = if (enabled) 1f else 0.5f)
+private fun recoverySubtitle(state: ProtectionState): String {
+    val info = state.info
+    val recovery = info?.recovery
+    return when {
+        recovery != null -> stringResource(
+            R.string.recovery_summary,
+            recovery.exportedAt.displayTime(),
+            recovery.counts.income + recovery.counts.expense
         )
+
+        state.busy -> stringResource(R.string.loading)
+
+        info == null -> stringResource(R.string.read_error)
+
+        info.recoveryError == AppError.RECOVERY_MISSING -> stringResource(R.string.recovery_missing)
+
+        else -> stringResource(R.string.recovery_invalid)
     }
 }
 

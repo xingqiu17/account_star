@@ -13,11 +13,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,9 +33,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,11 +52,13 @@ import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MonthPicker(
     selected: YearMonth,
@@ -55,52 +67,80 @@ internal fun MonthPicker(
     select: (YearMonth) -> Unit
 ) {
     var year by remember { mutableIntStateOf(selected.year) }
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        year--
-                    }, enabled = year > LedgerCalendar.FIRST_DATE.year) {
-                        Text(stringResource(R.string.prev_year))
-                    }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Text(stringResource(R.string.year, year))
-                    }
-                    TextButton(onClick = { year++ }, enabled = year < current.year) {
-                        Text(stringResource(R.string.next_year))
-                    }
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                IconButton(onClick = { year-- }, enabled = year > LedgerCalendar.FIRST_DATE.year) {
+                    Icon(
+                        painterResource(R.drawable.ic_action_chevron_left),
+                        stringResource(R.string.prev_year)
+                    )
                 }
-                for (months in (1..12).chunked(3)) {
-                    Row {
-                        months.forEach { number ->
-                            val month = YearMonth.of(year, number)
-                            TextButton(
-                                onClick = { select(month) },
-                                enabled = month <= current,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                val label = stringResource(R.string.month_short, number)
-                                Text(
-                                    if (month ==
-                                        selected
-                                    ) {
-                                        stringResource(R.string.selected_symbol) + label
-                                    } else {
-                                        label
-                                    }
-                                )
-                            }
+                Text(
+                    stringResource(R.string.year, year),
+                    style = MaterialTheme.typography.titleLarge.tabularNumbers(),
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(onClick = { year++ }, enabled = year < current.year) {
+                    Icon(
+                        painterResource(R.drawable.ic_action_chevron_right),
+                        stringResource(R.string.next_year)
+                    )
+                }
+            }
+            for (months in (1..12).chunked(4)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    months.forEach { number ->
+                        val month = YearMonth.of(year, number)
+                        val active = month == selected
+                        MonthCard(Modifier.weight(1f), number, active, month <= current) {
+                            select(month)
                         }
                     }
                 }
             }
+            FilledTonalButton(onClick = { select(current) }, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.back_month))
+            }
         }
-    )
+    }
+}
+
+@Composable
+private fun MonthCard(
+    modifier: Modifier,
+    number: Int,
+    active: Boolean,
+    enabled: Boolean,
+    select: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = select,
+        enabled = enabled,
+        modifier = modifier.heightIn(min = 48.dp).semantics { selected = active },
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) colors.primary else LocalAccountBookColors.current.mutedSurface
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                stringResource(R.string.month_short, number),
+                color = when {
+                    !enabled -> colors.onSurface.copy(alpha = 0.38f)
+                    active -> colors.onPrimary
+                    else -> colors.onSurface
+                },
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+            )
+        }
+    }
 }
 
 @Composable
@@ -137,6 +177,7 @@ internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
                 Text(stringResource(R.string.month_expense), color = headerInk, fontSize = 14.sp)
                 Text(
                     AmountRules.display(total.expenseFen),
+                    style = MaterialTheme.typography.headlineLarge.tabularNumbers(),
                     color = headerInk,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 36.sp,
@@ -168,7 +209,13 @@ internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
 private fun Metric(label: Int, amount: String) {
     Column {
         Text(stringResource(label), color = headerInk, fontSize = 13.sp)
-        Text(amount, color = headerInk, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            amount,
+            style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+            color = headerInk,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -176,7 +223,7 @@ private fun Metric(label: Int, amount: String) {
 internal fun DayHeader(
     date: LocalDate,
     today: LocalDate,
-    load: Load<Map<LocalDate, LedgerTotals>>,
+    dayTotals: Load<LedgerTotals?>,
     retry: () -> Unit
 ) {
     val title = when (date) {
@@ -198,12 +245,12 @@ internal fun DayHeader(
             Text(day, fontSize = 13.sp, color = colors.onSurfaceVariant)
         }
         Column(Modifier.weight(1.7f), horizontalAlignment = Alignment.End) {
-            when (load) {
+            when (dayTotals) {
                 Load.Failed -> Retry(R.string.summary_error, retry)
 
                 Load.Loading -> Unit
 
-                is Load.Data -> load.value[date]?.let { total ->
+                is Load.Data -> dayTotals.value?.let { total ->
                     if (total.expenseFen > 0) DailyAmount(R.string.expense, total.expenseFen)
                     if (total.incomeFen > 0) DailyAmount(R.string.income, total.incomeFen)
                 }
@@ -216,6 +263,7 @@ internal fun DayHeader(
 private fun DailyAmount(label: Int, fen: Long) {
     Text(
         stringResource(R.string.day_amount, stringResource(label), AmountRules.display(fen)),
+        style = MaterialTheme.typography.bodySmall.tabularNumbers(),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 13.sp
     )
@@ -227,16 +275,23 @@ internal fun LedgerDetail(row: Transaction, compact: Boolean, edit: (Long) -> Un
     val amount = remember(row.amount, row.category.type) {
         AmountRules.detail(row.amount, row.category.type)
     }
+    val amountStyle = MaterialTheme.typography.bodyLarge.tabularNumbers().copy(
+        fontSize = 18.sp,
+        fontWeight = FontWeight.Medium
+    )
     val green = LocalAccountBookColors.current.income
     val ink = if (income) green else MaterialTheme.colorScheme.onSurface
-    val spoken = stringResource(
-        R.string.row_spoken,
-        row.date.toString(),
-        row.name,
-        row.category.name,
-        stringResource(if (income) R.string.income else R.string.expense),
-        AmountRules.display(row.amount.fen)
-    )
+    val resources = LocalResources.current
+    val spoken = remember(row, resources.configuration.locales) {
+        resources.getString(
+            R.string.row_spoken,
+            row.date.toString(),
+            row.name,
+            row.category.name,
+            resources.getString(if (income) R.string.income else R.string.expense),
+            AmountRules.display(row.amount.fen)
+        )
+    }
     Box(
         Modifier.fillMaxWidth().clickable { edit(row.id) }
             .clearAndSetSemantics { contentDescription = spoken }
@@ -260,16 +315,11 @@ internal fun LedgerDetail(row: Transaction, compact: Boolean, edit: (Long) -> Un
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (!stacked) {
-                    Text(
-                        amount,
-                        color = ink,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                if (!stacked) Text(amount, color = ink, style = amountStyle)
             }
-            if (stacked) Text(amount, Modifier.align(Alignment.End), color = ink, fontSize = 18.sp)
+            if (stacked) {
+                Text(amount, Modifier.align(Alignment.End), color = ink, style = amountStyle)
+            }
         }
     }
     HorizontalDivider(

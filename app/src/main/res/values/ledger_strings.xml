@@ -5,7 +5,6 @@
     <string name="settings">设置</string>
     <string name="add_entry">记一笔</string>
     <string name="month_label">%1$d年%2$d月</string>
-    <string name="month_button">%1$d年%2$d月  ▾</string>
     <string name="month_short">%1$d月</string>
     <string name="year">%1$d年</string>
     <string name="back_month">回到本月</string>
@@ -76,8 +75,6 @@
     <string name="discard_title">放弃这笔账的修改？</string>
     <string name="discard_message">尚未保存的内容会丢失。</string>
     <string name="row_spoken">%1$s，%2$s，%3$s，%4$s %5$s 元</string>
-    <string name="selected_symbol">✓</string>
-    <string name="symbol_back">‹</string>
-    <string name="symbol_clear">⊗</string>
+    <string name="currency_yuan">¥</string>
     <string name="symbol_dot">.</string>
 </resources>

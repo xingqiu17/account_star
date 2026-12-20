@@ -6,6 +6,7 @@ import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.TransactionRepository
@@ -87,8 +88,21 @@ class EntryViewModelTest {
         fill()
     }
 
-    private fun newModel() = EntryViewModel(
-        FakeCategories(),
+    @Test
+    fun warmCategoriesAreAvailableBeforeCollectionAndReplacedByLiveData() {
+        val warm = listOf(Category(2, TransactionType.EXPENSE, "餐饮", "meal", true, false))
+        val live = object : CategoryRepository by FakeCategories() {
+            override fun enabled(handle: LedgerHandle) = flowOf(emptyList<Category>())
+        }
+        model = newModel(live)
+        model.attach(handle, initialCategories = warm)
+        assertEquals(warm, model.state.value.categories)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(emptyList<Category>(), model.state.value.categories)
+    }
+
+    private fun newModel(categories: CategoryRepository = FakeCategories()) = EntryViewModel(
+        categories,
         store,
         SaveTransactionUseCase(store, calendar),
         DeleteTransactionUseCase(store),
