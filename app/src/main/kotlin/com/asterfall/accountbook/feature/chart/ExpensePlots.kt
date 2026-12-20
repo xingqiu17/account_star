@@ -1,34 +1,56 @@
 package com.asterfall.accountbook.feature.chart
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.DailyExpense
 import com.asterfall.accountbook.domain.model.ExpenseRing
 import com.asterfall.accountbook.domain.model.Sector
 import com.asterfall.accountbook.domain.rule.AmountRules
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import kotlin.math.atan2
 import kotlin.math.roundToInt
@@ -37,17 +59,24 @@ private const val FULL_TURN = 360f
 private const val START = -90f
 private const val RADIUS = 0.4f
 private const val LINE_INSET = 0.05f
+private const val SPAN = 1f - 2 * LINE_INSET
+private const val MAX_TICKS = 4
+private const val CENTER_FRACTION = 0.5f
 private val palette = listOf(
-    Color(0xFFE39C18),
-    Color(0xFF3C9484),
-    Color(0xFF567AC4),
-    Color(0xFFBF6686),
-    Color(0xFF8B6ABB),
-    Color(0xFFD0673B)
+    Color(0xFFE8A225),
+    Color(0xFF359683),
+    Color(0xFF4F7CC7),
+    Color(0xFFD66B7A),
+    Color(0xFF8D6EC2),
+    Color(0xFFDF7641)
 )
 
-internal fun sectorColor(ring: ExpenseRing, item: Sector) =
-    if (item.category == null) Color.Gray else palette[ring.sectors.indexOf(item)]
+@Composable
+internal fun sectorColor(ring: ExpenseRing, item: Sector): Color = when {
+    item.category != null -> palette[ring.sectors.indexOf(item)]
+    MaterialTheme.colorScheme.surface.luminance() < 0.5f -> Color(0xFF787268)
+    else -> Color(0xFFABA497)
+}
 
 @Composable
 internal fun percentage(amount: Long, total: Long) =
@@ -55,9 +84,21 @@ internal fun percentage(amount: Long, total: Long) =
 
 @Composable
 internal fun Donut(ring: ExpenseRing, selected: Sector?, select: (Sector?) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+    val colors = ring.sectors.map { sectorColor(ring, it) }
+    val emphasis = ring.sectors.map {
+        animateFloatAsState(if (it == selected) 1f else 0f, tween(180), label = "sector")
+    }
+    val other = stringResource(R.string.other_categories)
+    val actions = ring.sectors.map { item ->
+        CustomAccessibilityAction(item.category?.name ?: other) {
+            select(item)
+            true
+        }
+    }
+    Box(Modifier.fillMaxWidth().chartCard().padding(12.dp), contentAlignment = Alignment.Center) {
         Box(
-            Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f),
+            Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f)
+                .semantics(mergeDescendants = true) { customActions = actions },
             contentAlignment = Alignment.Center
         ) {
             Canvas(
@@ -69,41 +110,56 @@ internal fun Donut(ring: ExpenseRing, selected: Sector?, select: (Sector?) -> Un
                     }
                 }
             ) {
-                val radius = size.minDimension * RADIUS
                 var angle = START
-                ring.sectors.forEach { item ->
+                ring.sectors.forEachIndexed { index, item ->
                     val sweep = FULL_TURN * item.amountFen / ring.totalFen
-                    val width = if (item == selected) 0.19f else 0.13f
+                    val gap = if (ring.sectors.size == 1) 0f else minOf(1.5f, sweep / 2)
+                    val expansion = emphasis[index].value
+                    val radius = size.minDimension * (RADIUS + 0.01f * expansion)
                     drawArc(
-                        sectorColor(ring, item),
-                        angle,
-                        sweep,
+                        colors[index],
+                        angle + gap / 2,
+                        sweep - gap,
                         false,
                         center - Offset(radius, radius),
                         Size(radius * 2, radius * 2),
-                        style = Stroke(width * size.minDimension)
+                        style = Stroke((0.13f + 0.04f * expansion) * size.minDimension)
                     )
                     angle += sweep
                 }
             }
-            Column(
-                Modifier.fillMaxWidth(0.54f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val label = when {
-                    selected == null -> stringResource(R.string.month_expense)
-                    selected.category == null -> stringResource(R.string.other_categories)
-                    else -> requireNotNull(selected.category).name
-                }
-                Text(label, textAlign = TextAlign.Center)
-                Text(AmountRules.display(selected?.amountFen ?: ring.totalFen))
-                if (selected == null) {
-                    Text(stringResource(R.string.expense_count, ring.count))
-                } else {
-                    Text(percentage(selected.amountFen, ring.totalFen))
-                }
-            }
+            DonutLabel(ring, selected)
         }
+    }
+}
+
+@Composable
+private fun DonutLabel(ring: ExpenseRing, selected: Sector?) {
+    val label = when {
+        selected == null -> stringResource(R.string.month_expense)
+        else -> selected.category?.name ?: stringResource(R.string.other_categories)
+    }
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.fillMaxWidth(0.55f),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            label,
+            fontSize = 13.sp,
+            color = muted,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        ChartAmount(selected?.amountFen ?: ring.totalFen, 24.sp, alignment = TextAlign.Center)
+        val detail = if (selected == null) {
+            stringResource(R.string.expense_count, ring.count)
+        } else {
+            percentage(selected.amountFen, ring.totalFen)
+        }
+        Text(detail, color = muted, style = MaterialTheme.typography.labelMedium.tabularNumbers())
     }
 }
 
@@ -119,11 +175,13 @@ private fun ExpenseRing.hit(delta: Offset): Sector {
 
 @Composable
 internal fun TrendLine(rows: List<DailyExpense>, date: LocalDate?, select: (Int) -> Unit) {
-    val line = MaterialTheme.colorScheme.primary
-    val highlight = MaterialTheme.colorScheme.onSurface
-    val peak = rows.maxOf { it.amountFen }.coerceAtLeast(1)
-    Canvas(
-        Modifier.fillMaxWidth().height(190.dp).pointerInput(rows.size) {
+    val colors = MaterialTheme.colorScheme
+    val warm = LocalAccountBookColors.current
+    val peak = remember(rows) { rows.maxOf { it.amountFen } }
+    val index = rows.indexOfFirst { it.date == date }
+    val ticks = minOf(rows.size, MAX_TICKS)
+    Column(
+        Modifier.fillMaxWidth().chartCard().padding(12.dp).pointerInput(rows.size) {
             // 子画布先消费移动，不把拖动交给外层横滑切月。
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -138,20 +196,91 @@ internal fun TrendLine(rows: List<DailyExpense>, date: LocalDate?, select: (Int)
             }
         }
     ) {
-        val span = 1f - 2 * LINE_INSET
-        val step = size.width * span / rows.lastIndex.coerceAtLeast(1)
-        var previous: Offset? = null
-        rows.forEachIndexed { index, row ->
-            val x = if (rows.size == 1) center.x else size.width * LINE_INSET + index * step
-            val y = size.height * (1f - LINE_INSET - span * row.amountFen / peak)
-            val point = Offset(x, y)
-            previous?.let { drawLine(line, it, point, 2.dp.toPx()) }
-            drawCircle(line, 3.dp.toPx(), point)
-            if (row.date == date) drawCircle(highlight, 5.dp.toPx(), point)
-            previous = point
+        Text(
+            stringResource(R.string.trend_peak, AmountRules.display(peak)),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.tabularNumbers()
+        )
+        rows.getOrNull(index)?.let { Marker(it, dayPosition(index, rows.size)) }
+        Canvas(Modifier.fillMaxWidth().height(170.dp)) {
+            val points = rows.mapIndexed { i, row ->
+                Offset(
+                    size.width * dayPosition(i, rows.size),
+                    size.height * (1f - LINE_INSET - SPAN * row.amountFen / peak)
+                )
+            }
+            drawTrend(points, index, colors.primary, colors.outline, warm.card)
+        }
+        val spacing = if (ticks == 1) Arrangement.Center else Arrangement.SpaceBetween
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = spacing) {
+            val step = rows.lastIndex.toFloat() / (ticks - 1).coerceAtLeast(1)
+            repeat(ticks) { tick ->
+                val i = (tick * step).roundToInt()
+                Text(
+                    stringResource(R.string.day, rows[i].date.dayOfMonth),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.tabularNumbers()
+                )
+            }
         }
     }
 }
+
+@Composable
+private fun Marker(row: DailyExpense, position: Float) {
+    val amount = AmountRules.display(row.amountFen)
+    Text(
+        stringResource(R.string.trend_marker, row.date.dayOfMonth, amount),
+        Modifier.layout { measurable, constraints ->
+            val label = measurable.measure(constraints)
+            val width = constraints.maxWidth
+            val x = (width * position - label.width / 2f).roundToInt()
+            layout(width, label.height) { label.place(x.coerceIn(0, width - label.width), 0) }
+        }.background(LocalAccountBookColors.current.highlight, CircleShape).padding(10.dp, 4.dp),
+        style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+        color = MaterialTheme.colorScheme.onSecondaryContainer
+    )
+}
+
+private fun DrawScope.drawTrend(
+    points: List<Offset>,
+    index: Int,
+    line: Color,
+    grid: Color,
+    card: Color
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+    val baseline = size.height * (1f - LINE_INSET)
+    listOf(size.height * LINE_INSET, center.y, baseline).forEach { y ->
+        drawLine(grid, Offset(0f, y), Offset(size.width, y), 1.dp.toPx(), pathEffect = dash)
+    }
+    val path = Path().apply {
+        moveTo(points.first().x, points.first().y)
+        points.drop(1).forEach { lineTo(it.x, it.y) }
+    }
+    val area = Path().apply {
+        addPath(path)
+        lineTo(points.last().x, baseline)
+        lineTo(points.first().x, baseline)
+        close()
+    }
+    drawPath(area, Brush.verticalGradient(listOf(line.copy(alpha = AREA_ALPHA), Color.Transparent)))
+    val stroke = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    drawPath(path, line, style = stroke)
+    points.filter { it.y < baseline }.forEach { drawCircle(line, 3.dp.toPx(), it) }
+    points.getOrNull(index)?.let { point ->
+        val bottom = Offset(point.x, baseline)
+        drawLine(line, Offset(point.x, 0f), bottom, 1.dp.toPx(), pathEffect = dash)
+        drawCircle(line.copy(alpha = AREA_ALPHA), 10.dp.toPx(), point)
+        drawCircle(line, 6.dp.toPx(), point)
+        drawCircle(card, 3.dp.toPx(), point)
+    }
+}
+
+private const val AREA_ALPHA = 0.28f
+
+private fun dayPosition(index: Int, count: Int) =
+    if (count == 1) CENTER_FRACTION else LINE_INSET + SPAN * index / (count - 1)
 
 internal fun dayIndex(x: Float, width: Int, count: Int): Int {
     val position = (x / width - LINE_INSET) / (1f - 2 * LINE_INSET)

@@ -24,7 +24,9 @@
     <string name="other_categories">其余类别</string>
     <string name="percentage">%1$.1f%%</string>
     <string name="expense_count">共 %1$d 笔</string>
-    <string name="trend_totals">月支出 %1$s 元　日均 %2$s 元</string>
+    <string name="daily_average">日均支出（元）</string>
+    <string name="trend_peak">峰值 %1$s 元</string>
+    <string name="trend_marker">%1$d日 · %2$s 元</string>
     <string name="previous_day">前一天</string>
     <string name="next_day">后一天</string>
     <string name="view_details">查看明细</string>

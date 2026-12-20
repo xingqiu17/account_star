@@ -40,6 +40,8 @@
     <string name="fault_risk">原故障库无法生成导入前恢复点，恢复后可能缺失备份之后的记录。将保留原故障文件，并用所选备份建立新账本。</string>
     <string name="fault_confirm">确认恢复新账本</string>
     <string name="fault_failed">恢复未完成，请重新打开账本或检查备份和存储空间。</string>
+    <string name="diagnostic_logs">诊断日志</string>
+    <string name="recovery_summary">%1$s（北京时间） · 共 %2$d 笔</string>
     <string name="diagnostic_view">查看脱敏诊断详情</string>
     <string name="diagnostic_export">导出脱敏诊断日志</string>
     <string name="diagnostic_empty">暂无脱敏诊断记录</string>

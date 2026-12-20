@@ -1,7 +1,15 @@
 package com.asterfall.accountbook.navigation
 
+import android.content.ContentResolver
+import android.os.Bundle
+import android.provider.Settings
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +27,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -26,6 +35,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -97,6 +107,7 @@ private fun MainRoutes(
     val protection: ProtectionViewModel = hiltViewModel()
     LaunchedEffect(handle) { protection.activate(handle) }
     val nav = rememberNavController()
+    val resolver = LocalContext.current.contentResolver
     val today by model.today.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
     val theme by rememberUpdatedState(mode)
@@ -106,8 +117,10 @@ private fun MainRoutes(
     NavHost(
         nav,
         startDestination = "ledger",
-        enterTransition = { EnterTransition.None },
-        exitTransition = { ExitTransition.None }
+        enterTransition = { resolver.enterPage(targetState.destination.route) },
+        exitTransition = { resolver.exitPage() },
+        popEnterTransition = { resolver.enterPage() },
+        popExitTransition = { resolver.exitPage(initialState.destination.route) }
     ) {
         composable("ledger") {
             feed?.let { current ->
@@ -120,14 +133,10 @@ private fun MainRoutes(
                 }
             }
         }
-        composable("copies") { CopyScreen(protection) { nav.popBackStack() } }
+        composable("copies") { source -> CopyScreen(protection) { nav.popFrom(source) } }
         composable(SEARCH_ROUTE) { destination ->
-            val args = requireNotNull(destination.arguments)
-            val start = args.getString("start")?.takeUnless { it == "all" }?.let(LocalDate::parse)
-            val end = args.getString("end")?.takeUnless { it == "all" }?.let(LocalDate::parse)
-            val ids = setOfNotNull(args.getString("category")?.toLongOrNull())
-            val initial = ExpenseFilter(startDate = start, endDate = end, categoryIds = ids)
-            SearchScreen(handle, initial, today, { nav.popBackStack() }) { id ->
+            val initial = requireNotNull(destination.arguments).expenseFilter()
+            SearchScreen(handle, initial, today, { nav.popFrom(destination) }) { id ->
                 if (nav.currentDestination?.route == SEARCH_ROUTE) nav.navigate("entry/$id")
             }
         }
@@ -135,24 +144,59 @@ private fun MainRoutes(
             val type = TransactionType.valueOf(
                 requireNotNull(destination.arguments?.getString("type"))
             )
-            CategoryScreen(handle, type, { model.fault(handle, it) }) { nav.popBackStack() }
+            CategoryScreen(handle, type, { model.fault(handle, it) }) { nav.popFrom(destination) }
         }
-        val entry: @Composable (EntryMode) -> Unit = { action ->
-            val route = EntryRoute(handle, today, feed?.month ?: YearMonth.from(today), action)
+        val entry: @Composable (NavBackStackEntry, EntryMode) -> Unit = { source, action ->
+            val warm by model.enabledCategories.collectAsStateWithLifecycle()
+            val month = feed?.month ?: YearMonth.from(today)
+            val route = EntryRoute(handle, today, month, action, warm)
             EntryScreen(route, { model.fault(handle, it) }, { saved ->
-                if (nav.currentDestination?.route?.startsWith("entry") == true) {
-                    if (nav.previousBackStackEntry?.destination?.route == "ledger") {
-                        saved?.let(model::saved)
-                    }
-                    nav.popBackStack()
+                if (nav.popFrom(source) && nav.currentDestination?.route == "ledger") {
+                    saved?.let(model::saved)
                 }
             }, ::manage)
         }
-        composable("entry") { entry(EntryMode.Create) }
+        composable("entry") { entry(it, EntryMode.Create) }
         composable("entry/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
-            entry(EntryMode.Edit(requireNotNull(it.arguments).getLong("id")))
+            entry(it, EntryMode.Edit(requireNotNull(it.arguments).getLong("id")))
         }
     }
+}
+
+// 退出动画期间旧页面仍能收到点击，只允许栈顶的原条目返回一次。
+private fun NavHostController.popFrom(source: NavBackStackEntry): Boolean =
+    currentBackStackEntry === source && previousBackStackEntry != null && popBackStack()
+
+private fun Bundle.expenseFilter() = ExpenseFilter(
+    startDate = getString("start")?.takeUnless { it == "all" }?.let(LocalDate::parse),
+    endDate = getString("end")?.takeUnless { it == "all" }?.let(LocalDate::parse),
+    categoryIds = setOfNotNull(getString("category")?.toLongOrNull())
+)
+
+private const val TRANSITION_MS = 180
+private const val SLIDE_DIVISOR = 12
+
+private fun ContentResolver.motionDisabled() =
+    Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+private fun ContentResolver.enterPage(route: String? = null): EnterTransition = when {
+    motionDisabled() -> EnterTransition.None
+
+    route == "entry" || route == "entry/{id}" ->
+        fadeIn(tween(TRANSITION_MS)) +
+            slideInVertically(tween(TRANSITION_MS)) { it / SLIDE_DIVISOR }
+
+    else -> fadeIn(tween(TRANSITION_MS))
+}
+
+private fun ContentResolver.exitPage(route: String? = null): ExitTransition = when {
+    motionDisabled() -> ExitTransition.None
+
+    route == "entry" || route == "entry/{id}" ->
+        fadeOut(tween(TRANSITION_MS)) +
+            slideOutVertically(tween(TRANSITION_MS)) { it / SLIDE_DIVISOR }
+
+    else -> fadeOut(tween(TRANSITION_MS))
 }
 
 private const val SEARCH_ROUTE = "search/{start}/{end}/{category}"

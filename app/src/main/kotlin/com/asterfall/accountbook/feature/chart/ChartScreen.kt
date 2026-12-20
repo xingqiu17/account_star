@@ -1,19 +1,31 @@
 package com.asterfall.accountbook.feature.chart
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,10 +38,19 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
@@ -41,6 +62,8 @@ import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -56,7 +79,7 @@ internal fun ChartScreen(
     val failed by model.failed.collectAsStateWithLifecycle()
     var trend by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(handle, month, today) { model.show(handle, month, today) }
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         ChartTabs(trend) { trend = it }
         val data = state?.takeIf { it.month == month }
         when {
@@ -64,10 +87,15 @@ internal fun ChartScreen(
 
             data == null -> Loading()
 
-            data.ring.totalFen == 0L -> Text(
-                stringResource(R.string.no_expenses),
-                Modifier.padding(24.dp)
-            )
+            data.ring.totalFen == 0L || (trend && data.trend.totalFen == 0L) -> Box(
+                Modifier.fillMaxWidth().chartCard().padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    stringResource(R.string.no_expenses),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             else -> key(month.toString()) {
                 val holder = rememberSaveableStateHolder()
@@ -80,18 +108,60 @@ internal fun ChartScreen(
 }
 
 @Composable
+internal fun Modifier.chartCard(active: Boolean = false): Modifier {
+    val warm = LocalAccountBookColors.current
+    val shape = RoundedCornerShape(20.dp)
+    val edge = if (active) MaterialTheme.colorScheme.primary else warm.divider
+    val fill = if (active) warm.highlight else warm.card
+    return clip(shape).background(fill).border(1.dp, edge, shape)
+}
+
+@Composable
+internal fun ChartAmount(
+    fen: Long,
+    size: TextUnit,
+    modifier: Modifier = Modifier,
+    alignment: TextAlign = TextAlign.End
+) {
+    BasicText(
+        AmountRules.display(fen),
+        modifier,
+        style = MaterialTheme.typography.bodyLarge.tabularNumbers().copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Bold,
+            textAlign = alignment,
+            lineHeight = TextUnit.Unspecified
+        ),
+        autoSize = TextAutoSize.StepBased(minFontSize = 1.sp, maxFontSize = size),
+        maxLines = 1
+    )
+}
+
+@Composable
 private fun ChartTabs(trend: Boolean, select: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth()) {
+    val track = LocalAccountBookColors.current.mutedSurface
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp)
+            .background(track, RoundedCornerShape(16.dp)).padding(4.dp)
+    ) {
         listOf(R.string.category_share, R.string.daily_trend).forEach { label ->
             val daily = label == R.string.daily_trend
             val active = trend == daily
-            val colors = MaterialTheme.colorScheme
-            val fill = if (active) colors.primary else colors.surface
-            val ink = if (active) colors.onPrimary else colors.onSurface
-            TextButton(
+            Surface(
                 onClick = { select(daily) },
-                modifier = Modifier.weight(1f).background(fill).semantics { selected = active }
-            ) { Text(stringResource(label), color = ink) }
+                modifier = Modifier.weight(1f).semantics { selected = active },
+                shape = RoundedCornerShape(12.dp),
+                color = if (active) colors.primary else track
+            ) {
+                Text(
+                    stringResource(label),
+                    Modifier.padding(vertical = 10.dp),
+                    color = if (active) colors.onPrimary else colors.onSurface,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -115,6 +185,7 @@ private fun Ranking(
                     )
                 )
             }
+            HorizontalDivider(color = LocalAccountBookColors.current.divider)
         }
     }
 }
@@ -124,57 +195,116 @@ private fun RankingRow(share: CategoryShare, state: ChartState, open: () -> Unit
     val ring = state.ring
     val sector = ring.sectors.find { it.category?.id == share.category.id } ?: ring.sectors.last()
     val active = sector == state.sector
-    val colors = MaterialTheme.colorScheme
-    val fill = if (active) colors.primary.copy(alpha = 0.25f) else colors.surface
+    val tint = sectorColor(ring, sector)
+    val warm = LocalAccountBookColors.current
+    val shape = RoundedCornerShape(14.dp)
+    val frame = if (active) {
+        Modifier.background(warm.highlight).border(1.dp, MaterialTheme.colorScheme.primary, shape)
+    } else {
+        Modifier
+    }
     Row(
-        Modifier.fillMaxWidth().background(fill).clickable(onClick = open)
-            .semantics { selected = active }.padding(12.dp),
+        Modifier.fillMaxWidth().clip(shape).then(frame).clickable(onClick = open)
+            .semantics { selected = active }.padding(horizontal = 8.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Spacer(Modifier.size(10.dp).background(sectorColor(ring, sector)))
         CategoryIcon(share.category)
-        Column(Modifier.weight(1f)) {
-            Text(share.category.name)
-            Text(percentage(share.amountFen, ring.totalFen))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(Modifier.size(8.dp).background(tint, CircleShape))
+                Text(
+                    share.category.name,
+                    Modifier.weight(1f).padding(horizontal = 5.dp),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    percentage(share.amountFen, ring.totalFen),
+                    style = MaterialTheme.typography.labelMedium.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).background(warm.mutedSurface, CircleShape)) {
+                val fraction = share.amountFen.toFloat() / ring.totalFen
+                Spacer(Modifier.fillMaxWidth(fraction).height(6.dp).background(tint, CircleShape))
+            }
         }
-        Text(AmountRules.display(share.amountFen), Modifier.weight(1f))
+        ChartAmount(share.amountFen, 17.sp, Modifier.weight(0.75f))
+        Icon(
+            painterResource(R.drawable.ic_action_chevron_right),
+            null,
+            Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+        )
     }
 }
 
 @Composable
 private fun Trend(state: ChartState, model: ChartViewModel, search: (ExpenseFilter) -> Unit) {
     val trend = state.trend
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text(
-                stringResource(
-                    R.string.trend_totals,
-                    AmountRules.display(trend.totalFen),
-                    AmountRules.display(trend.averageFen)
-                ),
-                Modifier.padding(vertical = 12.dp)
-            )
-            TrendLine(trend.days, state.date, model::day)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Metric(Modifier.weight(1f), R.string.month_expense, trend.totalFen)
+                Metric(Modifier.weight(1f), R.string.daily_average, trend.averageFen)
+            }
+        }
+        item { TrendLine(trend.days, state.date, model::day) }
+        item {
             state.selectedDay?.let { DayControls(it, trend.days.size, model::move, search) }
         }
         items(trend.days.filter { it.amountFen > 0 }, key = { it.date.toString() }) { row ->
-            Text(
-                dayLabel(row),
-                Modifier.fillMaxWidth().clickable { model.day(row.date.dayOfMonth - 1) }
-                    .semantics { selected = state.date == row.date }.padding(vertical = 16.dp)
+            val active = state.date == row.date
+            DayRow(
+                row,
+                Modifier.chartCard(active).clickable { model.day(row.date.dayOfMonth - 1) }
+                    .semantics { selected = active }.padding(14.dp)
             )
         }
     }
 }
 
 @Composable
-private fun dayLabel(row: DailyExpense) = stringResource(
-    R.string.day_details,
-    row.date.toString(),
-    row.count,
-    AmountRules.display(row.amountFen)
-)
+private fun Metric(modifier: Modifier, label: Int, amount: Long) {
+    Column(
+        modifier.chartCard().semantics(mergeDescendants = true) {}.padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        Text(stringResource(label), fontSize = 13.sp, color = muted)
+        ChartAmount(amount, 20.sp, alignment = TextAlign.Start)
+    }
+}
+
+@Composable
+private fun DayRow(row: DailyExpense, modifier: Modifier = Modifier) {
+    val spoken = stringResource(
+        R.string.day_details,
+        row.date.toString(),
+        row.count,
+        AmountRules.display(row.amountFen)
+    )
+    Row(
+        modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                row.date.toString(),
+                style = MaterialTheme.typography.bodyMedium.tabularNumbers(),
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                stringResource(R.string.expense_count, row.count),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        ChartAmount(row.amountFen, 18.sp, Modifier.weight(1f))
+    }
+}
 
 @Composable
 private fun DayControls(
@@ -183,17 +313,39 @@ private fun DayControls(
     move: (Int) -> Unit,
     search: (ExpenseFilter) -> Unit
 ) {
-    Text(dayLabel(row))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = { move(-1) }, enabled = row.date.dayOfMonth > 1) {
-            Text(stringResource(R.string.previous_day))
-        }
-        Button(
-            onClick = { search(ExpenseFilter(startDate = row.date, endDate = row.date)) },
-            enabled = row.amountFen > 0
-        ) { Text(stringResource(R.string.view_details)) }
-        TextButton(onClick = { move(1) }, enabled = row.date.dayOfMonth < length) {
-            Text(stringResource(R.string.next_day))
+    Column(Modifier.chartCard().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        DayRow(row)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val padding = PaddingValues(horizontal = 4.dp)
+            val ink = MaterialTheme.colorScheme.onSurface
+            val navigation = ButtonDefaults.textButtonColors(contentColor = ink)
+            TextButton(
+                onClick = { move(-1) },
+                enabled = row.date.dayOfMonth > 1,
+                colors = navigation,
+                modifier = Modifier.weight(1f),
+                contentPadding = padding
+            ) {
+                Icon(painterResource(R.drawable.ic_action_chevron_left), null, Modifier.size(16.dp))
+                Text(stringResource(R.string.previous_day))
+            }
+            Button(
+                onClick = { search(ExpenseFilter(startDate = row.date, endDate = row.date)) },
+                enabled = row.amountFen > 0,
+                modifier = Modifier.weight(1.2f),
+                contentPadding = padding
+            ) { Text(stringResource(R.string.view_details)) }
+            TextButton(
+                onClick = { move(1) },
+                enabled = row.date.dayOfMonth < length,
+                colors = navigation,
+                modifier = Modifier.weight(1f),
+                contentPadding = padding
+            ) {
+                Text(stringResource(R.string.next_day))
+                val right = painterResource(R.drawable.ic_action_chevron_right)
+                Icon(right, null, Modifier.size(16.dp))
+            }
         }
     }
 }

@@ -3,20 +3,26 @@ package com.asterfall.accountbook.feature.search
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,12 +35,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -51,6 +57,8 @@ import com.asterfall.accountbook.feature.ledger.Load
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.feature.ledger.rememberGroupedRows
+import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 
 @Composable
@@ -92,26 +100,39 @@ private fun SearchBar(
     change: (String) -> Unit
 ) {
     val focus = LocalFocusManager.current
-    val clear = stringResource(R.string.clear_name)
+    val fill = LocalAccountBookColors.current.mutedSurface
     Row(
         Modifier.fillMaxWidth().padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        SearchButton(R.string.back, back)
-        OutlinedTextField(
+        IconButton(onClick = back) {
+            Icon(painterResource(R.drawable.ic_action_back), stringResource(R.string.back))
+        }
+        TextField(
             keyword,
             change,
             modifier = Modifier.weight(1f).focusRequester(requester),
             singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = fill,
+                unfocusedContainerColor = fill,
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                cursorColor = MaterialTheme.colorScheme.secondary
+            ),
             placeholder = { Text(stringResource(R.string.search_hint)) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
             trailingIcon = {
                 if (keyword.isNotEmpty()) {
-                    IconButton(
-                        onClick = { change("") },
-                        modifier = Modifier.semantics { contentDescription = clear }
-                    ) { Text(stringResource(R.string.symbol_clear)) }
+                    IconButton(onClick = { change("") }) {
+                        Icon(
+                            painterResource(R.drawable.ic_action_clear_circle),
+                            stringResource(R.string.clear_name),
+                            Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         )
@@ -130,8 +151,19 @@ private fun SearchError(error: AppError) {
 
 @Composable
 internal fun SearchButton(label: Int, action: () -> Unit) {
-    TextButton(onClick = action) {
-        Text(stringResource(label), color = MaterialTheme.colorScheme.onSurface)
+    TextButton(
+        onClick = action,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = LocalAccountBookColors.current.mutedSurface
+        ),
+        contentPadding = PaddingValues(12.dp, 6.dp)
+    ) {
+        Text(
+            stringResource(label),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -146,7 +178,11 @@ internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edi
     val compact = width < 340.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    ElevatedCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = LocalAccountBookColors.current.card
+    ) {
         when (val result = summary) {
             Load.Failed -> Retry(R.string.summary_error, retry)
 
@@ -158,7 +194,8 @@ internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edi
                     result.value.count,
                     AmountRules.display(result.value.totalFen)
                 ),
-                Modifier.padding(16.dp)
+                Modifier.padding(16.dp, 12.dp),
+                style = MaterialTheme.typography.titleMedium.tabularNumbers()
             )
         }
     }
@@ -204,7 +241,10 @@ private fun MatchHeader(days: Load<Map<LocalDate, Long>>, date: LocalDate, retry
                 val label = total?.let {
                     stringResource(R.string.expense_day, date.toString(), AmountRules.display(it))
                 }
-                Text(label ?: date.toString())
+                Text(
+                    label ?: date.toString(),
+                    style = MaterialTheme.typography.bodyMedium.tabularNumbers()
+                )
             }
         }
     }

@@ -3,8 +3,10 @@ package com.asterfall.accountbook.feature.entry
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -17,9 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.result.AppError
@@ -53,12 +54,9 @@ internal fun EntryLoading(error: AppError?, back: () -> Unit) {
 @Composable
 internal fun DeleteMenu(enabled: Boolean, remove: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val label = stringResource(R.string.more_actions)
-    IconButton(
-        onClick = { expanded = true },
-        enabled = enabled,
-        modifier = Modifier.semantics { contentDescription = label }
-    ) { Text(stringResource(R.string.more_symbol)) }
+    IconButton(onClick = { expanded = true }, enabled = enabled) {
+        Icon(painterResource(R.drawable.ic_action_more), stringResource(R.string.more_actions))
+    }
     DropdownMenu(expanded, { expanded = false }) {
         DropdownMenuItem(
             text = { Text(stringResource(R.string.delete_entry)) },
@@ -68,6 +66,21 @@ internal fun DeleteMenu(enabled: Boolean, remove: () -> Unit) {
             }
         )
     }
+}
+
+@Composable
+internal fun DiscardDialog(keep: () -> Unit, discard: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = keep,
+        title = { Text(stringResource(R.string.discard_title)) },
+        text = { Text(stringResource(R.string.discard_message)) },
+        confirmButton = { Button(onClick = keep) { Text(stringResource(R.string.keep)) } },
+        dismissButton = {
+            TextButton(onClick = discard) {
+                Text(stringResource(R.string.discard), color = MaterialTheme.colorScheme.error)
+            }
+        }
+    )
 }
 
 @Composable

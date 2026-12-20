@@ -61,10 +61,14 @@ internal class EntryViewModel @Inject constructor(
     private var handle: LedgerHandle? = null
     private var namesJob: Job? = null
 
-    fun attach(session: LedgerHandle, mode: EntryMode = EntryMode.Create) {
+    fun attach(
+        session: LedgerHandle,
+        mode: EntryMode = EntryMode.Create,
+        initialCategories: List<Category>? = null
+    ) {
         if (handle != null) return
         handle = session
-        state.value = current.copy(mode = mode)
+        state.value = current.copy(mode = mode, categories = initialCategories)
         viewModelScope.launch {
             categories.enabled(session)
                 .catch { state.value = current.copy(fault = AppError.LEDGER_UNAVAILABLE) }

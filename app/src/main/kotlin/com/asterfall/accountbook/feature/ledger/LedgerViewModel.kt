@@ -3,6 +3,8 @@ package com.asterfall.accountbook.feature.ledger
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.cachedIn
+import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
@@ -23,6 +25,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
@@ -54,6 +57,7 @@ internal sealed interface Startup {
 
 @HiltViewModel
 internal class LedgerViewModel @Inject constructor(
+    private val categories: CategoryRepository,
     private val access: LedgerAccess,
     private val observe: ObserveMonthlyLedgerUseCase,
     private val calendar: LedgerCalendar
@@ -62,6 +66,9 @@ internal class LedgerViewModel @Inject constructor(
     val today = MutableStateFlow(calendar.today())
     val feed = MutableStateFlow<MonthFeed?>(null)
     val notice = MutableStateFlow<YearMonth?>(null)
+    private val cachedCategories = MutableStateFlow<List<Category>?>(null)
+    val enabledCategories = cachedCategories.asStateFlow()
+    private var categoryJob: Job? = null
     private var selected = YearMonth.from(today.value)
     private var sessionEpoch = 0L
     private var monthJob: Job? = null
@@ -80,6 +87,7 @@ internal class LedgerViewModel @Inject constructor(
 
     fun open() {
         sessionJob?.cancel()
+        clearCategories()
         startup.value = Startup.Loading
         sessionJob = viewModelScope.launch {
             when (val result = access.open()) {
@@ -89,9 +97,25 @@ internal class LedgerViewModel @Inject constructor(
         }
     }
 
+    private fun clearCategories() {
+        categoryJob?.cancel()
+        cachedCategories.value = null
+    }
+
+    private fun warmCategories(handle: LedgerHandle) {
+        clearCategories()
+        categoryJob = viewModelScope.launch {
+            // 预热失败仅丢弃缓存，录入页仍独立订阅并处理读取错误。
+            categories.enabled(handle)
+                .catch { cachedCategories.value = null }
+                .collect { cachedCategories.value = it }
+        }
+    }
+
     private suspend fun followSession(initial: LedgerHandle) {
         var handle = initial
         while (true) {
+            warmCategories(handle)
             startup.value = Startup.Ready(handle, sessionEpoch)
             select(selected)
             when (val event = handle.events.firstOrNull()) {
@@ -117,6 +141,7 @@ internal class LedgerViewModel @Inject constructor(
     fun fault(handle: LedgerHandle, error: AppError) {
         val ready = startup.value as? Startup.Ready ?: return
         if (handle !== ready.handle || handle.isReplaced) return
+        clearCategories()
         monthJob?.cancel()
         feed.value = null
         startup.value = Startup.Loading

@@ -3,13 +3,16 @@ package com.asterfall.accountbook.feature.ledger
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,6 +20,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +45,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -56,14 +63,17 @@ import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.feature.backup.CopyWarning
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.chart.ChartScreen
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlin.math.abs
 
 internal val headerColor @Composable get() = LocalAccountBookColors.current.headerStart
 internal val headerInk @Composable get() = LocalAccountBookColors.current.headerInk
@@ -111,7 +121,7 @@ internal fun LedgerScreen(
         bottomBar = { LedgerBottomBar(page, { page = it }, actions) },
         snackbarHost = { SnackbarHost(snackbar) }
     ) { padding ->
-        Box(Modifier.padding(padding)) {
+        Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
             holder.SaveableStateProvider(page) {
                 if (page == R.string.settings) {
                     settingsContent()
@@ -133,6 +143,14 @@ internal fun LedgerScreen(
     }
 }
 
+private const val HORIZONTAL_RATIO = 1.5f
+
+internal fun horizontalSwipeDirection(dx: Float, dy: Float, threshold: Float): Int = when {
+    abs(dx) < threshold || abs(dx) <= abs(dy) * HORIZONTAL_RATIO -> 0
+    dx < 0 -> 1
+    else -> -1
+}
+
 @Composable
 private fun MonthContent(
     model: LedgerViewModel,
@@ -141,15 +159,30 @@ private fun MonthContent(
 ) {
     Box(
         Modifier.fillMaxSize().pointerInput(month) {
-            var distance = 0f
             val threshold = 72.dp.toPx()
-            detectHorizontalDragGestures(
-                onDragStart = { distance = 0f },
-                onDragEnd = {
-                    if (distance > threshold) model.select(month.minusMonths(1))
-                    if (distance < -threshold) model.select(month.plusMonths(1))
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var dx = 0f
+                var dy = 0f
+                while (true) {
+                    val changes = awaitPointerEvent().changes
+                    val change = changes.singleOrNull() ?: return@awaitEachGesture
+                    if (change.id != down.id || change.isConsumed) return@awaitEachGesture
+                    val delta = change.positionChange()
+                    dx += delta.x
+                    dy += delta.y
+                    if (!change.pressed) {
+                        val direction = horizontalSwipeDirection(dx, dy, threshold)
+                        if (direction != 0) model.select(month.plusMonths(direction.toLong()))
+                        break
+                    }
+                    val slop = viewConfiguration.touchSlop
+                    if (dx * dx + dy * dy > slop * slop) {
+                        if (horizontalSwipeDirection(dx, dy, 0f) == 0) return@awaitEachGesture
+                        change.consume()
+                    }
                 }
-            ) { _, delta -> distance += delta }
+            }
         }
     ) {
         content()
@@ -189,7 +222,8 @@ internal fun LedgerList(
         groups.forEach { range ->
             val date = rows[range.first].date
             stickyHeader(key = date.toString(), contentType = "day") {
-                DayHeader(date, today, days, retry)
+                val dayTotals by remember(date, feed) { derivedStateOf { days.forDate(date) } }
+                DayHeader(date, today, dayTotals, retry)
             }
             items(
                 count = range.last - range.first + 1,
@@ -207,6 +241,13 @@ internal fun LedgerList(
         if (append is LoadState.Loading) item { Loading() }
     }
 }
+
+private fun Load<Map<LocalDate, LedgerTotals>>.forDate(date: LocalDate): Load<LedgerTotals?> =
+    when (this) {
+        Load.Failed -> Load.Failed
+        Load.Loading -> Load.Loading
+        is Load.Data -> Load.Data(value[date])
+    }
 
 internal data class GroupedRows(val rows: List<Transaction>, val groups: List<IntRange>)
 
@@ -266,14 +307,21 @@ private fun MonthBar(month: YearMonth, current: YearMonth, select: (YearMonth) -
     ) {
         TextButton(onClick = { show = true }) {
             Text(
-                stringResource(R.string.month_button, month.year, month.monthValue),
+                stringResource(R.string.month_label, month.year, month.monthValue),
+                style = MaterialTheme.typography.titleMedium.tabularNumbers(),
                 fontSize = 19.sp,
                 color = headerInk,
                 fontWeight = FontWeight.SemiBold
             )
+            Icon(painterResource(R.drawable.ic_action_dropdown), null, tint = headerInk)
         }
         if (month != current) {
-            TextButton(onClick = { select(current) }) {
+            TextButton(
+                onClick = { select(current) },
+                colors = ButtonDefaults.textButtonColors(
+                    containerColor = headerInk.copy(alpha = 0.08f)
+                )
+            ) {
                 Text(stringResource(R.string.back_month), color = headerInk)
             }
         }
@@ -288,53 +336,49 @@ private fun MonthBar(month: YearMonth, current: YearMonth, select: (YearMonth) -
 
 @Composable
 private fun LedgerBottomBar(page: Int, switch: (Int) -> Unit, actions: MainActions) {
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        val labels =
-            listOf(
-                R.string.ledger,
-                R.string.chart,
-                R.string.add_entry,
-                R.string.search,
-                R.string.settings
-            )
-        val icons = listOf(
-            R.drawable.ic_action_ledger,
-            R.drawable.ic_action_chart,
-            R.drawable.ic_action_plus,
-            R.drawable.ic_action_search,
-            R.drawable.ic_action_settings
+    val warm = LocalAccountBookColors.current
+    val color = MaterialTheme.colorScheme
+    val destinations = remember {
+        listOf(
+            R.string.ledger to R.drawable.ic_action_ledger,
+            R.string.chart to R.drawable.ic_action_chart,
+            R.string.add_entry to R.drawable.ic_action_plus,
+            R.string.search to R.drawable.ic_action_search,
+            R.string.settings to R.drawable.ic_action_settings
         )
-        labels.forEachIndexed { index, id ->
-            val title = stringResource(id)
-            val color = MaterialTheme.colorScheme
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                val painter = painterResource(icons[index])
+    }
+    Column(Modifier.background(warm.card).navigationBarsPadding()) {
+        HorizontalDivider(thickness = 1.dp, color = warm.divider)
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            destinations.forEach { (id, icon) ->
+                val title = stringResource(id)
+                val painter = painterResource(icon)
                 if (id == R.string.add_entry) {
-                    IconButton(
-                        onClick = { actions.entry(null) },
-                        modifier = Modifier.size(
-                            60.dp,
-                            52.dp
-                        ).background(color.primary, RoundedCornerShape(16.dp))
-                    ) {
-                        Icon(painter, title, Modifier.size(32.dp), tint = color.onPrimary)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        val shape = RoundedCornerShape(16.dp)
+                        IconButton(
+                            onClick = { actions.entry(null) },
+                            modifier = Modifier.size(60.dp, 52.dp).background(color.primary, shape)
+                        ) {
+                            Icon(painter, title, Modifier.size(32.dp), tint = color.onPrimary)
+                        }
                     }
                 } else {
                     val active = id == page
                     val ink = if (active) color.onSurface else color.onSurfaceVariant
                     Column(
-                        Modifier.clickable {
-                            if (id ==
-                                R.string.search
-                            ) {
-                                actions.search(ExpenseFilter())
-                            } else {
-                                switch(id)
-                            }
-                        }.semantics(mergeDescendants = true) { selected = active },
+                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+                            .clickable {
+                                if (id == R.string.search) {
+                                    actions.search(ExpenseFilter())
+                                } else {
+                                    switch(id)
+                                }
+                            }.semantics(mergeDescendants = true) { selected = active },
+                        verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(painter, null, tint = ink)
