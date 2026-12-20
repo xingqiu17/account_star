@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -51,7 +50,7 @@ import com.asterfall.accountbook.feature.ledger.LedgerDetail
 import com.asterfall.accountbook.feature.ledger.Load
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
-import com.asterfall.accountbook.feature.ledger.dayRanges
+import com.asterfall.accountbook.feature.ledger.rememberGroupedRows
 import java.time.LocalDate
 
 @Composable
@@ -80,7 +79,7 @@ internal fun SearchScreen(
         FilterBar(filter, today, model)
         error?.let { SearchError(it) }
         feed?.let { current ->
-            key(current) { Matches(current, model, edit) }
+            key(current) { Matches(current, model::retry, model::reset, edit) }
         }
     }
 }
@@ -137,17 +136,11 @@ internal fun SearchButton(label: Int, action: () -> Unit) {
 }
 
 @Composable
-private fun Matches(feed: SearchFeed, model: SearchViewModel, edit: (Long) -> Unit) {
+internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edit: (Long) -> Unit) {
     val pages = feed.pages.collectAsLazyPagingItems()
     val summary by feed.summary.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
-    val rows = pages.itemSnapshotList.items
-    val groups by remember(pages) {
-        derivedStateOf {
-            val snapshot = pages.itemSnapshotList.items
-            dayRanges(snapshot.size) { snapshot[it].date }
-        }
-    }
+    val grouped = rememberGroupedRows(pages)
     val density = LocalDensity.current
     val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val compact = width < 340.dp || density.fontScale > 1.2f
@@ -155,7 +148,7 @@ private fun Matches(feed: SearchFeed, model: SearchViewModel, edit: (Long) -> Un
     val append = pages.loadState.append
     ElevatedCard(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         when (val result = summary) {
-            Load.Failed -> Retry(R.string.summary_error, model::retry)
+            Load.Failed -> Retry(R.string.summary_error, retry)
 
             Load.Loading -> Loading()
 
@@ -170,22 +163,27 @@ private fun Matches(feed: SearchFeed, model: SearchViewModel, edit: (Long) -> Un
         }
     }
     LazyColumn(Modifier.fillMaxSize()) {
+        val (rows, groups) = grouped.value
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
         } else if (rows.isEmpty()) {
-            item { EmptyMatches(refresh, model::reset) }
+            item { EmptyMatches(refresh, reset) }
         }
         groups.forEach { range ->
             val date = rows[range.first].date
             stickyHeader(key = date.toString(), contentType = "day") {
-                MatchHeader(days, date, model::retry)
+                MatchHeader(days, date, retry)
             }
             items(
                 count = range.last - range.first + 1,
                 key = { rows[range.first + it].id },
                 contentType = { "detail" }
             ) { index ->
-                pages[range.first + index]?.let { LedgerDetail(it, compact, edit) }
+                val position = range.first + index
+                if (pages.itemSnapshotList.items === rows && position < pages.itemCount) {
+                    pages[position]
+                }
+                LedgerDetail(rows[position], compact, edit)
             }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }

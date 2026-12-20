@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -51,9 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
+import androidx.paging.compose.LazyPagingItems
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.feature.backup.CopyWarning
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
@@ -118,7 +121,9 @@ internal fun LedgerScreen(
                             ChartScreen(actions.handle, feed.month, today, actions.search)
                         } else {
                             key(feed.month.toString()) {
-                                LedgerList(feed, today, actions) { model.select(feed.month) }
+                                LedgerList(feed, today, actions.entry, {
+                                    CopyWarning(actions.protection)
+                                }) { model.select(feed.month) }
                             }
                         }
                     }
@@ -152,27 +157,28 @@ private fun MonthContent(
 }
 
 @Composable
-private fun LedgerList(feed: MonthFeed, today: LocalDate, actions: MainActions, retry: () -> Unit) {
+internal fun LedgerList(
+    feed: MonthFeed,
+    today: LocalDate,
+    edit: (Long) -> Unit,
+    warning: @Composable () -> Unit,
+    retry: () -> Unit
+) {
     val listState = rememberLazyListState()
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
     val summary by feed.monthly.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
-    val rows = pages.itemSnapshotList.items
-    val groups by remember(pages) {
-        derivedStateOf {
-            val snapshot = pages.itemSnapshotList.items
-            dayRanges(snapshot.size) { snapshot[it].date }
-        }
-    }
+    val grouped = rememberGroupedRows(pages)
     val density = LocalDensity.current
     val width = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
     val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
     LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        val (rows, groups) = grouped.value
         item(key = "summary", contentType = "summary") {
             Summary(summary, retry)
-            CopyWarning(actions.protection)
+            warning()
         }
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
@@ -190,13 +196,28 @@ private fun LedgerList(feed: MonthFeed, today: LocalDate, actions: MainActions, 
                 key = { rows[range.first + it].id },
                 contentType = { "detail" }
             ) { index ->
-                pages[range.first + index]?.let { LedgerDetail(it, compact, actions.entry) }
+                val position = range.first + index
+                if (pages.itemSnapshotList.items === rows && position < pages.itemCount) {
+                    pages[position]
+                }
+                LedgerDetail(rows[position], compact, edit)
             }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }
         if (append is LoadState.Loading) item { Loading() }
     }
 }
+
+internal data class GroupedRows(val rows: List<Transaction>, val groups: List<IntRange>)
+
+@Composable
+internal fun rememberGroupedRows(pages: LazyPagingItems<Transaction>): State<GroupedRows> =
+    remember(pages) {
+        derivedStateOf {
+            val snapshot = pages.itemSnapshotList.items
+            GroupedRows(snapshot, dayRanges(snapshot.size) { snapshot[it].date })
+        }
+    }
 
 // DAO 按日期倒序，整份快照中同日连续。二分找下一天，不按分页边界分组。
 internal fun dayRanges(size: Int, dateAt: (Int) -> LocalDate): List<IntRange> = buildList {
