@@ -69,6 +69,27 @@ class ChartViewModelTest {
     }
 
     @Test
+    fun legendUsesTwoColumnsOnlyWhenWidthAndFontAllow() {
+        assertEquals(2, RingLegend.columns(280f, 1.25f))
+        assertEquals(1, RingLegend.columns(279.9f, 1f))
+        assertEquals(1, RingLegend.columns(400f, 1.26f))
+    }
+
+    @Test
+    fun lastLegendRowContainsOnlyOtherAndTappingAgainClearsSelection() {
+        stats.shares.value = (1L..8L).map { CategoryShare(category.copy(id = it), 10L, 1) }
+        dispatcher.scheduler.runCurrent()
+        val rows = state.ring.sectors.chunked(RingLegend.columns(320f, 1f))
+        assertEquals(listOf(2, 2, 2, 1), rows.map { it.size })
+        val other = rows.last().single()
+        assertNull(other.category)
+        model.sector(other)
+        assertEquals(other, state.sector)
+        model.sector(other)
+        assertNull(state.sector)
+    }
+
+    @Test
     fun validSectorSurvivesRenameThenDisappearsAfterEdit() {
         model.sector(state.ring.sectors.single())
         stats.shares.value = listOf(CategoryShare(category.copy(name = "新名"), 200, 1))

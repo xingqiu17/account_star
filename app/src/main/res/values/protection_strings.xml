@@ -1,16 +1,23 @@
 <resources>
+    <string name="data_export">导出数据</string>
+    <string name="data_export_hint">备份完整账本或导出 Excel 表格</string>
+    <string name="data_import">导入数据</string>
+    <string name="data_import_hint">整本恢复备份或从 Excel / CSV 追加</string>
+    <string name="backup_format">账本完整备份（.accountbook）</string>
+    <string name="excel_format">Excel 表格（.xlsx）</string>
+    <string name="spreadsheet_format">Excel / CSV 表格（.xlsx / .csv）</string>
     <string name="backup_export">导出账本备份</string>
-    <string name="backup_export_hint">保存完整的 .accountbook 备份，用于整本恢复</string>
+    <string name="backup_export_hint">保存完整账目与类别，用于换机或整本恢复</string>
     <string name="backup_import">导入账本备份</string>
-    <string name="backup_import_hint">从 .accountbook 整本替换当前账本，不合并</string>
+    <string name="backup_import_hint">整本替换当前账本，不合并</string>
     <string name="backup_restore">恢复到导入前状态</string>
     <string name="backup_reading">正在读取账本…</string>
     <string name="excel_export">导出为 Excel</string>
-    <string name="excel_export_hint">导出全部账目为 .xlsx 表格</string>
+    <string name="excel_export_hint">导出全部账目为表格，便于电脑查看与整理</string>
     <string name="excel_counts">将导出收入 %1$d 笔、支出 %2$d 笔。</string>
     <string name="excel_exported">Excel 表格已写入并校验：%1$s</string>
     <string name="spreadsheet_import">从 Excel / CSV 追加导入</string>
-    <string name="spreadsheet_import_hint">读取 .xlsx / .csv 新增账目，不覆盖原有数据</string>
+    <string name="spreadsheet_import_hint">追加导入新增账目，不覆盖原有数据</string>
     <string name="spreadsheet_file">文件：%1$s</string>
     <string name="spreadsheet_income">待追加收入 %1$d 笔，合计 %2$s 元</string>
     <string name="spreadsheet_expense">待追加支出 %1$d 笔，合计 %2$s 元</string>

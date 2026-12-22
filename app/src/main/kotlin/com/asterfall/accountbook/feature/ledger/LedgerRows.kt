@@ -6,24 +6,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,7 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -50,6 +52,7 @@ import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
@@ -58,7 +61,6 @@ import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MonthPicker(
     selected: YearMonth,
@@ -67,11 +69,7 @@ internal fun MonthPicker(
     select: (YearMonth) -> Unit
 ) {
     var year by remember { mutableIntStateOf(selected.year) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    AccountBookBottomSheet(onDismiss) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -160,11 +158,9 @@ internal fun Retry(message: Int, retry: () -> Unit) {
 
 @Composable
 internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
-    val end = LocalAccountBookColors.current.headerEnd
-    val brush = Brush.verticalGradient(listOf(headerColor, end))
     Column(
-        Modifier.fillMaxWidth()
-            .background(brush, RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
+            .headerLight(topBar = false)
             .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 22.dp)
     ) {
         when (load) {
@@ -183,23 +179,36 @@ internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
                     fontSize = 36.sp,
                     lineHeight = 44.sp
                 )
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    val income = AmountRules.display(total.incomeFen)
-                    val balance = AmountRules.display(total.balanceFen)
-                    if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f ||
-                        maxOf(income.length, balance.length) > 12
-                    ) {
-                        Column {
-                            Metric(R.string.income, income)
-                            Metric(R.string.balance, balance)
-                        }
-                    } else {
-                        Row {
-                            Box(Modifier.weight(1f)) { Metric(R.string.income, income) }
-                            Box(Modifier.weight(1f)) { Metric(R.string.balance, balance) }
-                        }
-                    }
-                }
+                SummaryMetrics(total)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryMetrics(total: LedgerTotals) {
+    val dark = headerColor.luminance() < 0.5f
+    val fill = if (dark) Color.Black.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.24f)
+    val divider = headerInk.copy(alpha = 0.16f)
+    val income = AmountRules.display(total.incomeFen)
+    val balance = AmountRules.display(total.balanceFen)
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().padding(top = 12.dp)
+            .background(fill, RoundedCornerShape(14.dp)).padding(12.dp)
+    ) {
+        if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f ||
+            maxOf(income.length, balance.length) > 12
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Metric(R.string.income, income)
+                HorizontalDivider(thickness = 1.dp, color = divider)
+                Metric(R.string.balance, balance)
+            }
+        } else {
+            Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f)) { Metric(R.string.income, income) }
+                VerticalDivider(thickness = 1.dp, color = divider)
+                Box(Modifier.weight(1f)) { Metric(R.string.balance, balance) }
             }
         }
     }

@@ -17,6 +17,16 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.distinctUntilChanged
 
+internal enum class EntryBack { IGNORE, AMOUNT, COLLAPSE, DISCARD, EXIT }
+
+internal fun EntryUiState.backAction(naming: Boolean): EntryBack = when {
+    locked -> EntryBack.IGNORE
+    naming -> EntryBack.AMOUNT
+    panelOpen -> EntryBack.COLLAPSE
+    dirty -> EntryBack.DISCARD
+    else -> EntryBack.EXIT
+}
+
 internal class EntryInput(private val focusAmount: () -> Unit) {
     var naming by mutableStateOf(false)
         private set
@@ -50,14 +60,19 @@ internal class EntryInput(private val focusAmount: () -> Unit) {
 }
 
 @Composable
-internal fun rememberEntryInput(requester: FocusRequester, blocked: Boolean): EntryInput {
+internal fun rememberEntryInput(requester: FocusRequester): EntryInput {
     val keyboard = LocalSoftwareKeyboardController.current
-    val input = remember(requester, keyboard) {
+    return remember(requester, keyboard) {
         EntryInput {
             keyboard?.hide()
             requester.requestFocus()
         }
     }
+}
+
+// 与金额框一起挂载，避免面板尚未组合时请求焦点。
+@Composable
+internal fun TrackEntryInput(input: EntryInput, blocked: Boolean) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val stage by lifecycle.currentStateAsState()
     val active = !blocked && stage == Lifecycle.State.RESUMED
@@ -68,10 +83,9 @@ internal fun rememberEntryInput(requester: FocusRequester, blocked: Boolean): En
             .distinctUntilChanged()
             .collect { input.observe(active, it) }
     }
-    LaunchedEffect(active) {
-        if (active && !input.naming) requester.requestFocus()
+    LaunchedEffect(input, active) {
+        if (active && !input.naming) input.amount()
     }
-    return input
 }
 
 internal class AmountKey(

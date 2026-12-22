@@ -10,17 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,15 +42,15 @@ import com.asterfall.accountbook.feature.entry.DateWheel
 import com.asterfall.accountbook.feature.ledger.Load
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
-import com.asterfall.accountbook.feature.settings.CategoryChoice
-import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
+import com.asterfall.accountbook.ui.component.CategoryGrid
+import com.asterfall.accountbook.ui.component.CategoryGridTile
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
 
 private enum class Panel { DATES, CATEGORIES }
 private enum class Endpoint { START, END }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchViewModel) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
@@ -88,10 +84,7 @@ internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchVie
     }
     panel?.let { active ->
         val close = { panel = null }
-        ModalBottomSheet(
-            onDismissRequest = close,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+        AccountBookBottomSheet(close) {
             when (active) {
                 Panel.DATES -> Dates(filter, today, close, model::dates)
                 Panel.CATEGORIES -> Categories(filter, model, close)
@@ -198,31 +191,25 @@ private fun Categories(filter: ExpenseFilter, model: SearchViewModel, close: () 
 
         Load.Loading -> Loading()
 
-        is Load.Data -> LazyVerticalGrid(
-            GridCells.Adaptive(76.dp),
-            Modifier.heightIn(max = 420.dp)
-        ) {
+        is Load.Data -> CategoryGrid(Modifier.heightIn(max = 420.dp)) {
             items(rows.value, key = { it.id }) { item ->
-                val active = item.id in ids
-                Option(item, active) { ids = if (active) ids - item.id else ids + item.id }
+                Option(item, item.id in ids) { ids = toggleCategory(ids, item.id) }
             }
         }
     }
 }
 
+internal fun toggleCategory(ids: List<Long>, id: Long): List<Long> =
+    if (id in ids) ids - id else ids + id
+
 @Composable
 private fun Option(item: Category, active: Boolean, toggle: () -> Unit) {
-    CategoryChoice(Modifier, active, toggle) {
-        Column(Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            CategoryIcon(item)
-            val name = if (item.isEnabled) {
-                item.name
-            } else {
-                stringResource(R.string.disabled_category, item.name)
-            }
-            Text(name, textAlign = TextAlign.Center)
-        }
+    val name = if (item.isEnabled) {
+        item.name
+    } else {
+        stringResource(R.string.disabled_category, item.name)
     }
+    CategoryGridTile(item, active, name, toggle)
 }
 
 @Composable

@@ -110,6 +110,45 @@ class EntryViewModelTest {
     )
 
     @Test
+    fun panelPreservesDraftAcrossReselectionAndBackLayers() {
+        model = newModel()
+        model.attach(handle)
+        assertFalse(model.state.value.panelOpen)
+        assertEquals(EntryBack.EXIT, model.state.value.backAction(false))
+        fill()
+        model.date(calendar.today().minusDays(2))
+        val draft = model.state.value.draft
+        assertEquals(EntryBack.AMOUNT, model.state.value.backAction(true))
+        assertEquals(EntryBack.COLLAPSE, model.state.value.backAction(false))
+        model.collapse()
+        assertEquals(EntryBack.DISCARD, model.state.value.backAction(false))
+        model.category(1)
+        assertTrue(model.state.value.panelOpen)
+        assertEquals(draft, model.state.value.draft)
+        model.category(2)
+        assertTrue(model.state.value.panelOpen)
+        assertEquals(draft.copy(categoryId = 2), model.state.value.draft)
+        model.type(TransactionType.INCOME)
+        assertFalse(model.state.value.panelOpen)
+        val income = draft.copy(type = TransactionType.INCOME, categoryId = null)
+        assertEquals(income, model.state.value.draft)
+    }
+
+    @Test
+    fun nextClosesPanelAndKeepsCrossMonthNotice() {
+        outcomes.trySend(AppResult.Success(1))
+        model.submit(SaveIntent.NEXT, month.minusMonths(1))
+        assertEquals(EntryBack.IGNORE, model.state.value.backAction(false))
+        dispatcher.scheduler.runCurrent()
+        val state = model.state.value
+        assertFalse(state.panelOpen)
+        assertEquals(month, state.notice)
+        assertEquals("", state.draft.name)
+        assertEquals("", state.draft.amount)
+        assertEquals(EntryBack.EXIT, state.backAction(false))
+    }
+
+    @Test
     fun undefinedOriginalIsReadOnlyUntilReplaced() {
         model = newModel()
         model.attach(handle, EntryMode.Edit(1))
@@ -133,6 +172,9 @@ class EntryViewModelTest {
         dispatcher.scheduler.runCurrent()
         val initial = model.state.value
         assertFalse(initial.dirty)
+        assertTrue(initial.panelOpen)
+        model.collapse()
+        assertEquals(EntryBack.EXIT, model.state.value.backAction(false))
         assertEquals("1000.2", initial.baseline.amount)
         assertEquals(false, initial.gridOptions(emptyList())?.single()?.isEnabled)
         model.type(TransactionType.INCOME)
@@ -244,12 +286,14 @@ class EntryViewModelTest {
         model.submit(SaveIntent.NEXT, month)
         dispatcher.scheduler.runCurrent()
         assertEquals(SaveIntent.NEXT, model.state.value.retry)
+        assertTrue(model.state.value.panelOpen)
         assertEquals("测试", model.state.value.draft.name)
         outcomes.trySend(AppResult.Success(1))
         model.submit(SaveIntent.RETURN, month)
         dispatcher.scheduler.runCurrent()
         val state = model.state.value
         assertNull(state.completed)
+        assertFalse(state.panelOpen)
         assertFalse(state.dirty)
         assertEquals(calendar.today().minusDays(1), state.draft.date)
         assertTrue(state.names.isEmpty())

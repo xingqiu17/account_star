@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EntryInputTest {
+    @Test
+    fun onlyOpenPanelBelowViewportBoundaryUsesPageScroll() {
+        assertTrue(isCompactEntryViewport(96f, true))
+        assertTrue(isCompactEntryViewport(279.9f, true))
+        assertFalse(isCompactEntryViewport(280f, true))
+        assertFalse(isCompactEntryViewport(96f, false))
+    }
+
     private var requests = 0
     private val input = EntryInput { requests++ }
 

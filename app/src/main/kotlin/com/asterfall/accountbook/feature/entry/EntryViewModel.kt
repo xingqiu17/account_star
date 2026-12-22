@@ -35,6 +35,7 @@ internal data class EntryUiState(
     val original: Transaction? = null,
     val categories: List<Category>? = null,
     val names: List<String> = emptyList(),
+    val panelOpen: Boolean = false,
     val saving: Boolean = false,
     val retry: SaveIntent? = null,
     val error: AppError? = null,
@@ -81,7 +82,7 @@ internal class EntryViewModel @Inject constructor(
 
                     is AppResult.Success -> {
                         state.value = current.loaded(result.data)
-                        category(result.data.category.id)
+                        observeNames(session, result.data.category.id)
                     }
                 }
             }
@@ -115,16 +116,36 @@ internal class EntryViewModel @Inject constructor(
     fun type(value: TransactionType) {
         if (current.locked || current.draft.type == value) return
         namesJob?.cancel()
-        edit(current.draft.copy(type = value, categoryId = null))
-        state.value = current.copy(names = emptyList())
+        state.value = current.copy(
+            draft = current.draft.copy(type = value, categoryId = null),
+            panelOpen = false,
+            names = emptyList(),
+            error = null
+        )
+    }
+
+    fun collapse() {
+        if (!current.locked) state.value = current.copy(panelOpen = false)
     }
 
     fun category(id: Long) {
         val session = handle ?: return
         if (current.locked) return
+        if (current.draft.categoryId == id) {
+            state.value = current.copy(panelOpen = true)
+        } else {
+            state.value = current.copy(
+                draft = current.draft.copy(categoryId = id),
+                panelOpen = true,
+                names = emptyList(),
+                error = null
+            )
+            observeNames(session, id)
+        }
+    }
+
+    private fun observeNames(session: LedgerHandle, id: Long) {
         namesJob?.cancel()
-        edit(current.draft.copy(categoryId = id))
-        state.value = current.copy(names = emptyList())
         if (current.draft.type == TransactionType.EXPENSE) {
             namesJob = viewModelScope.launch {
                 transactions.names(session, id)
@@ -164,10 +185,10 @@ internal class EntryViewModel @Inject constructor(
             }
         }
     }
+}
 
-    fun dismissNotice() {
-        state.value = current.copy(notice = null)
-    }
+internal fun EntryViewModel.dismissNotice() {
+    state.value = state.value.copy(notice = null)
 }
 
 internal fun EntryViewModel.press(key: String) {
@@ -183,7 +204,7 @@ private fun EntryUiState.loaded(row: Transaction): EntryUiState {
         row.name,
         row.category.id
     )
-    return copy(original = row, draft = initial, baseline = initial)
+    return copy(original = row, draft = initial, baseline = initial, panelOpen = true)
 }
 
 private fun EntryUiState.saved(intent: SaveIntent, browsing: YearMonth): EntryUiState {

@@ -174,7 +174,16 @@ private fun Ranking(
     search: (ExpenseFilter) -> Unit
 ) {
     LazyColumn(Modifier.fillMaxSize()) {
-        item { Donut(state.ring, state.sector, model::sector) }
+        item {
+            Column(
+                Modifier.fillMaxWidth().chartCard().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Donut(state.ring, state.sector, model::sector)
+                RingLegend.Content(state.ring, state.sector, model::sector)
+            }
+        }
         items(state.ring.ranking, key = { it.category.id }) { share ->
             RankingRow(share, state) {
                 search(
