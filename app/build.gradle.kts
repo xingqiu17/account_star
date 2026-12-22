@@ -14,8 +14,8 @@ android {
         applicationId = "com.asterfall.accountbook"
         minSdk = 31
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.1"
+        versionCode = 5
+        versionName = "1.1.0"
         testInstrumentationRunner = "com.asterfall.accountbook.LedgerTestRunner"
     }
 
