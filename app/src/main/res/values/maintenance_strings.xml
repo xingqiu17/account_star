@@ -14,13 +14,11 @@
     <string name="theme_failed">外观保存失败，请重试</string>
     <string name="protection">数据保护</string>
     <string name="backup_auto">自动副本</string>
-    <string name="backup_export">导出备份</string>
-    <string name="backup_import">导入账本</string>
-    <string name="backup_restore">恢复上次导入前账本</string>
     <string name="categories">类别管理</string>
     <string name="manage_categories">去类别管理</string>
     <string name="enabled_categories">已启用</string>
     <string name="disabled_categories">已停用</string>
+    <string name="original_undefined">原类别为未定义，可保留或改选其他类别</string>
     <string name="original_disabled">原类别已停用，可保留或改选启用类别</string>
     <string name="new_category">新增</string>
     <string name="category_name">类别名称</string>

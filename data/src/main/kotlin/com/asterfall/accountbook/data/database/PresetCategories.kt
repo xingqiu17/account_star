@@ -2,8 +2,14 @@ package com.asterfall.accountbook.data.database
 
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.rule.SystemCategories
 
-data class PresetCategory(val type: TransactionType, val name: String, val iconKey: String)
+data class PresetCategory(
+    val type: TransactionType,
+    val name: String,
+    val iconKey: String,
+    val isEnabled: Boolean = true
+)
 
 object PresetCategories {
     // 仅在新建账本时按清单顺序分配 ID，历史账本不重新填充。
@@ -47,5 +53,16 @@ object PresetCategories {
         PresetCategory(TransactionType.INCOME, "理财", "investment"),
         PresetCategory(TransactionType.INCOME, "礼金", "gift_in"),
         PresetCategory(TransactionType.INCOME, "其他", "other_income")
-    ).also { items -> require(items.map { it.iconKey }.toSet() == CategoryIconKeys.all) }
+    ).also { items -> require(items.map { it.iconKey }.toSet() == CategoryIconKeys.selectable) }
+
+    val systemHidden = TransactionType.entries.map { type ->
+        PresetCategory(
+            type,
+            SystemCategories.UNDEFINED_NAME,
+            SystemCategories.UNDEFINED_ICON_KEY,
+            isEnabled = false
+        )
+    }.also { items -> require(items.map { it.iconKey }.toSet() == CategoryIconKeys.system) }
+
+    val initial = all + systemHidden
 }

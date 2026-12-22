@@ -77,6 +77,26 @@ class ArchiveTest {
     }
 
     @Test
+    fun undefinedMustBeDisabledPresetWithReservedName() {
+        val good = entries()
+        val original = good.getValue(CATEGORIES)
+        val hidden = original.replace("停用\",\"iconKey\":\"meal", "未定义\",\"iconKey\":\"undefined")
+        fun archive(rows: String): File {
+            val manifest = good.getValue(MANIFEST).replace(hash(original), hash(rows))
+            return zip(good + (MANIFEST to manifest) + (CATEGORIES to rows))
+        }
+        assertEquals(info, readArchive(archive(hidden), day))
+        for (bad in listOf(
+            hidden.replace("\"isEnabled\":false", "\"isEnabled\":true"),
+            hidden.replace("\"isPreset\":true", "\"isPreset\":false"),
+            hidden.replace("未定义", "伪造"),
+            original.replace("停用", "未定义").replace("\"isEnabled\":false", "\"isEnabled\":true")
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { readArchive(archive(bad), day) }
+        }
+    }
+
+    @Test
     fun rejectsCorruptDigestPathsExtraFilesAndOversizedManifest() {
         val good = entries()
         val changed = good + (TRANSACTIONS to good.getValue(TRANSACTIONS) + " ")

@@ -21,15 +21,16 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
         if (mode != BootstrapMode.FRESH) return
         val sql =
             "INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled) " +
-                "VALUES(?,?,?,?,1,1)"
-        for (preset in PresetCategories.all) {
+                "VALUES(?,?,?,?,1,?)"
+        for (preset in PresetCategories.initial) {
             db.execSQL(
                 sql,
-                arrayOf(
+                arrayOf<Any>(
                     preset.type.name,
                     preset.name,
                     NameRules.normalize(preset.name),
-                    preset.iconKey
+                    preset.iconKey,
+                    if (preset.isEnabled) 1 else 0
                 )
             )
         }

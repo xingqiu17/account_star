@@ -4,6 +4,7 @@ import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupNames
 import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.repository.CopyStatus
+import com.asterfall.accountbook.domain.repository.SpreadsheetPreview
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -11,6 +12,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProtectionTest {
+    @Test
+    fun spreadsheetUsesBeijingDateAndCountsOnlyAcceptedRows() {
+        val now = Instant.parse("2026-12-31T16:00:00Z")
+        assertEquals("账本导出_20270101_000000.xlsx", BackupNames.excel(now))
+        val preview = SpreadsheetPreview(
+            "token", "file", "book", 1, 2, 3, 200, 300, 1, 1, false, false, 8, emptyList()
+        )
+        assertEquals(5L, preview.validCount)
+        assertEquals(0L, preview.copy(incomeCount = 0, expenseCount = 0).validCount)
+    }
+
     @Test
     fun firstRevisionAndCoalescingDeadline() {
         val initial = CopyStatus(ledgerId = "book")

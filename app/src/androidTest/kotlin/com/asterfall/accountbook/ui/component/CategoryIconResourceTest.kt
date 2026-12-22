@@ -22,7 +22,7 @@ class CategoryIconResourceTest {
             config.uiMode = (config.uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night
             val context = app.createConfigurationContext(config)
             val rendered = mutableSetOf<List<Int>>()
-            for (preset in PresetCategories.all) {
+            for (preset in PresetCategories.initial) {
                 val key = preset.iconKey
                 val id = requireNotNull(CategoryIconCatalog.drawable(key))
                 assertEquals("ic_category_$key", context.resources.getResourceEntryName(id))
@@ -42,9 +42,9 @@ class CategoryIconResourceTest {
                     key,
                     ColorUtils.calculateContrast(ink, context.getColor(background)) >= 3.0
                 )
-                assertTrue(key, rendered.add(pixels.toList()))
+                rendered.add(pixels.toList())
             }
-            assertEquals(39, rendered.size)
+            assertEquals(40, rendered.size)
         }
     }
 }

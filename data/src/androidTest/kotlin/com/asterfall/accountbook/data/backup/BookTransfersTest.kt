@@ -26,6 +26,7 @@ import java.io.File
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -92,6 +94,12 @@ class BookTransfersTest {
         CopyCoordinator(LedgerCopySource(manager, files), records, scope, clock::millis)
     }
     private val transfers by lazy { BookTransfers(manager, files, copies) }
+    private val sheets by lazy { SpreadsheetTransfers(manager, files, copies) }
+
+    private fun csv(text: String) {
+        val file = temp.newFile().apply { writeText("日期,类别,名称,金额\n$text") }
+        docs.write("sheet", file)
+    }
     private val transactions by lazy { RoomTransactionRepository(manager, calendar) }
     private val access by lazy { RoomLedgerAccess(manager) }
 
@@ -105,6 +113,146 @@ class BookTransfersTest {
             job.cancelAndJoin()
             manager.close()
         }
+    }
+
+    @Test
+    fun frozenCsvRefreshesRoomAndXlsxAppendCanBeUndone() = fixture { handle ->
+        val db = handle.session.connection
+        csv("2026-01-01,餐饮,第一,-1\n2026-01-01,餐饮,第二,-2")
+        val preview = sheets.previewImport(handle, "sheet").success()
+        csv("2026-01-01,其他,不应写入,1")
+        withTimeout(10000) {
+            val ready = CompletableDeferred<Unit>()
+            val refreshed = async {
+                transactions.names(handle, 1).onEach { ready.complete(Unit) }.first { "第一" in it }
+            }
+            ready.await()
+            assertEquals(2L, sheets.appendImport(handle, preview).success().expenseCount)
+            assertTrue("第二" in refreshed.await())
+        }
+        assertEquals(0L, transfers.inspect(handle).success().recovery?.counts?.expense)
+        db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=1")
+        assertEquals("book.xlsx", sheets.exportXlsx(handle, "book.xlsx").success())
+        val next = sheets.previewImport(handle, "book.xlsx").success()
+        assertEquals(0L, next.undefinedExpenseCount)
+        sheets.appendImport(handle, next).success()
+        assertFalse(handle.isReplaced)
+        assertEquals(4L, db.counts().expense)
+        val sql = """SELECT t.name,c.is_enabled,t.created_at,t.updated_at FROM transactions t
+            JOIN categories c ON c.id=t.category_id WHERE t.id>2 ORDER BY t.created_at DESC"""
+        db.query(sql).use { rows ->
+            for ((index, name) in listOf("第一", "第二").withIndex()) {
+                assertTrue(rows.moveToNext())
+                assertEquals(name, rows.getString(0))
+                assertEquals(0, rows.getInt(1))
+                assertEquals(clock.millis() - index, rows.getLong(2))
+                assertEquals(rows.getLong(2), rows.getLong(3))
+            }
+        }
+        assertEquals(1, File(home, "recovery").listFiles().orEmpty().size)
+        val restored = replaceFrom(handle, null)
+        assertEquals(2L, transfers.inspect(restored).success().counts.expense)
+    }
+
+    @Test
+    fun spreadsheetReadbackRecoveryAndRevisionFailuresLeaveLedgerUnchanged() = fixture { handle ->
+        docs.corrupt = true
+        val io = AppResult.Failure(AppError.BACKUP_IO)
+        assertEquals(io, sheets.exportXlsx(handle, "bad.xlsx"))
+        docs.corrupt = false
+        csv("2026-01-01,其他,测试,1")
+        val unavailable = temp.newFolder()
+        File(unavailable, "recovery").createNewFile()
+        val other =
+            SpreadsheetTransfers(manager, BookFiles({ unavailable }, docs, calendar), copies)
+        val preview = other.previewImport(handle, "sheet").success()
+        val failed = AppResult.Failure(AppError.RECOVERY_FAILED)
+        assertEquals(failed, other.appendImport(handle, preview))
+        val db = handle.session.connection
+        assertEquals(0L, db.versionInfo().revision)
+        db.execSQL("UPDATE ledger_metadata SET revision=${Long.MAX_VALUE}")
+        val limit = sheets.previewImport(handle, "sheet").success()
+        val exhausted = AppResult.Failure(AppError.REVISION_LIMIT)
+        assertEquals(exhausted, sheets.appendImport(handle, limit))
+        assertEquals(0L, db.counts().income)
+        assertTrue(db.versionInfo().recovery.isEmpty())
+        val discarded = sheets.previewImport(handle, "sheet").success()
+        sheets.discard(discarded)
+        val invalid = AppResult.Failure(AppError.INVALID_SPREADSHEET)
+        assertEquals(invalid, sheets.appendImport(handle, discarded))
+        assertTrue(File(home, "staging").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun competingSheetsConsumeTokensAndOnlyOneRevisionWins() = fixture { handle ->
+        csv("2026-01-01,其他,测试,1")
+        val previews = List(2) { sheets.previewImport(handle, "sheet").success() }
+        val results = coroutineScope {
+            previews.map { async { sheets.appendImport(handle, it) } }.map { it.await() }
+        }
+        assertEquals(1, results.count { it is AppResult.Success })
+        assertTrue(AppResult.Failure(AppError.LEDGER_CHANGED) in results)
+        val db = handle.session.connection
+        assertEquals(1L, db.versionInfo().revision)
+        assertEquals(1L, db.counts().income)
+        val invalid = AppResult.Failure(AppError.INVALID_SPREADSHEET)
+        assertEquals(invalid, sheets.appendImport(handle, previews.first()))
+        csv("")
+        assertEquals(
+            invalid,
+            sheets.appendImport(handle, sheets.previewImport(handle, "sheet").success())
+        )
+        docs.write("bad", temp.newFile())
+        assertEquals(invalid, sheets.previewImport(handle, "bad"))
+        assertTrue(File(home, "staging").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun spreadsheetFailureRollsBackInsertedRowsAndHiddenCategory() = fixture { handle ->
+        val db = handle.session.connection
+        db.execSQL("DELETE FROM categories WHERE icon_key='undefined'")
+        csv("2026-01-01,餐饮,已有,-1")
+        sheets.appendImport(handle, sheets.previewImport(handle, "sheet").success()).success()
+        val before = db.versionInfo()
+        csv("2026-01-01,,第一,1\n2026-01-01,,第二,2")
+        val pending = sheets.previewImport(handle, "sheet").success()
+        assertTrue(pending.willCreateUndefinedIncome)
+        db.execSQL(
+            """CREATE TRIGGER reject_second BEFORE INSERT ON transactions WHEN NEW.name='第二'
+                BEGIN SELECT RAISE(ABORT,'test'); END"""
+        )
+        assertEquals(AppResult.Failure(AppError.WRITE_FAILED), sheets.appendImport(handle, pending))
+        assertEquals(before, db.versionInfo())
+        assertEquals(39L, db.counts().categories)
+        assertEquals(0L, db.counts().income)
+        assertEquals(1, File(home, "recovery").listFiles().orEmpty().size)
+        files.recovery(before.recovery)
+        db.execSQL("DROP TRIGGER reject_second")
+        db.execSQL("UPDATE sqlite_sequence SET seq=$MAX_RECORD_ID WHERE name='transactions'")
+        sheets.appendImport(handle, sheets.previewImport(handle, "sheet").success()).success()
+        assertEquals(40L, db.counts().categories)
+        assertEquals(2L, db.counts().income)
+        transfers.export(handle, "validated").success()
+    }
+
+    @Test
+    fun categoryLimitIsRecheckedBeforeRecoveryAndAtPreview() = fixture { handle ->
+        val db = handle.session.connection
+        db.execSQL("DELETE FROM categories WHERE icon_key='undefined'")
+        csv("2026-01-01,,测试,1")
+        val preview = sheets.previewImport(handle, "sheet").success()
+        db.execSQL(
+            """WITH RECURSIVE n(i) AS (VALUES(40) UNION ALL SELECT i+1 FROM n WHERE i<$MAX_CATEGORIES)
+                INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled)
+                SELECT 'INCOME','测试'||i,'测试'||i,'meal',0,1 FROM n"""
+        )
+        val before = db.versionInfo()
+        val limit = AppResult.Failure(AppError.BACKUP_LIMIT)
+        assertEquals(limit, sheets.appendImport(handle, preview))
+        assertEquals(limit, sheets.previewImport(handle, "sheet"))
+        assertEquals(before, db.versionInfo())
+        assertEquals(0L, db.counts().income)
+        assertTrue(File(home, "recovery").listFiles().orEmpty().isEmpty())
     }
 
     @Test
@@ -234,8 +382,8 @@ class BookTransfersTest {
         val high = importBoundary(handle)
         val categories = RoomCategoryRepository(manager)
         suspend fun append(target: LedgerHandle, number: Long) {
-            // 原类别 1 已移到上限，2..39 仍被占用。
-            val id = if (number == 1L) 1L else number + 38
+            // 原类别 1 已移到上限，2..41 仍被占用。
+            val id = if (number == 1L) 1L else number + 40
             assertEquals(
                 CategorySaveResult.Saved(id),
                 categories.create(target, TransactionType.EXPENSE, "新增$number", "meal")
@@ -250,7 +398,7 @@ class BookTransfersTest {
         val imported = replaceFrom(high, "high")
         val original = transactions.getById(imported, MAX_RECORD_ID).success()
         assertEquals(MAX_RECORD_ID, original.category.id)
-        assertEquals(48L, transactions.getById(imported, 10L).success().category.id)
+        assertEquals(50L, transactions.getById(imported, 10L).success().category.id)
         append(imported, 11L)
         val recovered = replaceFrom(imported, null)
         assertEquals(original, transactions.getById(recovered, MAX_RECORD_ID).success())
@@ -264,7 +412,7 @@ class BookTransfersTest {
         val low = replaceFrom(high, null)
         assertEquals(2L, transactions.add(low, entry).success())
         assertEquals(
-            CategorySaveResult.Saved(40L),
+            CategorySaveResult.Saved(42L),
             categories.create(low, TransactionType.EXPENSE, "普通测试", "meal")
         )
         val again = replaceFrom(low, null)
@@ -316,7 +464,7 @@ class BookTransfersTest {
         assertEquals(null, manager.openExistingOnly())
         val recovery = IsolatedRecovery(manager, files, copies)
         val preview = recovery.preview("source").success()
-        assertEquals(38L, preview.source.counts.categories)
+        assertEquals(40L, preview.source.counts.categories)
         recovery.recover(preview).success()
         val saved = File(store.local, "quarantine").listFiles()!!.single()
         originals.forEach { assertEquals("fixture-${it.name}", File(saved, it.name).readText()) }
@@ -325,7 +473,7 @@ class BookTransfersTest {
         assertTrue(current.id != oldId)
         assertEquals(OpenPlan.Existing(current.id, false), store.inspect())
         assertEquals(BookVersion(current.id, 0, ""), current.connection.versionInfo())
-        assertEquals(38L, current.connection.counts().categories)
+        assertEquals(40L, current.connection.counts().categories)
         current.connection.query("SELECT is_enabled FROM categories WHERE id=3").use {
             assertTrue(it.moveToFirst() && it.getInt(0) == 0)
         }

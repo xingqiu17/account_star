@@ -15,6 +15,7 @@ import com.asterfall.accountbook.domain.repository.DiagnosticModule
 import com.asterfall.accountbook.domain.repository.Diagnostics
 import com.asterfall.accountbook.domain.repository.FaultRecovery
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.SpreadsheetRepository
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import java.io.File
@@ -45,6 +46,7 @@ class LedgerProtection(
         calendar::nowMillis
     )
     val backups: BackupRepository = BookTransfers(manager, files, coordinator)
+    val spreadsheets: SpreadsheetRepository = SpreadsheetTransfers(manager, files, coordinator)
     val copies: CopyRepository = coordinator
     val recovery: FaultRecovery = IsolatedRecovery(manager, files, coordinator)
     private val log = DiagnosticLog(

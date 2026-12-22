@@ -45,6 +45,9 @@ class LedgerBootstrapTest {
                 assertEquals(0L, db.scalar("SELECT revision FROM ledger_metadata"))
                 assertEquals(0L, db.scalar("SELECT count(*) FROM transactions"))
                 assertEquals(1L, db.scalar("PRAGMA foreign_keys"))
+                val hidden = "SELECT count(*) FROM categories WHERE is_enabled=0 AND is_preset=1 " +
+                    "AND icon_key='undefined' AND name='未定义'"
+                assertEquals(2L, db.scalar(hidden))
                 val rows = db.query(
                     "SELECT name, icon_key, type FROM categories WHERE is_enabled=1 AND is_preset=1 ORDER BY id"
                 ).use { cursor ->
@@ -79,7 +82,7 @@ class LedgerBootstrapTest {
                 }
             )
             manager.write(next) { db ->
-                assertEquals(39L, db.scalar("SELECT count(*) FROM categories"))
+                assertEquals(41L, db.scalar("SELECT count(*) FROM categories"))
                 assertEquals(0L, db.scalar("SELECT is_enabled FROM categories WHERE id=1"))
                 assertEquals(1L, db.scalar("SELECT revision FROM ledger_metadata"))
             }

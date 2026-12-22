@@ -85,12 +85,7 @@ internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
         }
         val transactions = zip.array(TRANSACTIONS) { emit ->
             source.transactions { row ->
-                emit(
-                    """{"id":${row.id},"categoryId":${row.categoryId},""" +
-                        """"name":${row.name.quoted()},"amountFen":${row.amountFen},""" +
-                        """"transactionDate":"${row.transactionDate}",""" +
-                        """"createdAt":${row.createdAt},"updatedAt":${row.updatedAt}}"""
-                )
+                emit(row.backupJson())
             }
         }
         zip.putNextEntry(ZipEntry(MANIFEST))
@@ -99,6 +94,11 @@ internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
     }
     bounded(file.length() <= MAX_ARCHIVE)
 }
+
+internal fun TransactionEntity.backupJson() = """{"id":$id,"categoryId":$categoryId,""" +
+    """"name":${name.quoted()},"amountFen":$amountFen,""" +
+    """"transactionDate":"$transactionDate",""" +
+    """"createdAt":$createdAt,"updatedAt":$updatedAt}"""
 
 private fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit): String {
     putNextEntry(ZipEntry(name))

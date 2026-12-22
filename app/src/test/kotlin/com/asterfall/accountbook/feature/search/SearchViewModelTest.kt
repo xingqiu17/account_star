@@ -1,7 +1,10 @@
 package com.asterfall.accountbook.feature.search
 
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.ExpenseSummary
+import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
@@ -34,9 +37,10 @@ class SearchViewModelTest {
     private val calendar = LedgerCalendar(
         Clock.fixed(Instant.parse("2026-12-18T16:00:00Z"), ZoneOffset.UTC)
     )
+    private val categories = FakeCategories()
     private val model = SearchViewModel(
         SearchExpensesUseCase(transactions, stats, calendar),
-        FakeCategories()
+        categories
     )
     private val today = calendar.today()
     private val initial = ExpenseFilter(startDate = today, endDate = today, categoryIds = setOf(3))
@@ -51,6 +55,24 @@ class SearchViewModelTest {
     @After
     fun finish() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun onlyReferencedHiddenExpensesAppearInOptions() {
+        val normal = Category(1, TransactionType.EXPENSE, "餐饮", "meal", true, false)
+        val hidden = Category(40, TransactionType.EXPENSE, "未定义", "undefined", true, false)
+        val income = hidden.copy(id = 41, type = TransactionType.INCOME)
+        for (count in 0L..1L) {
+            categories.rows = listOf(
+                CategoryItem(normal, 0),
+                CategoryItem(hidden, count),
+                CategoryItem(income, 1)
+            )
+            model.loadOptions()
+            scheduler.runCurrent()
+            val expected = if (count == 0L) listOf(normal) else listOf(normal, hidden)
+            assertEquals(Load.Data(expected), model.options.value)
+        }
     }
 
     @Test

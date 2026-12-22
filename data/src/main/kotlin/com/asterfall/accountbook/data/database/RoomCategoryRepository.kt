@@ -11,6 +11,7 @@ import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.CategoryRules
 import com.asterfall.accountbook.domain.rule.NameRules
+import com.asterfall.accountbook.domain.rule.SystemCategories
 import kotlinx.coroutines.flow.map
 
 class RoomCategoryRepository(private val manager: LedgerSessionManager) : CategoryRepository {
@@ -28,20 +29,29 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
         name: String,
         iconKey: String
     ) = manager.change(handle) {
-        if (iconKey !in CategoryIconKeys.all) throw Rejected(AppError.INVALID_ICON)
+        if (iconKey !in CategoryIconKeys.selectable) throw Rejected(AppError.INVALID_ICON)
+        if (SystemCategories.isReservedName(name)) throw Rejected(AppError.CATEGORY_DUPLICATE)
         val row = CategoryEntity(0, type, name, NameRules.normalize(name), iconKey, false, true)
         save(row, creating = true)
     }.outcome()
 
     override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
         manager.change(handle) {
-            val row = database.categories().find(id) ?: throw Rejected(AppError.INVALID_CATEGORY)
+            val row = editable(database.categories().find(id))
+            if (SystemCategories.isReservedName(name)) throw Rejected(AppError.CATEGORY_DUPLICATE)
             if (name == row.name) {
                 CategorySaveResult.Saved(id)
             } else {
                 save(row.copy(name = name, normalizedName = NameRules.normalize(name)))
             }
         }.outcome()
+
+    private fun editable(row: CategoryEntity?): CategoryEntity {
+        if (row == null || SystemCategories.isSystemHidden(row.iconKey)) {
+            throw Rejected(AppError.INVALID_CATEGORY)
+        }
+        return row
+    }
 
     private fun LedgerSession.save(
         row: CategoryEntity,
@@ -68,7 +78,7 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
     override suspend fun setEnabled(handle: LedgerHandle, id: Long, enabled: Boolean) =
         manager.change(handle) {
             val dao = database.categories()
-            val row = dao.find(id) ?: throw Rejected(AppError.INVALID_CATEGORY)
+            val row = editable(dao.find(id))
             if (row.isEnabled != enabled) {
                 if (!enabled && !CategoryRules.mayDisable(dao.enabledCount(row.type))) {
                     throw Rejected(AppError.LAST_ENABLED_CATEGORY)

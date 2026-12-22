@@ -11,6 +11,7 @@ import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.NameRules
+import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.domain.usecase.ledger.ExpenseSearch
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
 import com.asterfall.accountbook.feature.ledger.Load
@@ -63,10 +64,10 @@ internal class SearchViewModel @Inject constructor(
             categories.observeAllWithCount(requireNotNull(handle)).take(1)
                 .catch { options.value = Load.Failed }
                 .collect { rows ->
-                    val expenses = rows.map { it.category }.filter {
-                        it.type ==
-                            TransactionType.EXPENSE
-                    }
+                    val expenses = rows.filter { (category, count) ->
+                        category.type == TransactionType.EXPENSE &&
+                            (!SystemCategories.isSystemHidden(category) || count > 0)
+                    }.map { it.category }
                     options.value = Load.Data(expenses)
                 }
         }

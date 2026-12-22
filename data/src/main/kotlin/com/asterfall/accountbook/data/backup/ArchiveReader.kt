@@ -10,6 +10,7 @@ import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.NameRules
+import com.asterfall.accountbook.domain.rule.SystemCategories
 import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
@@ -23,9 +24,14 @@ import java.util.zip.ZipFile
 
 internal const val MAX_RECORD_ID = Long.MAX_VALUE - 1
 
-private const val MIB = 1024L * 1024
-private const val MAX_TOTAL = 192 * MIB
-private val limits = mapOf(MANIFEST to 16384L, CATEGORIES to 16 * MIB, TRANSACTIONS to 180 * MIB)
+internal const val MIB = 1024L * 1024
+internal const val MAX_TOTAL = 192 * MIB
+internal const val MAX_TRANSACTIONS_BYTES = 180 * MIB
+private val limits = mapOf(
+    MANIFEST to 16384L,
+    CATEGORIES to 16 * MIB,
+    TRANSACTIONS to MAX_TRANSACTIONS_BYTES
+)
 private val categoryKeys = setOf("id", "type", "name", "iconKey", "isPreset", "isEnabled")
 private val transactionKeys = setOf(
     "id",
@@ -113,10 +119,17 @@ private class RecordValidator(private val today: LocalDate, private val sink: Bo
         val active = values.field<Boolean>("isEnabled")
         val preset = values.field<Boolean>("isPreset")
         require(id in 1..MAX_RECORD_ID && categories.put(id, type) == null)
-        require(icon in CategoryIconKeys.all && NameRules.category(name) is AppResult.Success)
+        require(NameRules.category(name) is AppResult.Success)
         val normalized = NameRules.normalize(name)
         require(names.add(type to normalized))
-        if (active) enabled.add(type)
+        if (SystemCategories.isSystemHidden(icon)) {
+            require(icon == SystemCategories.UNDEFINED_ICON_KEY && preset && !active)
+            require(normalized == SystemCategories.UNDEFINED_NORMALIZED)
+        } else {
+            require(normalized != SystemCategories.UNDEFINED_NORMALIZED)
+            require(icon in CategoryIconKeys.selectable)
+            if (active) enabled.add(type)
+        }
         sink?.category(CategoryEntity(id, type, name, normalized, icon, preset, active))
     }
 

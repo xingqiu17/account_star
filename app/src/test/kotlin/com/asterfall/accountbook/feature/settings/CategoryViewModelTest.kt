@@ -13,6 +13,7 @@ import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -23,7 +24,8 @@ import org.junit.Test
 internal class FakeCategories : CategoryRepository {
     var activated: Long? = null
     override fun enabled(handle: LedgerHandle) = emptyFlow<List<Category>>()
-    override fun observeAllWithCount(handle: LedgerHandle) = emptyFlow<List<CategoryItem>>()
+    var rows = emptyList<CategoryItem>()
+    override fun observeAllWithCount(handle: LedgerHandle) = flowOf(rows)
     override suspend fun create(
         handle: LedgerHandle,
         type: TransactionType,
@@ -69,6 +71,13 @@ class CategoryViewModelTest {
             dispatcher.scheduler.runCurrent()
             assertEquals(AppError.CATEGORY_DUPLICATE, model.editor.value?.error)
             model.edit(type)
+            model.submit(" 未定义 ", "meal")
+            dispatcher.scheduler.runCurrent()
+            assertEquals(AppError.CATEGORY_DUPLICATE, model.editor.value?.error)
+            assertNull(model.editor.value?.duplicate)
+            model.submit("测试", "undefined")
+            dispatcher.scheduler.runCurrent()
+            assertEquals(AppError.INVALID_ICON, model.editor.value?.error)
             model.submit("重复", "meal")
             dispatcher.scheduler.runCurrent()
             assertEquals(4L, model.editor.value?.duplicate)

@@ -17,6 +17,10 @@ internal class RecordIds(private val table: String) {
         return inserted
     }
 
+    fun afterBatch() {
+        automatic = false
+    }
+
     private fun next(db: SupportSQLiteDatabase): Long {
         val sql = """SELECT CASE
             WHEN NOT EXISTS (SELECT 1 FROM sqlite_sequence

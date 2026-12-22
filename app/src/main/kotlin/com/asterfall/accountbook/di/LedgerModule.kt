@@ -44,6 +44,9 @@ object ProtectionModule {
     fun backups(protection: LedgerProtection) = protection.backups
 
     @Provides
+    fun spreadsheets(protection: LedgerProtection) = protection.spreadsheets
+
+    @Provides
     fun copies(protection: LedgerProtection) = protection.copies
 
     @Provides
