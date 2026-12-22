@@ -153,6 +153,24 @@ class LedgerRepositoryTest {
     }
 
     @Test
+    fun systemCategoriesCannotBeCreatedRenamedOrToggled() = fixture { repo, manager, h ->
+        val duplicate = CategorySaveResult.Failed(AppError.CATEGORY_DUPLICATE)
+        assertEquals(duplicate, repo.create(h, entry.type, " 未定义 ", "meal"))
+        assertEquals(duplicate, repo.rename(h, 1, "未定义"))
+        assertEquals(
+            CategorySaveResult.Failed(AppError.INVALID_ICON),
+            repo.create(h, entry.type, "测试", "undefined")
+        )
+        for (id in 40L..41L) {
+            val invalid = AppError.INVALID_CATEGORY
+            assertEquals(CategorySaveResult.Failed(invalid), repo.rename(h, id, "测试"))
+            assertEquals(AppResult.Failure(invalid), repo.setEnabled(h, id, true))
+            assertEquals(AppResult.Failure(invalid), repo.setEnabled(h, id, false))
+        }
+        assertEquals(0L, manager.revision())
+    }
+
+    @Test
     fun categoriesAndSuggestionsFollowChanges() = fixture { repo, manager, h ->
         val type = entry.type
         val saved = repo.create(h, type, "A", "meal") as CategorySaveResult.Saved

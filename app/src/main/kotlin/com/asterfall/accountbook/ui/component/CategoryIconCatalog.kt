@@ -43,7 +43,8 @@ object CategoryIconCatalog {
         "part_time" to R.drawable.ic_category_part_time,
         "investment" to R.drawable.ic_category_investment,
         "gift_in" to R.drawable.ic_category_gift_in,
-        "other_income" to R.drawable.ic_category_other_income
+        "other_income" to R.drawable.ic_category_other_income,
+        "undefined" to R.drawable.ic_category_undefined
     )
 
     val keys: Set<String> = icons.keys.also { require(it == CategoryIconKeys.all) }

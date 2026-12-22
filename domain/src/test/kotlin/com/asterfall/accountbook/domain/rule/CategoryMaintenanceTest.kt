@@ -28,8 +28,20 @@ class CategoryMaintenanceTest {
     }
 
     @Test
+    fun hiddenIdentityUsesIconAndReservesNormalizedName() {
+        val hidden = Category(40, TransactionType.EXPENSE, "未定义", "undefined", true, false)
+        assertTrue(SystemCategories.isSystemHidden(hidden))
+        assertFalse(SystemCategories.isSystemHidden(hidden.copy(iconKey = "meal")))
+        assertTrue(SystemCategories.isReservedName(" 未定义 "))
+        assertFalse(SystemCategories.isReservedName("未定义项"))
+        assertEquals(setOf("undefined"), CategoryIconKeys.system)
+        assertFalse("undefined" in CategoryIconKeys.selectable)
+    }
+
+    @Test
     fun categoryNamesCountCodePointsAndKeysAreDistinct() {
-        assertEquals(39, CategoryIconKeys.all.size)
+        assertEquals(39, CategoryIconKeys.selectable.size)
+        assertEquals(40, CategoryIconKeys.all.size)
         assertTrue(NameRules.category("🍜".repeat(20)) is AppResult.Success)
         assertEquals(
             AppResult.Failure(AppError.NAME_TOO_LONG),

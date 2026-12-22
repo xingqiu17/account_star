@@ -76,6 +76,8 @@ object BackupNames {
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss", Locale.ROOT)
         .withZone(ZoneOffset.ofHours(8))
 
+    fun excel(now: Instant) = "账本导出_${stamp.format(now)}.xlsx"
+
     fun manual(now: Instant) = "账本备份_${stamp.format(now)}.accountbook"
 
     fun automatic(info: BackupInfo, existing: Set<String>): String {

@@ -61,6 +61,7 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 
@@ -89,7 +90,9 @@ internal fun CategoryScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val rows = items.filter { it.category.type == type }
+                val rows = items.filter {
+                    it.category.type == type && !SystemCategories.isSystemHidden(it.category)
+                }
                 section(R.string.enabled_categories, rows.filter { it.category.isEnabled }, model)
                 section(
                     R.string.disabled_categories,
@@ -248,7 +251,7 @@ private fun ConfirmCategory(editor: CategoryEditor, model: CategoryViewModel, cl
 
 @Composable
 private fun IconPicker(type: TransactionType, icon: String, select: (String) -> Unit) {
-    CategoryIconKeys.all.chunked(5).forEachIndexed { row, keys ->
+    CategoryIconKeys.selectable.chunked(5).forEachIndexed { row, keys ->
         Row(Modifier.fillMaxWidth()) {
             keys.forEachIndexed { column, key ->
                 val label = stringResource(R.string.category_icon, row * 5 + column + 1)

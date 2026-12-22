@@ -98,7 +98,7 @@ flowchart TD
 | Q10 金额 | `Long`，单位为分，固定两位十进制精度 | 输入按元解释，自动补足角、分，整元展示时省略小数部分 |
 | Q11 交易日期 | 领域层使用 `LocalDate`，数据库使用 ISO 日期文本，如 `2026-11-30` | 首版按北京时间（UTC+08:00）确定今天和当月，按交易自然日归属月份，历史日期不做时区换算 |
 | Q12 操作时间 | `created_at`、`updated_at` 使用 UTC Unix 毫秒时间戳 | 创建时间用于同日排序，修改时间记录最后一次编辑，均不参与交易月份归属 |
-| Q13 类别来源 | 预设与自定义类别共用 `categories` 表 | 区分来源，保存图标和启用状态。新账本初始化 34 个支出类别和 5 个收入类别 |
+| Q13 类别来源 | 预设与自定义类别共用 `categories` 表 | 区分来源，保存图标和启用状态。新账本初始化 34 个可见支出类别、5 个可见收入类别，另内置支出与收入各 1 条系统隐藏「未定义」类别（保留图标键 `undefined`，`is_preset=1, is_enabled=0`，仅供程序归类，不对用户开放选用或管理） |
 | Q14 类别关联 | `transactions.category_id` 外键引用 `categories.id` | 一笔账目归属一个类别。按关联读取当前类别名，禁止级联删除历史账目 |
 | Q15 停用类别 | 每种收支类型至少保留一个启用类别，历史账目可保留原停用类别 | 新建账目或更换类别只能选择已启用的类别。历史检索和统计仍包含停用类别 |
 | Q16 删除 | 确认后物理删除账目，类别采用停用机制 | 删除前显示名称和金额，取消不写库。已导出的手动备份保持原样 |
@@ -334,6 +334,7 @@ CREATE INDEX idx_transactions_category_name_date
 | `CategoryRepository` | `observeCategories`、`create`、`rename`、`setEnabled` | 新建选项仅展示启用项，历史查询可见停用项。改名只写名称及标准化值 |
 | `StatisticsRepository` | `observeMonthTotals`、`observeDailyTotals`、`observeExpenseSummary`、`observeCategoryShare`、`observeDailyTrend`、`observeFrequentNames` | 计算全量匹配结果的汇总与排名，不累加已加载页面 |
 | `BackupRepository` | `exportSnapshot`、`validateImport`、`replaceLedger`、`observeCopyStatus`、`syncCopy` | 负责快照、校验预览、原子替换、自动副本更新与进度。整本替换只开放一个事务入口 |
+| `SpreadsheetRepository` | `exportXlsx`、`previewImport`、`appendImport`、`discard` | 负责零依赖 `.xlsx` 导出及 `.xlsx`/`.csv` 流式解析冻结、整本上限复核与单事务原子追加（复用 `LedgerProtection` 的恢复点与自动副本协调器） |
 | `SettingsRepository` | `observePreferences`、`updatePreferences` | 只管理独立偏好，不在 DataStore 维护主账本版本或交易金额 |
 
 **图标扩展接口**　应用通过 `CategoryIconCatalog` 提供内置图标键列表及图标映射，领域模型只持有稳定的 `iconKey`。新建命令接收选中的内置键，改名和启停命令不接收图标字段。未来开放更换功能时可增加专用命令，复用现有标识和映射接口。首版不暴露可执行的更换操作。
@@ -436,7 +437,7 @@ sequenceDiagram
 | Q47 失败处理 | 协程处理活跃时更新，WorkManager 补偿未完成任务。临时故障有限退避重试，用户可手动重试或重选目录 |
 | Q48 命名 | 自动副本文件名包含北京时间和快照版本号，发生重名时另取唯一名称。手动备份默认带时间戳，用户可改名 |
 | Q49 首次开启 | 获得目录授权后立即请求生成完整副本，包括无账目但已有类别的账本 |
-| Q50 导入前保护 | 私有目录保留最近一次成功替换前的完整账本。无法创建并验证恢复点时终止替换，恢复也需再次确认 |
+| Q50 导入前保护 | 私有目录保留最近一次成功替换或表格追加导入前的完整账本。无法创建并验证恢复点时终止导入，恢复也需再次确认 |
 | Q51 导入源保护 | 先复制到私有临时文件，预览与实际导入使用同一份快照。协调自动副本任务，防止源文件与目标文件冲突 |
 | Q52 系统备份 | 允许系统按用户设置备份和迁移账本，排除本机目录配置、授权相关记录、副本同步进度、日志和临时文件。恢复后重新核验 |
 

@@ -260,10 +260,11 @@ private fun verifySeed(db: SupportSQLiteDatabase) {
         val normalized = it.getColumnIndexOrThrow("normalized_name")
         val enabled = it.getColumnIndexOrThrow("is_enabled")
         val presetFlag = it.getColumnIndexOrThrow("is_preset")
-        for (preset in PresetCategories.all) {
+        for (preset in PresetCategories.initial) {
             requireLedger(it.moveToNext(), LedgerProblem.INCOMPLETE)
             val matches = it.getString(0) == preset.type.name && it.getString(1) == preset.name
-            val flags = it.getInt(enabled) == 1 && it.getInt(presetFlag) == 1
+            val expected = if (preset.isEnabled) 1 else 0
+            val flags = it.getInt(enabled) == expected && it.getInt(presetFlag) == 1
             val nameValid = it.getString(normalized) == NameRules.normalize(preset.name)
             requireLedger(matches && nameValid && flags, LedgerProblem.INCOMPLETE)
             requireLedger(it.getString(2) == preset.iconKey, LedgerProblem.INCOMPLETE)

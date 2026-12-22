@@ -71,6 +71,7 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
@@ -141,8 +142,14 @@ internal fun CategoryGrid(
                 }
             }
         }
-        if (categories?.firstOrNull()?.isEnabled == false) {
-            Text(stringResource(R.string.original_disabled))
+        val first = categories?.firstOrNull()
+        if (first != null && !first.isEnabled) {
+            val hint = if (SystemCategories.isSystemHidden(first)) {
+                R.string.original_undefined
+            } else {
+                R.string.original_disabled
+            }
+            Text(stringResource(hint))
         }
         if (enabled?.isEmpty() == true) {
             TextButton(onClick = { manage(type) }, enabled = !state.locked) {

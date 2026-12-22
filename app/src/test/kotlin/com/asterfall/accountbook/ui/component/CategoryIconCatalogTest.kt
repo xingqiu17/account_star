@@ -51,12 +51,12 @@ class CategoryIconCatalogTest {
             "其他" to "other_income"
         )
         assertEquals(expected, PresetCategories.all.map { it.name to it.iconKey })
-        assertEquals(expected.map { it.second }.toSet(), CategoryIconCatalog.keys)
+        assertEquals(expected.map { it.second }.toSet(), CategoryIconKeys.selectable)
         assertEquals(CategoryIconKeys.all, CategoryIconCatalog.keys)
-        val resources = expected.map { (_, key) ->
+        val resources = CategoryIconCatalog.keys.map { key ->
             requireNotNull(CategoryIconCatalog.drawable(key))
         }
-        assertEquals(39, resources.distinct().size)
+        assertEquals(40, resources.distinct().size)
         assertNull(CategoryIconCatalog.drawable("not_a_preset"))
     }
 }

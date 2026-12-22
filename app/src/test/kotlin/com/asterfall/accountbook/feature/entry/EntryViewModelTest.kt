@@ -110,6 +110,21 @@ class EntryViewModelTest {
     )
 
     @Test
+    fun undefinedOriginalIsReadOnlyUntilReplaced() {
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(1))
+        dispatcher.scheduler.runCurrent()
+        val initial = model.state.value
+        val row = requireNotNull(initial.original)
+        val hidden = row.category.copy(name = "未定义", iconKey = "undefined")
+        val editing = initial.copy(original = row.copy(category = hidden))
+        val normal = row.category.copy(id = 3, isEnabled = true)
+        assertEquals(listOf(hidden, normal), editing.gridOptions(listOf(normal)))
+        val changed = editing.copy(draft = editing.draft.copy(categoryId = normal.id))
+        assertEquals(listOf(normal), changed.gridOptions(listOf(normal)))
+    }
+
+    @Test
     fun editLoadsCleanBaselineAndKeepsConflictLocal() {
         model = newModel()
         model.attach(handle, EntryMode.Edit(1))

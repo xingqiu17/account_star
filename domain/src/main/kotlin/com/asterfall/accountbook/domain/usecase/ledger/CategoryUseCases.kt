@@ -4,10 +4,12 @@ import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CategorySaveResult.Failed
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.NameRules
+import com.asterfall.accountbook.domain.rule.SystemCategories
 
 class SaveCategoryUseCase(private val repository: CategoryRepository) {
     suspend operator fun invoke(
@@ -19,9 +21,10 @@ class SaveCategoryUseCase(private val repository: CategoryRepository) {
     ): CategorySaveResult {
         val valid = NameRules.category(name)
         return when {
-            valid is AppResult.Failure -> CategorySaveResult.Failed(valid.error)
+            valid is AppResult.Failure -> Failed(valid.error)
+            SystemCategories.isReservedName(name) -> Failed(AppError.CATEGORY_DUPLICATE)
+            iconKey !in CategoryIconKeys.selectable -> Failed(AppError.INVALID_ICON)
             id != null -> repository.rename(handle, id, name)
-            iconKey !in CategoryIconKeys.all -> CategorySaveResult.Failed(AppError.INVALID_ICON)
             else -> repository.create(handle, type, name, iconKey)
         }
     }
