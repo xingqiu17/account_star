@@ -2,13 +2,10 @@ package com.asterfall.accountbook.feature.entry
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,6 +22,8 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.AmountRules
+import com.asterfall.accountbook.ui.component.AccountBookDialog
+import com.asterfall.accountbook.ui.component.DialogAction
 import java.time.YearMonth
 
 @Composable
@@ -70,17 +69,12 @@ internal fun DeleteMenu(enabled: Boolean, remove: () -> Unit) {
 
 @Composable
 internal fun DiscardDialog(keep: () -> Unit, discard: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = keep,
-        title = { Text(stringResource(R.string.discard_title)) },
-        text = { Text(stringResource(R.string.discard_message)) },
-        confirmButton = { Button(onClick = keep) { Text(stringResource(R.string.keep)) } },
-        dismissButton = {
-            TextButton(onClick = discard) {
-                Text(stringResource(R.string.discard), color = MaterialTheme.colorScheme.error)
-            }
-        }
-    )
+    AccountBookDialog(
+        dismiss = keep,
+        title = stringResource(R.string.discard_title),
+        cancelLabel = R.string.keep,
+        confirm = DialogAction(R.string.discard, dangerous = true, click = discard)
+    ) { Text(stringResource(R.string.discard_message)) }
 }
 
 @Composable
@@ -92,18 +86,12 @@ internal fun DeleteConfirmation(
 ) {
     if (!shown || row == null) return
     val amount = AmountRules.detail(row.amount, row.category.type)
-    AlertDialog(
-        onDismissRequest = cancel,
-        title = { Text(stringResource(R.string.delete_title)) },
-        text = { Text(stringResource(R.string.delete_message, row.name, amount)) },
-        confirmButton = {
-            TextButton(onClick = {
-                cancel()
-                confirm()
-            }) {
-                Text(stringResource(R.string.delete_entry), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) } }
-    )
+    AccountBookDialog(
+        dismiss = cancel,
+        title = stringResource(R.string.delete_title),
+        confirm = DialogAction(R.string.delete_entry, dangerous = true) {
+            cancel()
+            confirm()
+        }
+    ) { Text(stringResource(R.string.delete_message, row.name, amount)) }
 }

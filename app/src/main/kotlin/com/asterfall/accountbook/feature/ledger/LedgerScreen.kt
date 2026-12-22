@@ -115,7 +115,7 @@ internal fun LedgerScreen(
     Scaffold(
         topBar = {
             if (page != R.string.settings) {
-                MonthBar(feed.month, YearMonth.from(today), model::select)
+                MonthBar(feed.month, YearMonth.from(today), page == R.string.ledger, model::select)
             }
         },
         bottomBar = { LedgerBottomBar(page, { page = it }, actions) },
@@ -126,15 +126,19 @@ internal fun LedgerScreen(
                 if (page == R.string.settings) {
                     settingsContent()
                 } else {
-                    MonthContent(model, feed.month) {
-                        if (page == R.string.chart) {
+                    if (page == R.string.chart) {
+                        MonthContent(model, feed.month) {
                             ChartScreen(actions.handle, feed.month, today, actions.search)
-                        } else {
-                            key(feed.month.toString()) {
-                                LedgerList(feed, today, actions.entry, {
-                                    CopyWarning(actions.protection)
-                                }) { model.select(feed.month) }
-                            }
+                        }
+                    } else {
+                        key(feed.month.toString()) {
+                            LedgerList(
+                                feed,
+                                today,
+                                actions.entry,
+                                warning = { CopyWarning(actions.protection) },
+                                select = model::select
+                            )
                         }
                     }
                 }
@@ -195,8 +199,10 @@ internal fun LedgerList(
     today: LocalDate,
     edit: (Long) -> Unit,
     warning: @Composable () -> Unit,
-    retry: () -> Unit
+    select: (YearMonth) -> Unit
 ) {
+    val retry = { select(feed.month) }
+    val current = YearMonth.from(today)
     val listState = rememberLazyListState()
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
     val summary by feed.monthly.collectAsStateWithLifecycle()
@@ -207,7 +213,11 @@ internal fun LedgerList(
     val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    LazyColumn(Modifier.fillMaxSize(), state = listState) {
+    LazyColumn(
+        Modifier.fillMaxSize().pullMonth(feed.month, current, listState, pages, select),
+        state = listState,
+        overscrollEffect = null
+    ) {
         val (rows, groups) = grouped.value
         item(key = "summary", contentType = "summary") {
             Summary(summary, retry)
@@ -216,7 +226,7 @@ internal fun LedgerList(
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
         } else if (rows.isEmpty()) {
-            item { EmptyMonth(refresh, feed.month != YearMonth.from(today)) }
+            item { EmptyMonth(refresh, feed.month != current) }
         }
         // 仅用已加载的行划分吸顶组头，金额来自独立的全日查询。
         groups.forEach { range ->
@@ -296,12 +306,17 @@ private fun EmptyMonth(refresh: LoadState, historical: Boolean) {
 }
 
 @Composable
-private fun MonthBar(month: YearMonth, current: YearMonth, select: (YearMonth) -> Unit) {
+private fun MonthBar(
+    month: YearMonth,
+    current: YearMonth,
+    ledger: Boolean,
+    select: (YearMonth) -> Unit
+) {
     var show by remember { mutableStateOf(false) }
+    val base = Modifier.fillMaxWidth().background(headerColor)
+    val background = if (ledger) base.headerLight(topBar = true) else base
     Row(
-        Modifier.fillMaxWidth().background(
-            headerColor
-        ).statusBarsPadding().padding(horizontal = 8.dp),
+        background.statusBarsPadding().padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {

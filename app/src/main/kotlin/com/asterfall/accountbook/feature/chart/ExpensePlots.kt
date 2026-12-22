@@ -2,6 +2,7 @@ package com.asterfall.accountbook.feature.chart
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -9,15 +10,21 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -36,9 +43,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,7 +104,7 @@ internal fun Donut(ring: ExpenseRing, selected: Sector?, select: (Sector?) -> Un
             true
         }
     }
-    Box(Modifier.fillMaxWidth().chartCard().padding(12.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Box(
             Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f)
                 .semantics(mergeDescendants = true) { customActions = actions },
@@ -129,6 +138,75 @@ internal fun Donut(ring: ExpenseRing, selected: Sector?, select: (Sector?) -> Un
                 }
             }
             DonutLabel(ring, selected)
+        }
+    }
+}
+
+internal object RingLegend {
+    private const val MIN_WIDTH_DP = 280f
+    private const val MAX_FONT_SCALE = 1.25f
+
+    fun columns(widthDp: Float, fontScale: Float): Int =
+        if (widthDp < MIN_WIDTH_DP || fontScale > MAX_FONT_SCALE) 1 else 2
+
+    @Composable
+    fun Content(ring: ExpenseRing, active: Sector?, select: (Sector?) -> Unit) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val count = columns(maxWidth.value, LocalDensity.current.fontScale)
+            Column {
+                ring.sectors.chunked(count).forEach { row ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        row.forEach { sector ->
+                            LegendItem(ring, sector, sector == active, Modifier.weight(1f)) {
+                                select(sector)
+                            }
+                        }
+                        if (row.size < count) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun LegendItem(
+        ring: ExpenseRing,
+        sector: Sector,
+        active: Boolean,
+        modifier: Modifier,
+        click: () -> Unit
+    ) {
+        val colors = MaterialTheme.colorScheme
+        Surface(
+            onClick = click,
+            modifier = modifier.heightIn(min = 48.dp).semantics { selected = active },
+            shape = RoundedCornerShape(10.dp),
+            color = if (active) LocalAccountBookColors.current.highlight else Color.Transparent,
+            contentColor = colors.onSurface,
+            border = if (active) BorderStroke(1.dp, colors.primary) else null
+        ) {
+            Row(
+                Modifier.padding(horizontal = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Spacer(Modifier.size(10.dp).background(sectorColor(ring, sector), CircleShape))
+                Text(
+                    sector.category?.name ?: stringResource(R.string.other_categories),
+                    Modifier.weight(1f),
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    percentage(sector.amountFen, ring.totalFen),
+                    fontSize = 13.sp,
+                    style = MaterialTheme.typography.labelMedium.tabularNumbers()
+                )
+            }
         }
     }
 }

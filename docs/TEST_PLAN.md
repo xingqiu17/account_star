@@ -221,6 +221,22 @@
 - 审查结论：架构师与「老法师」并行全局只读审查通过（首轮发现 6 项阻塞问题，全部修复并补测后复验 `PASS`）；因离线无自动截图环境，本次未执行截图 `UI验收`。
 - [x] 用户已于 2026-12-23 完成手工真机测试，确认未发现恶性 bug，放行 `v1.1.0` 发布。设备自动化仪器测试（`:data:connectedDebugAndroidTest` / `:app:connectedDebugAndroidTest`）与 Q70 性能矩阵仍保留在下方待测清单中。
 
+### 2026-12-23 · V1.2.0（versionCode 6）离线全量回归与 Release R8
+
+- `Verify-Offline.ps1 -Scope All` 退出码 0，1 分 27 秒，179 项执行。ktlint、detekt 通过，app/data Lint XML 各 0 警告、0 错误；Debug 及 app、data 两份 androidTest 包编译通过。
+- `gradlew.bat --offline --no-daemon :app:assembleRelease --rerun-tasks` 退出码 0，1 分 33 秒，92 项执行。`minifyReleaseWithR8` 通过，生成未签名 APK。两次最终构建日志均为 0 警告、0 错误。
+
+| JVM XML | 通过 | 跳过 | 失败 | 错误 |
+| --- | ---: | ---: | ---: | ---: |
+| domain | 24 | 0 | 0 | 0 |
+| data | 55 | 0 | 0 | 0 |
+| app | 60 | 0 | 0 | 0 |
+| 合计 | 139 | 0 | 0 | 0 |
+
+- Gradle 任务另计：All `SKIPPED` 4、`NO-SOURCE` 20；Release `SKIPPED` 3、`NO-SOURCE` 8。跳过项为三模块 Kotlin 插件配置检查及仅 All 的 `:app:preDebugAndroidTestBuild`，不计入 JVM 跳过。
+- 补充斜滑锁轴、非触摸滚动、触摸中断、抬手与 fling 去重及录入短屏边界共 5 项 JVM 测试。
+- 新增图例列数临界值、七项末行与「其余类别」重复点选取消测试。未执行真机仪器测试及 UI 截图验收；待用隔离账本复核明暗主题、大字号、弹窗与录入返回、过拉切月、四种文件操作及扇区、图例、排行联动。
+
 ### T01～T11 核查范围
 
 | 场景 | 本机证据 | 仍需设备核对 |

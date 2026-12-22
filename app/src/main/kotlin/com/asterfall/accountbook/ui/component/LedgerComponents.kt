@@ -8,8 +8,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.Category
@@ -18,25 +20,49 @@ import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
 
 @Composable
-internal fun CategoryIcon(category: Category) = CategoryIcon(category.iconKey, category.type)
+internal fun CategoryIcon(
+    category: Category,
+    containerSize: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    iconSize: Dp = 26.dp,
+    disabled: Boolean = false
+) {
+    val background = if (disabled) {
+        LocalAccountBookColors.current.mutedSurface
+    } else {
+        categoryBackground(category.type)
+    }
+    CategoryGlyph(category.iconKey, background, containerSize, cornerRadius, iconSize)
+}
 
 @Composable
 internal fun CategoryIcon(key: String, type: TransactionType) {
+    CategoryGlyph(key, categoryBackground(type), 40.dp, 12.dp, 26.dp)
+}
+
+@Composable
+private fun categoryBackground(type: TransactionType): Color {
     val colors = LocalAccountBookColors.current
-    val background = if (type == TransactionType.INCOME) {
-        colors.incomeBackground
-    } else {
-        colors.expenseBackground
-    }
+    return if (type == TransactionType.INCOME) colors.incomeBackground else colors.expenseBackground
+}
+
+@Composable
+private fun CategoryGlyph(
+    key: String,
+    background: Color,
+    containerSize: Dp,
+    cornerRadius: Dp,
+    iconSize: Dp
+) {
     Box(
-        Modifier.size(40.dp).background(background, RoundedCornerShape(12.dp)),
+        Modifier.size(containerSize).background(background, RoundedCornerShape(cornerRadius)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             painterResource(CategoryIconCatalog.drawable(key) ?: R.drawable.ic_book_star),
-            tint = colors.categoryInk,
+            tint = LocalAccountBookColors.current.categoryInk,
             contentDescription = null,
-            modifier = Modifier.size(26.dp)
+            modifier = Modifier.size(iconSize)
         )
     }
 }

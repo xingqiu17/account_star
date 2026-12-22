@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
@@ -35,6 +34,8 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.repository.CopyState
 import com.asterfall.accountbook.domain.repository.CopyStatus
 import com.asterfall.accountbook.feature.settings.SettingsCard
+import com.asterfall.accountbook.ui.component.AccountBookDialog
+import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.Instant
 
@@ -108,16 +109,10 @@ private fun CopyCards(status: CopyStatus) {
 
 @Composable
 private fun ConfirmDisable(cancel: () -> Unit, confirm: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = cancel,
-        text = { Text(stringResource(R.string.copy_disable_warning)) },
-        confirmButton = {
-            TextButton(onClick = confirm) {
-                Text(stringResource(R.string.copy_disable), color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.cancel)) } }
-    )
+    AccountBookDialog(
+        dismiss = cancel,
+        confirm = DialogAction(R.string.copy_disable, dangerous = true, click = confirm)
+    ) { Text(stringResource(R.string.copy_disable_warning)) }
 }
 
 @Composable

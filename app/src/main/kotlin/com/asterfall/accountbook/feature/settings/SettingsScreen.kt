@@ -14,11 +14,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.repository.ThemeMode
+import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 
 private val ThemeMode.label get() = when (this) {
@@ -47,7 +46,6 @@ private val ThemeMode.label get() = when (this) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(
     mode: ThemeMode,
@@ -74,10 +72,7 @@ internal fun SettingsScreen(
         SettingsCard(protection)
     }
     if (choosing) {
-        ModalBottomSheet(
-            onDismissRequest = { choosing = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
+        AccountBookBottomSheet({ choosing = false }) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                 ThemeMode.entries.forEach { option ->
                     ThemeOption(option, option == mode) {

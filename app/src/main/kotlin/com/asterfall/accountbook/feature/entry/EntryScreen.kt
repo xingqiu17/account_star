@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -122,46 +123,35 @@ private fun EntryForm(
     manage: (TransactionType) -> Unit
 ) {
     var dialog by rememberSaveable { mutableStateOf<EntryDialog?>(null) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val requester = remember { FocusRequester() }
-    val input = rememberEntryInput(requester, dialog != null || state.locked)
+    val input = rememberEntryInput(requester)
     val focus = LocalFocusManager.current
     val snackbar = remember { SnackbarHostState() }
-    LaunchedEffect(state.saving, input.naming) {
-        if (state.saving) focus.clearFocus()
-        if (state.saving || input.naming) expanded = false
+    LaunchedEffect(state.saving, state.panelOpen) {
+        if (state.saving || !state.panelOpen) focus.clearFocus()
     }
     fun back() {
-        when {
-            state.locked -> Unit
-            input.consumeBack() -> Unit
-            expanded -> expanded = false
-            state.dirty -> dialog = EntryDialog.DISCARD
-            else -> onExit(null)
+        when (state.backAction(input.naming)) {
+            EntryBack.IGNORE -> Unit
+            EntryBack.AMOUNT -> input.consumeBack()
+            EntryBack.COLLAPSE -> model.collapse()
+            EntryBack.DISCARD -> dialog = EntryDialog.DISCARD
+            EntryBack.EXIT -> onExit(null)
         }
     }
     BackHandler { back() }
     EntryLayout(
-        expanded,
-        input.imeVisible,
-        header = {
-            EntryBar(state, ::back, { dialog = EntryDialog.DELETE }) {
-                expanded = false
-                model.type(it)
+        state.panelOpen,
+        header = { EntryBar(state, ::back, { dialog = EntryDialog.DELETE }, model::type) },
+        grid = {
+            Box {
+                EntryCategories(state, model::category, manage)
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
             }
-        },
-        footer = { SaveBar(state) { model.submit(it, route.browsing) } }
-    ) { grid ->
-        AmountField(state, requester, input::amount, model::press, model::amount)
-        Box(grid.padding(horizontal = 12.dp)) {
-            CategoryGrid(state, expanded, {
-                input.amount()
-                expanded = !expanded
-            }, model::category, manage)
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
-        FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
-        input.InputPanel(state, model, route, expanded) { dialog = EntryDialog.DATE }
+    ) {
+        input.InputPanel(state, model, route, requester) { dialog = EntryDialog.DATE }
+        TrackEntryInput(input, !state.panelOpen || dialog != null || state.locked)
     }
     SavedNotice(state.notice, snackbar, model::dismissNotice)
     if (dialog == EntryDialog.DATE) {
@@ -321,28 +311,36 @@ private fun EntryInput.InputPanel(
     state: EntryUiState,
     model: EntryViewModel,
     route: EntryRoute,
-    expanded: Boolean,
+    requester: FocusRequester,
     pick: () -> Unit
 ) {
     val warm = LocalAccountBookColors.current
-    Surface(color = warm.card, shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)) {
-        Column {
-            HorizontalDivider(thickness = 1.dp, color = warm.divider)
-            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
-                NameField(state, this@InputPanel, model::name)
-                Suggestions(state, model::name)
-                DateRow(state, route.today, pick) { model.amount("") }
-                // Compose 动画跟随系统时长缩放；退出不保留键盘，避免与输入法叠加。
-                AnimatedVisibility(
-                    visible = !naming && !imeVisible && !expanded,
-                    enter = fadeIn(tween(120)),
-                    exit = ExitTransition.None
-                ) {
-                    AmountKeyboard(state.locked, model::press)
-                }
-            }
+    val collapse = stringResource(R.string.collapse_entry_panel)
+    HorizontalDivider(thickness = 1.dp, color = warm.divider)
+    Box(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { contentDescription = collapse }
+            .clickable(enabled = !state.locked, onClick = model::collapse),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(Modifier.size(36.dp, 4.dp).background(warm.divider, RoundedCornerShape(2.dp)))
+    }
+    FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
+    AmountField(state, requester, ::amount, model::press, model::amount)
+    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
+        NameField(state, this@InputPanel, model::name)
+        Suggestions(state, model::name)
+        DateRow(state, route.today, pick) { model.amount("") }
+        // Compose 动画跟随系统时长缩放；退出不保留键盘，避免与输入法叠加。
+        AnimatedVisibility(
+            visible = !naming && !imeVisible,
+            enter = fadeIn(tween(120)),
+            exit = ExitTransition.None
+        ) {
+            AmountKeyboard(state.locked, model::press)
         }
     }
+    SaveBar(state) { model.submit(it, route.browsing) }
 }
 
 @Composable

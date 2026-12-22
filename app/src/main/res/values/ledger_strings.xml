@@ -46,8 +46,7 @@
     <string name="amount">金额（元）</string>
     <string name="amount_hint">0</string>
     <string name="paste">粘贴</string>
-    <string name="expand">展开全部</string>
-    <string name="collapse">收起</string>
+    <string name="collapse_entry_panel">收起录入面板</string>
     <string name="name">名称</string>
     <string name="name_hint">输入账目名称</string>
     <string name="clear_name">清空名称</string>

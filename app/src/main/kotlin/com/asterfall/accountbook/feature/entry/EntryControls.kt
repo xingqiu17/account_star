@@ -1,8 +1,10 @@
 package com.asterfall.accountbook.feature.entry
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
@@ -18,30 +20,23 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -64,7 +59,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asterfall.accountbook.R
@@ -72,7 +66,9 @@ import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.SystemCategories
-import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
+import com.asterfall.accountbook.ui.component.CategoryGrid
+import com.asterfall.accountbook.ui.component.CategoryGridTile
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
@@ -80,115 +76,101 @@ import java.time.YearMonth
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
+private const val COMPACT_ENTRY_HEIGHT_DP = 280f
+
+internal fun isCompactEntryViewport(availableHeightDp: Float, panelOpen: Boolean): Boolean =
+    panelOpen && availableHeightDp < COMPACT_ENTRY_HEIGHT_DP
+
 @Composable
 internal fun EntryLayout(
-    expanded: Boolean,
-    imeVisible: Boolean,
+    panelOpen: Boolean,
     header: @Composable () -> Unit,
-    footer: @Composable () -> Unit,
-    body: @Composable (Modifier) -> Unit
+    grid: @Composable () -> Unit,
+    panel: @Composable () -> Unit
 ) {
-    val density = LocalDensity.current
-    val height = LocalWindowInfo.current.containerSize.height / density.density
-    val short = height < 520 || (height < 580 && density.fontScale > 1.4f)
-    // 横屏输入法可能只剩一行可用高度，此时让顶栏和保存栏随表单一起滚动。
-    val scrollAll = short && imeVisible
-    val scroll = if (short) Modifier.verticalScroll(rememberScrollState()) else Modifier
-    val page = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-        .statusBarsPadding().navigationBarsPadding().imePadding()
-    Column(if (scrollAll) page.then(scroll) else page) {
-        header()
-        val middle = if (scrollAll) Modifier else Modifier.weight(1f).then(scroll)
-        Column(middle.fillMaxWidth()) {
-            // 滚动容器不限制子项高度，网格必须有独立的有限视口。
-            val grid = if (short) {
-                Modifier.height(if (expanded) 300.dp else 180.dp)
-            } else {
-                Modifier.weight(1f)
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding().navigationBarsPadding().imePadding()
+    ) {
+        val compact = isCompactEntryViewport(maxHeight.value, panelOpen)
+        val page = if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        Column(Modifier.fillMaxSize().then(page)) {
+            header()
+            BoxWithConstraints(if (compact) Modifier else Modifier.weight(1f)) {
+                val row = 66.dp + with(LocalDensity.current) { 36.sp.toDp() }
+                val limit = if (compact) {
+                    Modifier
+                } else {
+                    Modifier.heightIn(max = maxHeight - minOf(row, maxHeight * 0.45f))
+                }
+                Column(Modifier.fillMaxWidth()) {
+                    // 整页滚动时网格仍须有界，输入面板不再单独滚动。
+                    Box(if (compact) Modifier.height(row) else Modifier.weight(1f)) { grid() }
+                    AnimatedVisibility(
+                        visible = panelOpen,
+                        modifier = limit,
+                        enter = expandVertically(expandFrom = Alignment.Top),
+                        exit = shrinkVertically(shrinkTowards = Alignment.Top)
+                    ) {
+                        EntryPanelSurface(compact, panel)
+                    }
+                }
             }
-            body(grid)
         }
-        footer()
     }
 }
 
 @Composable
-internal fun CategoryGrid(
+private fun EntryPanelSurface(compact: Boolean, panel: @Composable () -> Unit) {
+    val warm = LocalAccountBookColors.current
+    Surface(color = warm.card, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
+        val scroll = if (compact) Modifier else Modifier.verticalScroll(rememberScrollState())
+        Column(scroll) { panel() }
+    }
+}
+
+@Composable
+internal fun EntryCategories(
     state: EntryUiState,
-    expanded: Boolean,
-    toggle: () -> Unit,
     select: (Long) -> Unit,
     manage: (TransactionType) -> Unit
 ) {
-    val density = LocalDensity.current
-    val available = LocalWindowInfo.current.containerSize.width / density.density - 24
-    val columns = (available / (62 * density.fontScale.coerceAtLeast(1f))).toInt().coerceIn(3, 5)
     val type = state.draft.type
     val selectedId = state.draft.categoryId
     val enabled = remember(state.categories, type) { state.categories?.filter { it.type == type } }
     val categories = remember(enabled, selectedId, state.original) { state.gridOptions(enabled) }
-    Column {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                categories == null -> Unit
-
-                categories.isEmpty() -> Text(
-                    stringResource(R.string.no_categories),
-                    color = MaterialTheme.colorScheme.error
-                )
-
-                else -> key(type) {
-                    CategoryItems(categories, columns, selectedId, state.locked, select)
+    key(type) {
+        CategoryGrid(Modifier.fillMaxSize()) {
+            if (categories == null) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Text(stringResource(R.string.loading))
+                }
+                return@CategoryGrid
+            }
+            items(categories, key = { it.id }) { category ->
+                CategoryGridTile(category, category.id == selectedId) { select(category.id) }
+            }
+            val first = categories.firstOrNull()
+            if (first != null && !first.isEnabled) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    val hint = if (SystemCategories.isSystemHidden(first)) {
+                        R.string.original_undefined
+                    } else {
+                        R.string.original_disabled
+                    }
+                    Text(stringResource(hint))
                 }
             }
-        }
-        val first = categories?.firstOrNull()
-        if (first != null && !first.isEnabled) {
-            val hint = if (SystemCategories.isSystemHidden(first)) {
-                R.string.original_undefined
-            } else {
-                R.string.original_disabled
+            if (enabled?.isEmpty() == true) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        Text(stringResource(R.string.no_categories))
+                        Button(onClick = { manage(type) }, enabled = !state.locked) {
+                            Text(stringResource(R.string.manage_categories))
+                        }
+                    }
+                }
             }
-            Text(stringResource(hint))
-        }
-        if (enabled?.isEmpty() == true) {
-            TextButton(onClick = { manage(type) }, enabled = !state.locked) {
-                Text(stringResource(R.string.manage_categories))
-            }
-        } else if (type == TransactionType.EXPENSE || (categories?.size ?: 0) > columns) {
-            TextButton(onClick = toggle, Modifier.fillMaxWidth(), enabled = !state.locked) {
-                Text(
-                    stringResource(if (expanded) R.string.collapse else R.string.expand),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CategoryItems(
-    categories: List<Category>,
-    columns: Int,
-    selectedId: Long?,
-    locked: Boolean,
-    select: (Long) -> Unit
-) {
-    val index = categories.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
-        state = rememberLazyGridState(index),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        contentPadding = PaddingValues(vertical = 4.dp)
-    ) {
-        items(categories, key = { it.id }) { category ->
-            CategoryCell(
-                category,
-                category.id == selectedId,
-                Modifier.clickable(!locked && category.isEnabled) { select(category.id) }
-            )
         }
     }
 }
@@ -199,44 +181,6 @@ internal fun EntryUiState.gridOptions(enabled: List<Category>?): List<Category>?
         listOf(previous.copy(isEnabled = false)) + enabled
     } else {
         enabled
-    }
-}
-
-@Composable
-private fun CategoryCell(category: Category, checked: Boolean, modifier: Modifier) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(14.dp)
-    val frame = if (checked) {
-        Modifier.background(LocalAccountBookColors.current.highlight, shape)
-            .border(1.dp, colors.primary, shape)
-    } else {
-        Modifier
-    }
-    Box(modifier.then(frame).semantics { selected = checked }) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            CategoryIcon(category)
-            Text(
-                category.name,
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (checked) {
-            Icon(
-                painterResource(R.drawable.ic_action_check),
-                null,
-                Modifier.align(Alignment.TopEnd).size(18.dp)
-                    .background(colors.primary, CircleShape).padding(2.dp),
-                tint = colors.onPrimary
-            )
-        }
     }
 }
 
@@ -263,8 +207,9 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     val density = LocalDensity.current
     val size = LocalWindowInfo.current.containerSize
     val compact = size.height / density.density < 700 || density.fontScale > 1.4f
-    val columns = if (compact) 6 else 3
-    val gap = if (compact && size.width / density.density < 342) 1.dp else 6.dp
+    val width = size.width / density.density
+    val columns = if (compact && width >= 317) 6 else 3
+    val gap = if (compact && width < 342) 1.dp else 6.dp
     val keys = remember(point, columns) {
         ((1..9).map { it.toString() } + listOf(point, "0", "")).chunked(columns)
     }
@@ -278,7 +223,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
                         onClick = { press(digit) },
                         enabled = !locked,
                         shape = shape,
-                        modifier = Modifier.weight(1f).height(48.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = border
                     ) {
@@ -310,7 +255,6 @@ internal fun clampWheelDate(year: Int, month: Int, day: Int, today: LocalDate): 
         .coerceIn(LedgerCalendar.FIRST_DATE, today)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DateWheel(
     date: LocalDate,
@@ -328,11 +272,7 @@ internal fun DateWheel(
     fun move(y: Int = value.year, m: Int = value.monthValue, d: Int = value.dayOfMonth) {
         value = clampWheelDate(y, m, d, today)
     }
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
+    AccountBookBottomSheet(dismiss) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically

@@ -7,11 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +24,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.feature.settings.SettingRow
+import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
+import com.asterfall.accountbook.ui.component.AccountBookDialog
+import com.asterfall.accountbook.ui.component.DialogAction
+import com.asterfall.accountbook.ui.component.DialogInfoCard
 
 @Composable
 internal fun FaultActions(reopen: () -> Unit, model: RecoveryViewModel) {
@@ -37,7 +38,7 @@ internal fun FaultActions(reopen: () -> Unit, model: RecoveryViewModel) {
     val ready = state == RecoveryState.Idle
     Button(onClick = reopen, enabled = ready) { Text(stringResource(R.string.reopen)) }
     TextButton(onClick = { pick.launch(arrayOf("*/*")) }, enabled = ready) {
-        Text(stringResource(R.string.fault_recover))
+        Text(stringResource(R.string.fault_recover), color = MaterialTheme.colorScheme.onSurface)
     }
     when (val current = state) {
         is RecoveryState.Confirm -> ConfirmRecovery(current, model)
@@ -45,7 +46,7 @@ internal fun FaultActions(reopen: () -> Unit, model: RecoveryViewModel) {
         is RecoveryState.Failed -> {
             val reason = current.error.messageId()
             Text(stringResource(if (current.installing) R.string.fault_failed else reason))
-            TextButton(onClick = model::dismiss) { Text(stringResource(R.string.confirm)) }
+            Button(onClick = model::dismiss) { Text(stringResource(R.string.confirm)) }
         }
 
         RecoveryState.Reopen -> LaunchedEffect(model) {
@@ -62,40 +63,23 @@ internal fun FaultActions(reopen: () -> Unit, model: RecoveryViewModel) {
 
 @Composable
 private fun ConfirmRecovery(current: RecoveryState.Confirm, model: RecoveryViewModel) {
-    AlertDialog(
-        onDismissRequest = model::dismiss,
-        title = { Text(stringResource(R.string.fault_recover)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                BackupSummary(current.preview.source)
-                Text(stringResource(R.string.fault_risk))
-            }
-        },
-        confirmButton = {
-            Button(onClick = model::confirm) { Text(stringResource(R.string.fault_confirm)) }
-        },
-        dismissButton = {
-            TextButton(onClick = model::dismiss) { Text(stringResource(R.string.cancel)) }
-        }
-    )
+    AccountBookDialog(
+        dismiss = model::dismiss,
+        title = stringResource(R.string.fault_recover),
+        confirm = DialogAction(R.string.fault_confirm, dangerous = true, click = model::confirm)
+    ) {
+        DialogInfoCard { BackupSummary(current.preview.source) }
+        Text(stringResource(R.string.fault_risk))
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DiagnosticSetting() {
     var expanded by rememberSaveable { mutableStateOf(false) }
     SettingRow(R.string.diagnostic_logs) { expanded = true }
     if (expanded) {
-        ModalBottomSheet(
-            onDismissRequest = { expanded = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-            contentColor = MaterialTheme.colorScheme.onSurface
-        ) {
+        AccountBookBottomSheet({ expanded = false }, stringResource(R.string.diagnostic_logs)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                Text(
-                    stringResource(R.string.diagnostic_logs),
-                    style = MaterialTheme.typography.titleLarge
-                )
                 DiagnosticActions()
             }
         }
@@ -121,16 +105,14 @@ internal fun DiagnosticActions(model: RecoveryViewModel = hiltViewModel()) {
     }
     details?.let { text ->
         val close = { model.details.value = null }
-        AlertDialog(
-            onDismissRequest = close,
-            title = { Text(stringResource(R.string.diagnostic_view)) },
-            text = {
-                val empty = stringResource(R.string.diagnostic_empty)
-                Text(text.ifBlank { empty }, Modifier.verticalScroll(rememberScrollState()))
-            },
-            confirmButton = {
-                TextButton(onClick = close) { Text(stringResource(R.string.confirm)) }
-            }
-        )
+        AccountBookDialog(
+            dismiss = close,
+            title = stringResource(R.string.diagnostic_view),
+            confirm = DialogAction(R.string.confirm, click = close),
+            cancelLabel = null
+        ) {
+            val empty = stringResource(R.string.diagnostic_empty)
+            Text(text.ifBlank { empty })
+        }
     }
 }
