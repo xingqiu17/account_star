@@ -14,8 +14,9 @@ import java.time.MonthDay
 class CaptureMessageParser(private val calendar: LedgerCalendar) {
     fun parse(signal: RawCaptureSignal): ParsedCapture? {
         val text = "${signal.title}\n${signal.body}"
-        val movement = if (signal.isTransaction(text) && !ignored.containsMatchIn(text)) {
-            CaptureAmountParser.parse(text)
+        val filtered = text.replace(tailDisclaimer, "")
+        val movement = if (signal.isTransaction(filtered) && !ignored.containsMatchIn(filtered)) {
+            CaptureAmountParser.parse(filtered)
         } else {
             null
         }
@@ -117,6 +118,10 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
                 "实际付款|付款给|收款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]"
         )
         val chat = Regex("聊天|好友消息|群消息|推广|领券|红包活动|立减")
+        val tailDisclaimer = Regex(
+            "(?:[，,。；;\\s]+)(?:详情|详询|如需)?(?:请|可)?(?:登录|关注)[^，,。；;\\r\\n]{0,20}" +
+                "(?:查看|查询|了解|详情|明细|余额)[^。；;\\r\\n]*"
+        )
         val ignored = Regex(
             "请(?:向|给|于)?.*(?:付款|支付|转账)|将于|即将|预计.*(?:扣款|扣除|支付|到期|到账)|" +
                 "预约|自动续费提醒|扣款提醒|待支付|待确认|未付款|未支付|未完成|请求|催付|待收款|待领取|" +
@@ -128,15 +133,15 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
                 "(?:交易|支付|付款|扣款|转账|退款)(?:已)?(?:关闭|失败)"
         )
         val datePattern = Regex(
-            "(?<![0-9-])(?:([0-9]{4})[-年])?([0-9]{1,2})[-月]([0-9]{1,2})日?(?![0-9])"
+            "(?<![0-9-/])(?:([0-9]{4})[-年/])?([0-9]{1,2})[-月/]([0-9]{1,2})日?(?![0-9/-])"
         )
         const val PROXY = "(?:财付通(?:支付)?|微信支付|支付宝|网联)"
         val proxyPrefix = Regex("^(?:$PROXY\\s*[-—*＊:：]\\s*)+")
         val placeholder = Regex("$PROXY(?:支付|代扣|支付科技有限公司|网络技术有限公司)?|未知|无|微信")
         val merchantPatterns = listOf(
             Regex(
-                "(?:商户(?:名称|名)?|商家|收款方|交易对方|付款方)[:： ]+" +
-                    "([^，,。；;【\\r\\n]+?)(?=\\s*(?:金额|余额|消费|支出|付款|扣款|[，,。；;【\\r\\n]|$))"
+                "(?:对方户名|对方名称|对方账户|对手方|商户(?:名称|名)?|交易商户|消费商户|商家|收款方|交易对方|付款方)" +
+                    "[:： ]+([^，,。；;【\\r\\n]+?)(?=\\s*(?:金额|余额|消费|支出|付款|扣款|[，,。；;【\\r\\n]|$))"
             ),
             Regex("(?:向|在|给)([^，,。；;【\\r\\n]+?)(?:成功)?(?:付款|支付(?!宝)|消费|转账)"),
             Regex("(?:付款|转账)给([^，,。；;【\\r\\n]+?)(?=\\s*(?:[¥￥]|[0-9.]+元|[，,。；;【\\r\\n]|$))"),

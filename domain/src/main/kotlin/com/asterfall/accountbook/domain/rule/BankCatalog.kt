@@ -31,10 +31,19 @@ object BankCatalog {
     fun matchPackage(packageName: String) = presets.find { packageName in it.packageNames }
 
     fun matchSms(sender: String, body: String): BankPreset? {
-        val direct = presets.find { sender in it.smsPrefixes }
-        if (direct != null || !gatewayPattern.matches(sender)) return direct
-        return presets.singleOrNull { bank -> bank.smsSignatures.any { "【$it】" in body } }
+        val normalized = sender.removePrefix("+86")
+        return presets.find { normalized in it.smsPrefixes }
+            ?: presets.singleOrNull { bank ->
+                senderPattern.matches(normalized) &&
+                    bank.smsPrefixes.any { normalized.startsWith(it) } &&
+                    bank.hasSignature(body)
+            }
+            ?: presets.takeIf { gatewayPattern.matches(normalized) }
+                ?.singleOrNull { it.hasSignature(body) }
     }
+
+    private fun BankPreset.hasSignature(body: String) =
+        smsSignatures.any { "【$it】" in body || "[$it]" in body }
 
     private fun bank(
         code: String,

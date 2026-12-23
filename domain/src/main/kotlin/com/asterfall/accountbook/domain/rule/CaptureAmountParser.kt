@@ -17,12 +17,20 @@ internal object CaptureAmountParser {
             "|(?<![0-9.,])($NUMBER)\\s*元",
         RegexOption.IGNORE_CASE
     )
-    private const val SUFFIX = "(?:金额|人民币|为|共计|合计|成功|已到账|到账|一笔|[:：\\s])*+"
+    private const val CURRENCY_TAG = "[(（](?:人民币|RMB|CNY)[)）]"
+    private const val SUFFIX = "(?:$CURRENCY_TAG|金额|人民币|为|共计|合计|成功|已到账|到账|一笔|[:：\\s])*+"
     private val noise = Regex("(?:余额|额度|手续费|服务费|原订单|原交易|原支付|原价)$SUFFIX$")
-    private const val INCOME = "退款|退回|入账|收入|收款(?!方|人|商户)|到账|收到|转入|存入|汇入|收钱"
-    private const val EXPENSE = "消费|支出|付款(?!方|人)|扣款|扣费|转出|汇出|发出|转账给|支付(?!宝|公司)"
+    private const val INCOME = "退款|退回|入账|收入|收款(?!方|人|商户|账户|账号|银行|行)|到账|收到|转入|存入|汇入|收钱"
+    private const val EXPENSE = "消费|支出|支取|代扣|扣划|付款(?!方|人)|扣款|扣费|转出|汇出|发出|转账给|支付(?!宝|公司)"
     private val receipt = Regex(
         "(?:收到|收款|入账|到账)(?:(?!消费|支出|扣款|转出|支付)[^，。；\\n0-9]){0,20}?(?:付款|转账|红包|退款)"
+    )
+    private val counterpartyField = Regex(
+        "(?:对方户名|对方名称|对方账户|对手方|交易对方|商户(?:名称|名)?|交易商户|消费商户|商家|收款方|付款方)" +
+            "[:：\\s]+[^，,。；;【\\r\\n]+"
+    )
+    private val nonVerbProxy = Regex(
+        "(?:微信支付|财付通支付)(?=\\s*(?:$INCOME|$EXPENSE|已|凭证|助手|服务|通知|[，,。；;\\r\\n]|$))"
     )
     private val direction = Regex("($INCOME)|($EXPENSE|向[^，。；\\n]+?转账)")
     private val adjacent = Regex("($INCOME|$EXPENSE)$SUFFIX$")
@@ -30,7 +38,8 @@ internal object CaptureAmountParser {
 
     fun parse(text: String): Movement? {
         if (foreign.containsMatchIn(text)) return null
-        val context = text.replace(receipt, "入账")
+        val cleaned = text.removePrefix("微信支付\n").replace(counterpartyField, "")
+        val context = cleaned.replace(receipt, "入账")
         return choose(options(context))?.let { chosen ->
             val money = AmountRules.parse(chosen.number) as? AppResult.Success
             val type = type(context, chosen)
@@ -41,7 +50,7 @@ internal object CaptureAmountParser {
     private fun options(text: String): List<Option> {
         var start = 0
         return amount.findAll(text).mapNotNull { match ->
-            val context = text.substring(start, match.range.first).removePrefix("微信支付\n").trimEnd()
+            val context = text.substring(start, match.range.first).trimEnd()
             start = match.range.last + 1
             if (noise.containsMatchIn(context)) return@mapNotNull null
             val number = match.groupValues.drop(1).first { it.isNotEmpty() }.replace(",", "")
@@ -59,8 +68,7 @@ internal object CaptureAmountParser {
     }
 
     private fun type(text: String, chosen: Option): TransactionType? {
-        val context = text.replace("微信支付", "").replace("财付通支付", "")
-            .replace("原付款", "").replace("原支付", "")
+        val context = text.replace(nonVerbProxy, "").replace("原付款", "").replace("原支付", "")
         val inferred = direction.findAll(context).map {
             if (it.groups[1] != null) TransactionType.INCOME else TransactionType.EXPENSE
         }.distinct().singleOrNull()

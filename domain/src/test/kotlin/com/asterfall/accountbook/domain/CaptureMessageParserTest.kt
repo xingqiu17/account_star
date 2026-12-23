@@ -215,4 +215,61 @@ class CaptureMessageParserTest {
         assertNotEquals(bucket, parse(body, wechat.copy(timestampMillis = later)).exactFingerprint)
         assertFalse(wechat.copy(body = body).toString().contains(body))
     }
+
+    @Test
+    fun bankProxyPaymentWithCounterpartyNameDoesNotFlipDirectionOrDrop() {
+        val bob = sms.copy(sourceKey = "95526", bankCode = "BOB")
+        val group = parse(
+            "【北京银行】您账户0000于12月23日17:46通过财付通支付10.50元。活期余额20.00元。对方户名:群收款。",
+            bob
+        )
+        assertEquals(EXPENSE, group.type)
+        assertEquals(1050L, group.amountFen)
+        assertEquals("群收款", group.name)
+
+        val transfer = parse(
+            "【北京银行】您账户0000于12月23日17:49通过财付通支付1.00元。活期余额2.55元。对方户名:微信转账。",
+            bob
+        )
+        assertEquals(EXPENSE, transfer.type)
+        assertEquals(100L, transfer.amountFen)
+        assertEquals("微信转账", transfer.name)
+
+        val store = parse(
+            "【北京银行】您账户0000于12月23日17:56通过财付通支付11.90元。活期余额2.65元。对方户名:测试便利超市有限公司。",
+            bob
+        )
+        assertEquals(EXPENSE, store.type)
+        assertEquals(1190L, store.amountFen)
+        assertEquals("测试便利超市有限公司", store.name)
+        assertTrue(store.hasMerchantName)
+        assertFalse(store.isThirdPartyProxy)
+    }
+
+    @Test
+    fun bankSmsWithTailLoginOrHotlineOrBracketCurrencyStillParses() {
+        val icbc = sms.copy(sourceKey = "95588", bankCode = "ICBC")
+        val withLogin = parse(
+            "【工商银行】您尾号0000卡12月23日18:01快捷支付支出(人民币)12.30元，余额(人民币)100.00元。详情请登录手机银行查看。",
+            icbc
+        )
+        assertEquals(EXPENSE, withLogin.type)
+        assertEquals(1230L, withLogin.amountFen)
+
+        val withHotline = parse(
+            "【建设银行】您尾号0000储蓄卡12月23日18:05支取人民币15.00元，活期余额85.00元，客服400-88-95533。",
+            sms.copy(sourceKey = "95533", bankCode = "CCB")
+        )
+        assertEquals(EXPENSE, withHotline.type)
+        assertEquals(1500L, withHotline.amountFen)
+        assertEquals(LocalDate.of(2026, 12, 23), withHotline.transactionDate)
+
+        val hotlineBeforeDate = parse(
+            "【招商银行】客服400-88-95555提示：您尾号0000卡12/23消费人民币25.00元，余额100.00元。",
+            sms
+        )
+        assertEquals(EXPENSE, hotlineBeforeDate.type)
+        assertEquals(2500L, hotlineBeforeDate.amountFen)
+        assertEquals(LocalDate.of(2026, 12, 23), hotlineBeforeDate.transactionDate)
+    }
 }

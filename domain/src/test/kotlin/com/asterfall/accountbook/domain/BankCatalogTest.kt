@@ -27,6 +27,9 @@ class BankCatalogTest {
     @Test
     fun gatewayRequiresBothNumericPrefixAndUnambiguousSignature() {
         assertEquals("CCB", BankCatalog.matchSms("10691234", "支出【建设银行】")?.code)
+        assertEquals("CCB", BankCatalog.matchSms("10691234", "支出[建设银行]")?.code)
+        assertEquals("BOB", BankCatalog.matchSms("+8695526", "")?.code)
+        assertEquals("BOB", BankCatalog.matchSms("9552601", "【北京银行】支出")?.code)
         assertEquals("ICBC", BankCatalog.matchSms("10651234", "【中国工商银行】支出")?.code)
         listOf("10681234", "1069a", "1065", " 95588").forEach {
             assertNull(BankCatalog.matchSms(it, "【工商银行】"))
