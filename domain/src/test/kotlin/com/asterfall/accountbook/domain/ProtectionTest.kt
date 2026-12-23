@@ -5,6 +5,7 @@ import com.asterfall.accountbook.domain.repository.BackupNames
 import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.repository.CopyStatus
 import com.asterfall.accountbook.domain.repository.SpreadsheetPreview
+import com.asterfall.accountbook.domain.repository.SpreadsheetSummary
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,11 +17,14 @@ class ProtectionTest {
     fun spreadsheetUsesBeijingDateAndCountsOnlyAcceptedRows() {
         val now = Instant.parse("2026-12-31T16:00:00Z")
         assertEquals("账本导出_20270101_000000.xlsx", BackupNames.excel(now))
+        val full = SpreadsheetSummary(2, 3, 200, 300, 1, 1, false, false)
+        val dedup = SpreadsheetSummary(0, 0, 0, 0, 0, 0, false, false)
         val preview = SpreadsheetPreview(
-            "token", "file", "book", 1, 2, 3, 200, 300, 1, 1, false, false, 8, emptyList()
+            "token", "file", "book", 1, dedup, full, 5, false, 8, emptyList()
         )
-        assertEquals(5L, preview.validCount)
-        assertEquals(0L, preview.copy(incomeCount = 0, expenseCount = 0).validCount)
+        assertEquals(5L, preview.summary(skipDuplicates = false).validCount)
+        assertEquals(0L, preview.summary().validCount)
+        assertFalse(preview.canImportFull)
     }
 
     @Test

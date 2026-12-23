@@ -9,6 +9,13 @@ object NameRules {
 
     fun entry(raw: String): AppResult<String> = validate(raw, ENTRY_LIMIT)
 
+    internal fun captureName(raw: String): String? {
+        val clean = suggestion(raw.filterNot { it.category in forbidden })
+        val length = minOf(ENTRY_LIMIT, clean.codePointCount(0, clean.length))
+        val name = suggestion(clean.substring(0, clean.offsetByCodePoints(0, length)))
+        return (entry(name) as? AppResult.Success)?.data
+    }
+
     fun category(raw: String): AppResult<String> = validate(raw, CATEGORY_LIMIT)
 
     fun searchKeyword(raw: String): AppResult<String> {

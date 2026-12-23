@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 class LedgerProtection(
     context: Context,
@@ -59,6 +60,10 @@ class LedgerProtection(
         checkNotNull(context.contentResolver.openOutputStream(Uri.parse(uri), "wt"))
     }
 
+    suspend fun syncBackground(handle: LedgerHandle, revision: Long) {
+        coordinator.onLedgerChanged("", revision, handle)
+    }
+
     internal suspend fun compensate(ticket: CopyTicket) {
         val result = protectedResult {
             if (!ticket.accepts(records.read(), ticket.ledger)) return@protectedResult
@@ -73,7 +78,9 @@ class LedgerProtection(
     init {
         coordinator.enqueue = context::enqueueCopy
         coordinator.report = { diagnostics.report(DiagnosticModule.COPY, DiagnosticEvent.SYNC, it) }
-        manager.changed = coordinator::onLedgerChanged
+        manager.changed = { id, revision ->
+            scope.launch { coordinator.onLedgerChanged(id, revision) }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.domain.rule
 
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneOffset
@@ -8,6 +9,9 @@ import java.time.ZoneOffset
 class LedgerCalendar(private val clock: Clock) {
     // 业务自然日固定使用 UTC+8，操作时间仍取原始 Unix 毫秒。
     fun today(): LocalDate = LocalDate.ofInstant(clock.instant(), BEIJING)
+
+    fun dateAt(timestampMillis: Long): LocalDate =
+        LocalDate.ofInstant(Instant.ofEpochMilli(timestampMillis), BEIJING)
 
     fun nowMillis(): Long = clock.millis()
 

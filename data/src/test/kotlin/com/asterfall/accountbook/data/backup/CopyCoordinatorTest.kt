@@ -235,6 +235,26 @@ class CopyCoordinatorTest {
     @Test
     fun disablingCopiesDrainsOldWrites() = checkDrain(null)
 
+    @Test
+    fun coldStartBackgroundChangeActivatesAndEnqueuesCopy() = runTest {
+        val setup = open()
+        setup.configure("one")
+        runCurrent()
+        assertEquals(1, source.attempts)
+        // 模拟冷启动后的全新协调器：未调用前台 activate，仅收到后台自动记账变更。
+        source.revision = 1
+        val cold = CopyCoordinator(source, source, backgroundScope) { testScheduler.currentTime }
+        val queued = mutableListOf<CopyTicket>()
+        cold.enqueue = { ticket, _ -> queued.add(ticket) }
+        cold.onLedgerChanged("", 1L, source)
+        assertEquals(CopyState.PENDING, source.saved.status.state)
+        assertEquals(1, queued.size)
+        assertEquals("book", queued.single().ledger)
+        runCurrent()
+        assertEquals(2, source.attempts)
+        assertEquals(1L, source.saved.status.syncedRevision)
+    }
+
     private fun checkDrain(next: String?) = runTest {
         val copies = open()
         val release = CompletableDeferred<Unit>()

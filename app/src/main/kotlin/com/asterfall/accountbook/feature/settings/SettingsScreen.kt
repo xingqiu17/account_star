@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -31,6 +33,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -46,11 +49,14 @@ private val ThemeMode.label get() = when (this) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
+internal data class CaptureLink(val enabled: Boolean, val open: () -> Unit)
+
 @Composable
 internal fun SettingsScreen(
     mode: ThemeMode,
     apply: (ThemeMode) -> Unit,
     categories: () -> Unit,
+    capture: CaptureLink,
     protection: @Composable () -> Unit
 ) {
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -67,6 +73,14 @@ internal fun SettingsScreen(
             }) { choosing = true }
             SettingDivider()
             SettingRow(R.string.categories, action = categories)
+            SettingDivider()
+            SettingRow(R.string.auto_capture, trailing = {
+                Text(
+                    stringResource(
+                        if (capture.enabled) R.string.capture_on else R.string.capture_off
+                    )
+                )
+            }, action = capture.open)
         }
         SectionTitle(R.string.protection)
         SettingsCard(protection)
@@ -131,6 +145,35 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
 internal fun SettingDivider() {
     val divider = LocalAccountBookColors.current.divider
     HorizontalDivider(Modifier.padding(start = 16.dp), color = divider)
+}
+
+@Composable
+internal fun SettingSwitchRow(
+    label: Int,
+    value: Boolean,
+    enabled: Boolean = true,
+    subtitle: String? = null,
+    onValueChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .toggleable(value, enabled, role = Role.Switch, onValueChange = onValueChange)
+            .padding(16.dp, 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f).alpha(if (enabled) 1f else 0.55f)) {
+            Text(stringResource(label), fontWeight = FontWeight.Medium)
+            subtitle?.let {
+                Text(
+                    it,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+        Switch(checked = value, onCheckedChange = null, enabled = enabled)
+    }
 }
 
 @Composable

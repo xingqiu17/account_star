@@ -14,6 +14,7 @@ import com.asterfall.accountbook.domain.repository.SpreadsheetImportOutcome
 import com.asterfall.accountbook.domain.repository.SpreadsheetIssueReason
 import com.asterfall.accountbook.domain.repository.SpreadsheetPreview
 import com.asterfall.accountbook.domain.repository.SpreadsheetRepository
+import com.asterfall.accountbook.domain.repository.SpreadsheetSummary
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import java.time.Clock
@@ -173,6 +174,43 @@ class ProtectionViewModelTest {
     }
 
     @Test
+    fun selectionControlsAppendAndResetsForNewFile() {
+        model.previewSpreadsheet("sheet")
+        drain()
+        assertTrue(state.skipDuplicates)
+        model.setSkipDuplicates(false)
+        assertFalse(state.skipDuplicates)
+        model.confirmSpreadsheet()
+        drain()
+        assertEquals(SpreadsheetImportOutcome(2, 1), state.imported)
+        model.previewSpreadsheet("next")
+        drain()
+        assertTrue(state.skipDuplicates)
+    }
+
+    @Test
+    fun capacityLocksDedupAndEmptySelectionCannotSubmit() {
+        store.sheet = store.sheet.copy(canImportFull = false)
+        model.previewSpreadsheet("sheet")
+        drain()
+        model.setSkipDuplicates(false)
+        assertTrue(state.skipDuplicates)
+        store.sheet = store.sheet.copy(
+            canImportFull = true,
+            dedup = SpreadsheetSummary(0, 0, 0, 0, 0, 0, false, false)
+        )
+        model.previewSpreadsheet("duplicates")
+        drain()
+        model.confirmSpreadsheet()
+        drain()
+        assertEquals(store.sheet, state.spreadsheetPreview)
+        model.setSkipDuplicates(false)
+        model.confirmSpreadsheet()
+        drain()
+        assertEquals(SpreadsheetImportOutcome(2, 1), state.imported)
+    }
+
+    @Test
     fun appendRefreshesCountsAndRecoveryWithoutHidingOutcome() {
         model.previewSpreadsheet("sheet")
         drain()
@@ -236,8 +274,10 @@ private class Store :
     )
     private val counts = BookCounts(1, 0, 1)
     val backup = BackupPreview("book", BackupInfo(Instant.EPOCH, 1, counts), "id", 1, counts)
-    val sheet = SpreadsheetPreview(
-        "sheet", "test.csv", "id", 1, 1, 1, 1, 1, 0, 0, false, false, 0, emptyList()
+    private val summary = SpreadsheetSummary(1, 1, 1, 1, 0, 0, false, false)
+    var sheet = SpreadsheetPreview(
+        "sheet", "test.csv", "id", 1, summary, summary.copy(incomeCount = 2, incomeTotalFen = 2),
+        1, true, 0, emptyList()
     )
     val discarded = mutableListOf<String>()
     val reads = mutableListOf<Continuation<AppResult<BookInfo>>>()
@@ -266,8 +306,13 @@ private class Store :
         else -> AppResult.Success(sheet)
     }
 
-    override suspend fun appendImport(handle: LedgerHandle, preview: SpreadsheetPreview) =
-        AppResult.Success(SpreadsheetImportOutcome(preview.incomeCount, preview.expenseCount))
+    override suspend fun appendImport(
+        handle: LedgerHandle,
+        preview: SpreadsheetPreview,
+        skipDuplicates: Boolean
+    ) = with(preview.summary(skipDuplicates)) {
+        AppResult.Success(SpreadsheetImportOutcome(incomeCount, expenseCount))
+    }
 
     override suspend fun discard(preview: BackupPreview) {
         discarded.add(preview.token)

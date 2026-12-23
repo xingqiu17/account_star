@@ -55,7 +55,6 @@ internal fun ProtectionSettings(model: ProtectionViewModel, copies: () -> Unit) 
     ) { model.preview(null) }
     SettingDivider()
     DiagnosticSetting()
-    ProtectionFeedback(model, state)
 }
 
 @Composable
@@ -149,7 +148,7 @@ internal fun BackupSummary(info: BackupInfo) {
 }
 
 @Composable
-internal fun ProtectionFeedback(model: ProtectionViewModel, state: ProtectionState) {
+internal fun ProtectionDialogs(model: ProtectionViewModel, state: ProtectionState) {
     when {
         state.busy -> AccountBookLoadingDialog(stringResource(R.string.loading))
 
@@ -157,6 +156,7 @@ internal fun ProtectionFeedback(model: ProtectionViewModel, state: ProtectionSta
 
         state.spreadsheetPreview != null -> ConfirmSpreadsheetImport(
             state.spreadsheetPreview,
+            state.skipDuplicates,
             model
         )
 

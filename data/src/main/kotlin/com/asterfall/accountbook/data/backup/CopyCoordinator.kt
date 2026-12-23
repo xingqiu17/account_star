@@ -132,19 +132,21 @@ internal class CopyCoordinator(
         }
     }
 
-    fun onLedgerChanged(ledgerId: String, revision: Long) {
-        scope.launch {
-            control.withLock {
-                if (ledgerId != wanted.id || revision <= wanted.revision) return@withLock
-                wanted = wanted.copy(revision = revision)
-                val state = status.value.state
-                if (state == CopyState.DISABLED || state == CopyState.BLOCKED) return@withLock
-                val time = now()
-                val first = firstChange ?: time
-                firstChange = first
-                if (state != CopyState.WRITING && state != CopyState.RETRY) {
-                    schedule(BackupNames.due(first, time) - time)
-                }
+    suspend fun onLedgerChanged(ledgerId: String, revision: Long, handle: LedgerHandle? = null) {
+        if (handle != null) activate(handle)
+        control.withLock {
+            val target = if (handle != null) wanted.id else ledgerId
+            if (target.isEmpty() || target != wanted.id || revision <= wanted.revision) {
+                return@withLock
+            }
+            wanted = wanted.copy(revision = revision)
+            val state = status.value.state
+            if (state == CopyState.DISABLED || state == CopyState.BLOCKED) return@withLock
+            val time = now()
+            val first = firstChange ?: time
+            firstChange = first
+            if (state != CopyState.WRITING && state != CopyState.RETRY) {
+                schedule(BackupNames.due(first, time) - time)
             }
         }
     }

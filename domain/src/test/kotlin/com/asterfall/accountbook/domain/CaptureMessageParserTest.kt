@@ -1,0 +1,218 @@
+package com.asterfall.accountbook.domain
+
+import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.ProxyTarget
+import com.asterfall.accountbook.domain.model.RawCaptureSignal
+import com.asterfall.accountbook.domain.model.TransactionType.EXPENSE
+import com.asterfall.accountbook.domain.model.TransactionType.INCOME
+import com.asterfall.accountbook.domain.rule.CaptureMessageParser
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CaptureMessageParserTest {
+    private val now = Instant.parse("2026-12-31T16:00:00Z")
+    private val parser = CaptureMessageParser(LedgerCalendar(Clock.fixed(now, ZoneOffset.UTC)))
+    private val wechat = RawCaptureSignal(
+        CaptureChannel.WECHAT_NOTIFICATION,
+        "com.tencent.mm",
+        "微信支付",
+        "",
+        now.toEpochMilli()
+    )
+    private val alipay = wechat.copy(channel = CaptureChannel.ALIPAY_NOTIFICATION, title = "支付宝")
+    private val sms = wechat.copy(channel = CaptureChannel.BANK_SMS, title = "", bankCode = "CMB")
+
+    private fun parse(body: String, source: RawCaptureSignal = sms) =
+        requireNotNull(parser.parse(source.copy(body = body))) { body }
+
+    @Test
+    fun onlyOfficialSettledWechatMovements() {
+        val chat = wechat.copy(title = "普通聊天")
+        assertNull(parser.parse(chat.copy(body = "请向测试店付款20元")))
+        assertNull(parser.parse(chat.copy(body = "付款成功20元")))
+        listOf("将于明日扣款20元", "本次扣款20元失败", "请向测试店付款20元", "收入并支出20元").forEach {
+            assertNull(it, parser.parse(wechat.copy(body = it)))
+        }
+        val receipt = parse("收到一笔付款20元", wechat)
+        assertEquals(INCOME, receipt.type)
+        assertEquals(2000L, receipt.amountFen)
+    }
+
+    @Test
+    fun alipayRejectsChatFailuresAndScheduledPayments() {
+        listOf("昨天消费20元", "付款20元未成功", "预约转账成功20元", "推广：支付成功20元立减").forEach {
+            assertNull(it, parser.parse(alipay.copy(body = it)))
+        }
+        assertEquals(INCOME, parse("收到了一笔付款20元", alipay).type)
+    }
+
+    @Test
+    fun wechatPaymentAndAlipayReceipt() {
+        val paid = parse("你已向Star小店付款￥1,234.56", wechat)
+        assertEquals(EXPENSE, paid.type)
+        assertEquals(123456L, paid.amountFen)
+        assertEquals("Star小店", paid.name)
+        assertEquals("star小店", paid.normalizedName)
+        val receipt = parse("个人收款到账 0.01元", alipay)
+        assertEquals(INCOME, receipt.type)
+        assertEquals(1L, receipt.amountFen)
+        assertEquals("支付宝收款", receipt.name)
+        assertFalse(receipt.hasMerchantName)
+    }
+
+    @Test
+    fun titleCanSupplyDirectionAndBodySuppliesMerchant() {
+        val result = parse("¥12.00\n收款方：测试商店", alipay.copy(title = "付款成功"))
+        assertEquals("测试商店", result.name)
+        assertEquals(EXPENSE, result.type)
+        assertEquals("微信支付", parse("支付成功12元", wechat).name)
+        assertEquals(INCOME, parse("12元已到账", wechat).type)
+        assertNull(parser.parse(wechat.copy(body = "12元")))
+        assertEquals("招行卡支出", parse("消费12元").name)
+    }
+
+    @Test
+    fun bankAppAndSmsIgnoreBalancesCreditAndFees() {
+        val app = sms.copy(channel = CaptureChannel.BANK_APP_NOTIFICATION, bankCode = "CCB")
+        val result = parse("【建设银行】在测试超市消费人民币12.30元，可用额度9,999元", app)
+        assertEquals("测试超市", result.name)
+        assertEquals(1230L, result.amountFen)
+        val income = parse("【工商银行】当前余额CNY900，工资入账RMB800，手续费1元", sms.copy(bankCode = "ICBC"))
+        assertEquals(INCOME, income.type)
+        assertEquals(80000L, income.amountFen)
+        assertEquals(100L, parse("【招商银行】扣款1元，可用余额100元，手续费0.5元").amountFen)
+        assertEquals(200L, parse("原价4元，实际付款2元", alipay).amountFen)
+    }
+
+    @Test
+    fun bankAppPreservesSourceAndDistinguishesDirectFromProxy() {
+        val app = sms.copy(channel = CaptureChannel.BANK_APP_NOTIFICATION, title = "招商银行")
+        val payment = parse("尾号0000卡快捷支付支出CNY 7.50，交易对方：财付通", app)
+        assertEquals("CMB", payment.bankCode)
+        assertEquals(ProxyTarget.WECHAT, payment.proxyTarget)
+        val abc = app.copy(title = "农业银行", bankCode = "ABC")
+        val direct = parse("消费金额：人民币 16.50元，商户：测试书店，可用余额50元", abc)
+        assertEquals("测试书店", direct.name)
+        assertEquals(1650L, direct.amountFen)
+        assertFalse(direct.isThirdPartyProxy)
+    }
+
+    @Test
+    fun impossibleOrAmbiguousAmountsAreIgnored() {
+        listOf(
+            "消费12", "消费0元", "付款1.234元", "扣款￥1,23元", "消费100000000元", "动账9元",
+            "消费1元，消费2元", "支出金额如下：1元、2元", "支出提醒，当前余额3元", "手续费1元"
+        ).forEach { assertNull(it, parser.parse(sms.copy(body = it))) }
+        assertEquals(9999999999L, parse("支出￥99,999,999.99").amountFen)
+    }
+
+    @Test
+    fun rejectsForeignCurrencyEvenWithRmbEquivalent() {
+        listOf("USD", "hkd", "EUR", "JPY", "GBP", "美元", "欧元", "日元", "英镑", "港币", "$", "€").forEach {
+            assertNull(it, parser.parse(sms.copy(body = "消费$it 12，折合人民币80元")))
+        }
+    }
+
+    @Test
+    fun nonTransactionsAndNeutralFlowsAreIgnored() {
+        listOf(
+            "验证码", "动态码", "登录", "营销", "广告", "余额查询", "账单提醒", "充值", "提现",
+            "零钱通转入", "余额宝转出", "信用卡还款", "花呗还款", "白条还款", "本人账户互转",
+            "交易关闭", "交易失败", "退款申请中", "退款处理中", "发起退款", "预计到账"
+        ).forEach { assertNull(it, parser.parse(wechat.copy(body = "$it，付款12元"))) }
+    }
+
+    @Test
+    fun settledPartialRefundUsesRefundNotOriginalPayment() {
+        val refund = parse("原付款100元，部分退款12.34元已到账", alipay)
+        assertEquals(1234L, refund.amountFen)
+        assertEquals(INCOME, refund.type)
+        assertEquals(INCOME, parse("退款到账10元", wechat).type)
+        assertNull(parser.parse(wechat.copy(body = "付款100元，已经部分退款")))
+    }
+
+    @Test
+    fun redEnvelopesAndTransfersUseActualDirection() {
+        listOf("收到红包", "收到转账", "商户收款", "转入").forEach {
+            assertEquals(INCOME, parse("${it}8元", wechat).type)
+        }
+        assertEquals(EXPENSE, parse("向测试商店转账8元", wechat).type)
+        assertEquals("测试商店", parse("付款给测试商店8.10元", alipay).name)
+        listOf("发出红包", "发出转账", "转出").forEach {
+            assertEquals(EXPENSE, parse("${it}8元", alipay).type)
+        }
+    }
+
+    @Test
+    fun explicitDatesAndBeijingMidnight() {
+        val yesterday = LocalDate.of(2026, 12, 31)
+        val beforeMidnight = sms.copy(timestampMillis = now.toEpochMilli() - 1)
+        assertEquals(yesterday, parse("支出1元", beforeMidnight).transactionDate)
+        assertEquals(yesterday.plusDays(1), parse("支出1元").transactionDate)
+        listOf("2026-12-31", "2026年12月31日", "12月31日", "12-31").forEach {
+            assertEquals(yesterday, parse("于$it 23:59支出1元").transactionDate)
+        }
+        assertEquals(LocalDate.of(2024, 2, 29), parse("2月29日入账3元").transactionDate)
+    }
+
+    @Test
+    fun invalidAndFutureDatesAreNotReplacedByToday() {
+        listOf("2027-01-02", "1999年12月31日", "2026-02-29", "4月31日").forEach {
+            assertNull(it, parser.parse(sms.copy(body = "${it}付款1元")))
+        }
+        assertEquals(LedgerCalendar.FIRST_DATE, parse("2000-01-01消费1元").transactionDate)
+    }
+
+    @Test
+    fun cleansControlsAndTruncatesByCodePoint() {
+        val expected = "店".repeat(99) + "🌟"
+        val result = parse("消费1元，商户名称： \u0000$expected🌟")
+        assertEquals(expected, result.name)
+        assertTrue(result.hasMerchantName)
+    }
+
+    @Test
+    fun onlyBankWithoutRealMerchantCanBeProxy() {
+        val targets = mapOf(
+            "微信支付" to ProxyTarget.WECHAT,
+            "财付通支付" to ProxyTarget.WECHAT,
+            "支付宝" to ProxyTarget.ALIPAY,
+            "网联" to ProxyTarget.GENERIC
+        )
+        targets.forEach { (label, target) ->
+            val result = parse("消费1元，商户：$label")
+            assertTrue(result.isThirdPartyProxy)
+            assertEquals(target, result.proxyTarget)
+        }
+        assertEquals(ProxyTarget.ALIPAY, parse("在支付宝消费12元").proxyTarget)
+        assertEquals(ProxyTarget.WECHAT, parse("在微信支付消费12元").proxyTarget)
+        val named = parse("消费1元，商户：财付通-测试店")
+        assertEquals("测试店", named.name)
+        assertFalse(named.isThirdPartyProxy)
+        assertEquals(ProxyTarget.NONE, parse("微信支付消费1元", wechat).proxyTarget)
+        assertFalse(parse("刷卡消费1元").isThirdPartyProxy)
+    }
+
+    @Test
+    fun stableKeyOrMinuteBucketHashesOnlyCanonicalFields() {
+        val body = "消费12元，商户：Shop"
+        val keyed = wechat.copy(stableEventKey = "id")
+        val hash = parse(body, keyed).exactFingerprint
+        assertEquals("25b9172d376a93f91ef187c8a1407af4ad2aef9d0dba8a8a8cbe81f290924c51", hash)
+        val later = now.toEpochMilli() + 60_000
+        assertEquals(hash, parse(body, keyed.copy(timestampMillis = later)).exactFingerprint)
+        val bucket = parse(body, wechat).exactFingerprint
+        assertEquals(bucket, parse(body, wechat.copy(timestampMillis = later - 1)).exactFingerprint)
+        assertNotEquals(bucket, parse(body, wechat.copy(timestampMillis = later)).exactFingerprint)
+        assertFalse(wechat.copy(body = body).toString().contains(body))
+    }
+}

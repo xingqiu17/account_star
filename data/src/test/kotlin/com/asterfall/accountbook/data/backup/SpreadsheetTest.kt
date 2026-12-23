@@ -33,8 +33,14 @@ internal class SheetFixture(private val temp: TemporaryFolder) {
         2L
     )
 
-    fun parse(file: File, book: SheetSnapshot = snapshot) = runBlocking {
-        SpreadsheetReader(file, temp.newFile(), book, calendar).read(file.name, "token")
+    fun parse(
+        file: File,
+        book: SheetSnapshot = snapshot,
+        matches: (String, String) -> SheetMatches = { _, _ -> SheetMatches() }
+    ) = runBlocking {
+        SpreadsheetReader(file, temp.newFile(), book, calendar).read(file.name, "token") { a, b ->
+            matches(a, b)
+        }
     }
 
     fun csv(text: String, charset: Charset = Charsets.UTF_8) =
@@ -69,8 +75,8 @@ class SpreadsheetTest {
         val sheet = fixture.parse(file)
         assertEquals(listOf(text, "=1+1"), sheet.entries().map { it.name })
         assertEquals(listOf(7L, 8L), sheet.entries().map { it.categoryId })
-        assertEquals(9999999999L, sheet.preview.expenseTotalFen)
-        assertEquals(1L, sheet.preview.incomeTotalFen)
+        assertEquals(9999999999L, sheet.preview.dedup.expenseTotalFen)
+        assertEquals(1L, sheet.preview.dedup.incomeTotalFen)
     }
 
     @Test
@@ -78,7 +84,7 @@ class SpreadsheetTest {
         val file = temp.newFile()
         assertEquals(0L, XlsxWriter.write(file) {})
         val empty = fixture.parse(file)
-        assertEquals(0L, empty.preview.validCount)
+        assertEquals(0L, empty.preview.dedup.validCount)
         val failure = assertThrows(Rejected::class.java) { empty.checkPreview(empty.preview) }
         assertEquals(AppError.INVALID_SPREADSHEET, failure.error)
     }
@@ -93,7 +99,7 @@ class SpreadsheetTest {
                 "2026.1.2,,商户,/,中性交易,1,成功\n"
         )
         assertEquals(listOf("A,\"B\" C", "商户"), sheet.entries().map { it.name })
-        assertEquals(123450L, sheet.preview.expenseTotalFen)
+        assertEquals(123450L, sheet.preview.dedup.expenseTotalFen)
         assertEquals(listOf(5, 6), sheet.preview.sampleIssues.map { it.rowNumber })
     }
 
@@ -108,10 +114,10 @@ class SpreadsheetTest {
         )
         assertEquals(listOf(7L, 8L, 0L), sheet.entries().map { it.categoryId })
         assertEquals(listOf("Food", "原名", "原名"), sheet.entries().map { it.name })
-        assertEquals(1L, sheet.preview.undefinedIncomeCount)
-        assertEquals(1L, sheet.preview.undefinedExpenseCount)
-        assertTrue(sheet.preview.willCreateUndefinedExpense)
-        assertFalse(sheet.preview.willCreateUndefinedIncome)
+        assertEquals(1L, sheet.preview.dedup.undefinedIncomeCount)
+        assertEquals(1L, sheet.preview.dedup.undefinedExpenseCount)
+        assertTrue(sheet.preview.dedup.willCreateUndefinedExpense)
+        assertFalse(sheet.preview.dedup.willCreateUndefinedIncome)
     }
 
     @Test
@@ -120,23 +126,23 @@ class SpreadsheetTest {
             "date,name,amount\ninvalid,A,1\n" + "2025-01-01,B,1\n".repeat(1000) + "2025-01-02,测试,2",
             Charset.forName("GB18030")
         )
-        assertEquals(1001L, sheet.preview.validCount)
+        assertEquals(1001L, sheet.preview.dedup.validCount)
         assertEquals(1L, sheet.preview.skippedCount)
         assertEquals("测试", sheet.entries().last().name)
-        assertEquals(100200L, sheet.preview.incomeTotalFen)
+        assertEquals(100200L, sheet.preview.dedup.incomeTotalFen)
     }
 
     @Test
     fun missingTypeColumnAndBlankTypeCellDiffer() {
         val plain = fixture.csv("date,amount,name\n2025-01-01,1,A\n2025-01-01,-2,B")
-        assertEquals(1L, plain.preview.incomeCount)
-        assertEquals(1L, plain.preview.expenseCount)
+        assertEquals(1L, plain.preview.dedup.incomeCount)
+        assertEquals(1L, plain.preview.dedup.expenseCount)
         val typed = fixture.csv(
             "date,amount,name,type\n2025-01-01,1,A,\n2025-01-01,+1,A,\n" +
                 "2025-01-01,-1,A,\n2025-01-01,+1,A,unknown\n2025-01-01,-2,A,CREDIT"
         )
-        assertEquals(1L, typed.preview.incomeCount)
-        assertEquals(0L, typed.preview.expenseCount)
+        assertEquals(1L, typed.preview.dedup.incomeCount)
+        assertEquals(0L, typed.preview.dedup.expenseCount)
         assertEquals(4L, typed.preview.skippedCount)
         assertEquals(listOf(2, 3, 4, 5), typed.preview.sampleIssues.map { it.rowNumber })
         assertTrue(
@@ -159,7 +165,7 @@ class SpreadsheetTest {
         assertEquals(List(4) { SpreadsheetIssueReason.INVALID_AMOUNT }, reasons)
         val expected = listOf(123450L, 100000L, 3250L, 10000L, 1250L, 200L, 300L)
         assertEquals(expected, sheet.entries().map { it.amount })
-        assertEquals(4500L, sheet.preview.expenseTotalFen)
+        assertEquals(4500L, sheet.preview.dedup.expenseTotalFen)
     }
 
     @Test
@@ -167,7 +173,7 @@ class SpreadsheetTest {
         val preview = fixture.csv(
             "交易时间,交易类型,收/支,金额,当前状态\n2025-01-01,转账,支出,100.00,对方已收钱"
         ).preview
-        assertEquals(0L, preview.validCount)
+        assertEquals(0L, preview.dedup.validCount)
         assertEquals(SpreadsheetIssueReason.NEUTRAL, preview.sampleIssues.single().reason)
     }
 
@@ -188,7 +194,7 @@ class SpreadsheetTest {
                 "1999-12-31,1,A,收入,\n2026-12-20,1,A,支出,\n" +
                 "2000-01-01,0,A,收入,\n2000-01-01,100000000,A,收入,"
         ).preview
-        assertEquals(0L, preview.validCount)
+        assertEquals(0L, preview.dedup.validCount)
         assertEquals(9L, preview.skippedCount)
         assertEquals((3..7).toList(), preview.sampleIssues.map { it.rowNumber })
         assertEquals(SpreadsheetIssueReason.entries.take(5), preview.sampleIssues.map { it.reason })
@@ -214,7 +220,7 @@ class SpreadsheetTest {
         assertThrows(BackupLimit::class.java) {
             fixture.csv("日期,金额\n" + "x".repeat(CELL_LIMIT + 1))
         }
-        assertEquals(0L, fixture.csv("\n".repeat(29) + "日期,金额").preview.validCount)
+        assertEquals(0L, fixture.csv("\n".repeat(29) + "日期,金额").preview.dedup.validCount)
     }
 
     @Test
@@ -236,8 +242,8 @@ class SpreadsheetTest {
             "2026-12-19,1,A,支出,订单$it"
         }
         val result = fixture.csv("日期,金额,名称,收支,交易状态\n" + rows.joinToString("\n")).preview
-        assertEquals(7L, result.incomeCount)
-        assertEquals(7L, result.expenseCount)
+        assertEquals(7L, result.dedup.incomeCount)
+        assertEquals(7L, result.dedup.expenseCount)
         assertEquals(11L, result.skippedCount)
     }
 
@@ -245,7 +251,7 @@ class SpreadsheetTest {
     fun entireBookLimitsIncludeNewCategoriesAndJsonEscaping() {
         val sheet = fixture.csv("日期,金额,名称\n2025-01-01,-1,测试")
         val counts = BookCounts(0, MAX_ROWS - 1L, MAX_CATEGORIES - 1L)
-        val limit = MAX_TRANSACTIONS_BYTES - sheet.addedBytes
+        val limit = MAX_TRANSACTIONS_BYTES - sheet.dedupBytes
         sheet.validate(counts, limit)
         assertThrows(BackupLimit::class.java) { sheet.validate(counts.copy(income = 1), limit) }
         assertThrows(BackupLimit::class.java) {

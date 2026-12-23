@@ -6,6 +6,7 @@ import androidx.room.withTransaction
 import com.asterfall.accountbook.data.database.LedgerSession
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.Rejected
+import com.asterfall.accountbook.data.database.advanceEpoch
 import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.SpreadsheetImportOutcome
@@ -108,7 +109,11 @@ internal class SpreadsheetTransfers(
             val target = files.temporary()
             try {
                 val reader = SpreadsheetReader(source, target, snapshot, files.calendar)
-                val sheet = reader.read(name, token)
+                val sheet = reader.read(name, token) { start, end ->
+                    manager.exclusive(session) {
+                        session.connection.sheetMatches(snapshot.version, start, end)
+                    }
+                }
                 pending[token] = sheet
                 return sheet.preview
             } finally {
@@ -125,22 +130,26 @@ internal class SpreadsheetTransfers(
 
     override suspend fun discard(preview: SpreadsheetPreview) = remove(preview.token)
 
-    override suspend fun appendImport(handle: LedgerHandle, preview: SpreadsheetPreview) =
-        withContext(Dispatchers.IO) {
-            sheetResult {
-                val sheet =
-                    pending.remove(preview.token) ?: throw Rejected(AppError.INVALID_SPREADSHEET)
-                try {
-                    sheet.checkPreview(preview)
-                    coordinator.paused { commit(handle.session, sheet) }
-                    SpreadsheetImportOutcome(preview.incomeCount, preview.expenseCount)
-                } finally {
-                    sheet.file.delete()
-                }
+    override suspend fun appendImport(
+        handle: LedgerHandle,
+        preview: SpreadsheetPreview,
+        skipDuplicates: Boolean
+    ) = withContext(Dispatchers.IO) {
+        sheetResult {
+            val sheet =
+                pending.remove(preview.token) ?: throw Rejected(AppError.INVALID_SPREADSHEET)
+            try {
+                sheet.checkPreview(preview, skipDuplicates)
+                coordinator.paused { commit(handle.session, sheet, skipDuplicates) }
+                val summary = preview.summary(skipDuplicates)
+                SpreadsheetImportOutcome(summary.incomeCount, summary.expenseCount)
+            } finally {
+                sheet.file.delete()
             }
         }
+    }
 
-    private suspend fun commit(session: LedgerSession, sheet: FrozenSheet) {
+    private suspend fun commit(session: LedgerSession, sheet: FrozenSheet, skip: Boolean) {
         val preview = sheet.preview
         var previous = ""
         var created = ""
@@ -148,7 +157,7 @@ internal class SpreadsheetTransfers(
         try {
             manager.exclusive(session) {
                 val caller = currentCoroutineContext()
-                session.recheck(sheet, caller)
+                session.recheck(sheet, caller, skip)
                 previous = session.connection.versionInfo().recovery
                 created = when (val result = protectedResult { files.createRecovery(session) }) {
                     is AppResult.Success -> result.data
@@ -157,12 +166,16 @@ internal class SpreadsheetTransfers(
                 // 避免事务已经落盘但取消打断返回，导致误删新恢复点。
                 withContext(NonCancellable) {
                     session.database.withTransaction {
-                        session.recheck(sheet, caller)
-                        session.insertSheet(sheet, files.calendar.nowMillis(), caller)
+                        session.recheck(sheet, caller, skip)
+                        session.insertSheet(sheet, files.calendar.nowMillis(), caller, skip)
                         session.connection.commitSheet(preview, created)
                         session.guard.checkActive()
                         caller.ensureActive()
                     }
+                    manager.captureStore.advanceEpoch(
+                        "${preview.ledgerId}|$previous",
+                        "${preview.ledgerId}|$created"
+                    )
                     committed = true
                 }
             }

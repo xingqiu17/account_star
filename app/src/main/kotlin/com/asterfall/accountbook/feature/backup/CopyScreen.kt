@@ -42,7 +42,6 @@ import java.time.Instant
 @Composable
 internal fun CopyScreen(model: ProtectionViewModel, back: () -> Unit) {
     val status by model.status.collectAsStateWithLifecycle()
-    val state by model.state.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(OpenDocumentTree()) { uri ->
         uri?.let { model.configure(it.toString()) }
     }
@@ -83,7 +82,6 @@ internal fun CopyScreen(model: ProtectionViewModel, back: () -> Unit) {
             model.configure(null)
         }
     }
-    ProtectionFeedback(model, state)
 }
 
 @Composable

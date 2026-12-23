@@ -30,6 +30,7 @@ internal data class ProtectionState(
     val preview: BackupPreview? = null,
     val restoring: Boolean = false,
     val spreadsheetPreview: SpreadsheetPreview? = null,
+    val skipDuplicates: Boolean = true,
     val exported: String? = null,
     val exportedExcel: String? = null,
     val imported: SpreadsheetImportOutcome? = null,
@@ -83,10 +84,15 @@ internal class ProtectionViewModel @Inject constructor(
         ProtectionState(info, error = (result as? AppResult.Failure)?.error)
     }
 
-    fun confirmSpreadsheet() = run { handle ->
-        when (val result = spreadsheets.appendImport(handle, requireNotNull(spreadsheetPreview))) {
-            is AppResult.Success -> ProtectionState(info, imported = result.data)
-            is AppResult.Failure -> ProtectionState(info, error = result.error)
+    fun confirmSpreadsheet() {
+        val current = state.value
+        val sheet = current.spreadsheetPreview ?: return
+        if (sheet.summary(current.skipDuplicates).validCount == 0L) return
+        run { handle ->
+            when (val result = spreadsheets.appendImport(handle, sheet, skipDuplicates)) {
+                is AppResult.Success -> ProtectionState(info, imported = result.data)
+                is AppResult.Failure -> ProtectionState(info, error = result.error)
+            }
         }
     }
 
@@ -98,6 +104,13 @@ internal class ProtectionViewModel @Inject constructor(
     fun configure(tree: String?) = run {
         val result = withContext(Dispatchers.IO) { copies.configure(tree) }
         ProtectionState(info, error = (result as? AppResult.Failure)?.error)
+    }
+}
+
+internal fun ProtectionViewModel.setSkipDuplicates(skip: Boolean) {
+    val current = state.value
+    if (current.spreadsheetPreview?.canImportFull == true) {
+        state.value = current.copy(skipDuplicates = skip)
     }
 }
 

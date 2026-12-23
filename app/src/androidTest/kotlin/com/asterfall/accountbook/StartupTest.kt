@@ -7,7 +7,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.asterfall.accountbook.feature.capture.BankSmsReceiver
+import com.asterfall.accountbook.feature.capture.BillNotificationListenerService
+import com.asterfall.accountbook.feature.capture.CaptureUndoReceiver
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -17,6 +21,40 @@ import org.junit.runner.RunWith
 class StartupTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun mergedManifestProtectsCaptureComponents() {
+        val app = compose.activity.application
+        val flags = PackageManager.GET_PERMISSIONS or PackageManager.GET_RECEIVERS or
+            PackageManager.GET_SERVICES
+        val info = app.packageManager.getPackageInfo(app.packageName, flags)
+        val permissions = info.requestedPermissions.orEmpty().toSet()
+        val forbidden = setOf(
+            Manifest.permission.INTERNET,
+            Manifest.permission.ACCESS_NETWORK_STATE,
+            Manifest.permission.FOREGROUND_SERVICE,
+            Manifest.permission.READ_SMS,
+            Manifest.permission.BIND_ACCESSIBILITY_SERVICE
+        )
+        assertTrue(permissions.intersect(forbidden).isEmpty())
+        assertTrue(Manifest.permission.RECEIVE_SMS in permissions)
+        assertTrue(Manifest.permission.POST_NOTIFICATIONS in permissions)
+        val receivers = info.receivers.orEmpty()
+        val sms = receivers.single { it.name == BankSmsReceiver::class.java.name }
+        assertTrue(sms.exported)
+        assertEquals(Manifest.permission.BROADCAST_SMS, sms.permission)
+        assertFalse(receivers.single { it.name == CaptureUndoReceiver::class.java.name }.exported)
+        val services = info.services.orEmpty()
+        assertFalse(
+            services.any {
+                it.permission == Manifest.permission.BIND_ACCESSIBILITY_SERVICE
+            }
+        )
+        val listener = services.single {
+            it.name == BillNotificationListenerService::class.java.name
+        }
+        assertEquals(Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE, listener.permission)
+    }
 
     @Test
     fun debugAppHasNoInternetPermissionAndSurvivesRecreation() {

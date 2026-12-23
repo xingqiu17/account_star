@@ -54,6 +54,8 @@ import com.asterfall.accountbook.feature.backup.FaultActions
 import com.asterfall.accountbook.feature.backup.ProtectionSettings
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.backup.RecoveryViewModel
+import com.asterfall.accountbook.feature.capture.AutoCaptureScreen
+import com.asterfall.accountbook.feature.capture.AutoCaptureViewModel
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -61,6 +63,7 @@ import com.asterfall.accountbook.feature.ledger.LedgerViewModel
 import com.asterfall.accountbook.feature.ledger.MainActions
 import com.asterfall.accountbook.feature.ledger.Startup
 import com.asterfall.accountbook.feature.search.SearchScreen
+import com.asterfall.accountbook.feature.settings.CaptureLink
 import com.asterfall.accountbook.feature.settings.CategoryScreen
 import com.asterfall.accountbook.feature.settings.SettingsScreen
 import java.time.LocalDate
@@ -70,6 +73,7 @@ import java.time.YearMonth
 internal fun AppNavHost(
     mode: ThemeMode,
     applyTheme: (ThemeMode) -> Unit,
+    actions: PendingActions,
     model: LedgerViewModel = hiltViewModel()
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -91,7 +95,7 @@ internal fun AppNavHost(
             }
 
             is Startup.Ready -> key(state.sessionEpoch) {
-                MainRoutes(model, state.handle, mode, applyTheme)
+                MainRoutes(model, state.handle, mode, applyTheme, actions)
             }
         }
     }
@@ -102,8 +106,10 @@ private fun MainRoutes(
     model: LedgerViewModel,
     handle: LedgerHandle,
     mode: ThemeMode,
-    applyTheme: (ThemeMode) -> Unit
+    applyTheme: (ThemeMode) -> Unit,
+    actions: PendingActions
 ) {
+    val capture: AutoCaptureViewModel = hiltViewModel()
     val protection: ProtectionViewModel = hiltViewModel()
     LaunchedEffect(handle) { protection.activate(handle) }
     val nav = rememberNavController()
@@ -125,13 +131,14 @@ private fun MainRoutes(
         composable("ledger") {
             feed?.let { current ->
                 LedgerScreen(model, current, today, nav.actions(handle, protection)) {
-                    SettingsScreen(theme, applyTheme, { manage(TransactionType.EXPENSE) }) {
-                        ProtectionSettings(protection) {
-                            nav.navigate("copies") { launchSingleTop = true }
-                        }
+                    nav.Settings(theme, applyTheme, capture, protection) {
+                        manage(TransactionType.EXPENSE)
                     }
                 }
             }
+        }
+        composable("auto_capture") { source ->
+            AutoCaptureScreen(capture) { nav.popFrom(source) }
         }
         composable("copies") { source -> CopyScreen(protection) { nav.popFrom(source) } }
         composable(SEARCH_ROUTE) { destination ->
@@ -160,6 +167,23 @@ private fun MainRoutes(
         composable("entry/{id}", listOf(navArgument("id") { type = NavType.LongType })) {
             entry(it, EntryMode.Edit(requireNotNull(it.arguments).getLong("id")))
         }
+    }
+    PendingDialogs(nav, protection, actions)
+}
+
+@Composable
+private fun NavHostController.Settings(
+    theme: ThemeMode,
+    applyTheme: (ThemeMode) -> Unit,
+    capture: AutoCaptureViewModel,
+    protection: ProtectionViewModel,
+    categories: () -> Unit
+) {
+    val config by capture.config.collectAsStateWithLifecycle()
+    val link =
+        CaptureLink(config.masterEnabled) { navigate("auto_capture") { launchSingleTop = true } }
+    SettingsScreen(theme, applyTheme, categories, link) {
+        ProtectionSettings(protection) { navigate("copies") { launchSingleTop = true } }
     }
 }
 
