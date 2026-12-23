@@ -68,16 +68,6 @@ internal fun DeleteMenu(enabled: Boolean, remove: () -> Unit) {
 }
 
 @Composable
-internal fun DiscardDialog(keep: () -> Unit, discard: () -> Unit) {
-    AccountBookDialog(
-        dismiss = keep,
-        title = stringResource(R.string.discard_title),
-        cancelLabel = R.string.keep,
-        confirm = DialogAction(R.string.discard, dangerous = true, click = discard)
-    ) { Text(stringResource(R.string.discard_message)) }
-}
-
-@Composable
 internal fun DeleteConfirmation(
     shown: Boolean,
     row: Transaction?,

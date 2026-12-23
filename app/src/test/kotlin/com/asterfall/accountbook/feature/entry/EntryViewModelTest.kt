@@ -121,7 +121,7 @@ class EntryViewModelTest {
         assertEquals(EntryBack.AMOUNT, model.state.value.backAction(true))
         assertEquals(EntryBack.COLLAPSE, model.state.value.backAction(false))
         model.collapse()
-        assertEquals(EntryBack.DISCARD, model.state.value.backAction(false))
+        assertEquals(EntryBack.EXIT, model.state.value.backAction(false))
         model.category(1)
         assertTrue(model.state.value.panelOpen)
         assertEquals(draft, model.state.value.draft)
@@ -139,6 +139,7 @@ class EntryViewModelTest {
         outcomes.trySend(AppResult.Success(1))
         model.submit(SaveIntent.NEXT, month.minusMonths(1))
         assertEquals(EntryBack.IGNORE, model.state.value.backAction(false))
+        assertEquals(EntryBack.IGNORE, model.state.value.backAction(true))
         dispatcher.scheduler.runCurrent()
         val state = model.state.value
         assertFalse(state.panelOpen)

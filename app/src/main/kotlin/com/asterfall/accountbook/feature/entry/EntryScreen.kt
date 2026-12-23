@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -112,7 +111,7 @@ internal fun EntryScreen(
     }
 }
 
-private enum class EntryDialog { DATE, DISCARD, DELETE }
+private enum class EntryDialog { DATE, DELETE }
 
 @Composable
 private fun EntryForm(
@@ -135,14 +134,16 @@ private fun EntryForm(
             EntryBack.IGNORE -> Unit
             EntryBack.AMOUNT -> input.consumeBack()
             EntryBack.COLLAPSE -> model.collapse()
-            EntryBack.DISCARD -> dialog = EntryDialog.DISCARD
             EntryBack.EXIT -> onExit(null)
         }
     }
     BackHandler { back() }
     EntryLayout(
-        state.panelOpen,
-        header = { EntryBar(state, ::back, { dialog = EntryDialog.DELETE }, model::type) },
+        state,
+        model::collapse,
+        header = {
+            EntryBar(state, { onExit(null) }, { dialog = EntryDialog.DELETE }, model::type)
+        },
         grid = {
             Box {
                 EntryCategories(state, model::category, manage)
@@ -160,7 +161,6 @@ private fun EntryForm(
             dialog = null
         }
     }
-    if (dialog == EntryDialog.DISCARD) DiscardDialog({ dialog = null }) { onExit(null) }
     DeleteConfirmation(dialog == EntryDialog.DELETE, state.original, { dialog = null }) {
         model.submit(SaveIntent.DELETE, route.browsing)
     }
@@ -181,7 +181,7 @@ private fun EntryBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        IconButton(onClick = back) {
+        IconButton(onClick = back, enabled = !state.locked) {
             Icon(painterResource(R.drawable.ic_action_back), stringResource(R.string.back))
         }
         Row(Modifier.background(track, shape).padding(3.dp)) {
@@ -234,8 +234,10 @@ private fun AmountField(
         val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
         clip?.getItemAt(0)?.text?.takeIf { it.isNotEmpty() }?.let { change(it.toString()) }
     }
-    Column(
-        Modifier.padding(horizontal = 12.dp).fillMaxWidth().background(warm.card, shape)
+    val label = stringResource(R.string.amount)
+    Row(
+        Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 46.dp)
+            .background(warm.card, shape).semantics { contentDescription = label }
             .border(stroke, shape)
             .focusRequester(requester).onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
@@ -251,13 +253,11 @@ private fun AmountField(
                 onClick = focus,
                 onLongClickLabel = stringResource(R.string.paste),
                 onLongClick = ::paste
-            ).padding(horizontal = 16.dp, vertical = 6.dp)
+            ).padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(stringResource(R.string.amount), color = colors.onSurfaceVariant, fontSize = 13.sp)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.currency_yuan), fontSize = 24.sp)
-            AmountText(state.draft.amount, active)
-        }
+        Text(stringResource(R.string.currency_yuan), fontSize = 20.sp)
+        AmountText(state.draft.amount, active)
     }
     FieldError(
         state.error,
@@ -297,9 +297,10 @@ private fun AmountText(amount: String, focused: Boolean) {
         },
         onTextLayout = { layout.value = it },
         maxLines = 1,
-        autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 34.sp),
+        autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 26.sp),
         style = MaterialTheme.typography.headlineLarge.tabularNumbers().copy(
-            fontSize = 34.sp,
+            fontSize = 26.sp,
+            lineHeight = 32.sp,
             fontWeight = FontWeight.Bold,
             color = if (amount.isEmpty()) colors.onSurfaceVariant else colors.onSurface
         )
@@ -314,20 +315,12 @@ private fun EntryInput.InputPanel(
     requester: FocusRequester,
     pick: () -> Unit
 ) {
-    val warm = LocalAccountBookColors.current
-    val collapse = stringResource(R.string.collapse_entry_panel)
-    HorizontalDivider(thickness = 1.dp, color = warm.divider)
-    Box(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .semantics { contentDescription = collapse }
-            .clickable(enabled = !state.locked, onClick = model::collapse),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(Modifier.size(36.dp, 4.dp).background(warm.divider, RoundedCornerShape(2.dp)))
-    }
     FieldError(state.error, AppError.INVALID_CATEGORY to R.string.category_invalid)
     AmountField(state, requester, ::amount, model::press, model::amount)
-    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
+    Column(
+        Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
         NameField(state, this@InputPanel, model::name)
         Suggestions(state, model::name)
         DateRow(state, route.today, pick) { model.amount("") }
@@ -363,7 +356,7 @@ private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { input.amount() }),
         decorationBox = { field ->
-            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_action_note),
                     null,
@@ -409,7 +402,7 @@ private fun DateRow(state: EntryUiState, today: LocalDate, pick: () -> Unit, cle
             shape = shape
         ) {
             Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -420,7 +413,7 @@ private fun DateRow(state: EntryUiState, today: LocalDate, pick: () -> Unit, cle
         Surface(onClick = clear, enabled = !state.locked, color = fill, shape = shape) {
             Text(
                 stringResource(R.string.clear_amount),
-                Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 fontSize = 14.sp
             )
         }
@@ -449,10 +442,10 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth().background(LocalAccountBookColors.current.card)
-            .padding(12.dp, 6.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        val button = Modifier.weight(1f).heightIn(min = 48.dp)
+        val button = Modifier.weight(1f).height(44.dp)
         if (state.original == null) {
             OutlinedButton(
                 onClick = { submit(SaveIntent.NEXT) },

@@ -17,13 +17,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-internal enum class EntryBack { IGNORE, AMOUNT, COLLAPSE, DISCARD, EXIT }
+internal enum class EntryBack { IGNORE, AMOUNT, COLLAPSE, EXIT }
 
 internal fun EntryUiState.backAction(naming: Boolean): EntryBack = when {
     locked -> EntryBack.IGNORE
     naming -> EntryBack.AMOUNT
     panelOpen -> EntryBack.COLLAPSE
-    dirty -> EntryBack.DISCARD
     else -> EntryBack.EXIT
 }
 

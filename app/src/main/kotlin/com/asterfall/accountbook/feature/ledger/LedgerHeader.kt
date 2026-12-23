@@ -3,9 +3,9 @@ package com.asterfall.accountbook.feature.ledger
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
@@ -16,28 +16,40 @@ import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 internal fun Modifier.headerLight(topBar: Boolean): Modifier {
     val warm = LocalAccountBookColors.current
     val dark = warm.headerStart.luminance() < 0.5f
-    val light = if (dark) Color(0xFFFFD88A) else Color.White
+    val light = if (dark) Color(0xFFFFD88A) else Color(0xFFFFFAEE)
     return drawWithCache {
         val w = size.width
         val h = 260.dp.toPx()
-        val outer = Path().apply {
-            moveTo(w * 0.94f, -h)
-            cubicTo(w * 0.98f, 0f, w * 0.05f, h * 0.35f, w, h * 1.4f)
-            cubicTo(w * 0.36f, h * 0.4f, w * 1.2f, 0f, w * 0.94f, -h)
-        }
-        val inner = Path().apply {
-            moveTo(w * 1.1f, -h * 0.6f)
-            cubicTo(w, 0f, w * 0.38f, h * 0.42f, w * 1.1f, h)
-            cubicTo(w * 0.65f, h * 0.44f, w * 1.15f, 0f, w * 1.1f, -h * 0.6f)
-        }
-        val gradient = Brush.verticalGradient(listOf(warm.headerStart, warm.headerEnd))
+        val gradient = Brush.linearGradient(
+            listOf(warm.headerStart, warm.headerEnd),
+            start = Offset.Zero,
+            end = Offset(0f, size.height)
+        )
+        // 圆心置于画布右侧，两侧都渐隐，避免曲面出现硬边。
+        val outer = Brush.radialGradient(
+            0.48f to Color.Transparent,
+            0.62f to light.copy(alpha = if (dark) 0.04f else 0.08f),
+            0.74f to light.copy(alpha = if (dark) 0.11f else 0.22f),
+            0.86f to light.copy(alpha = if (dark) 0.04f else 0.08f),
+            1f to Color.Transparent,
+            center = Offset(w * 1.28f, h * 0.48f),
+            radius = w * 0.96f
+        )
+        val inner = Brush.radialGradient(
+            0.36f to Color.Transparent,
+            0.68f to Color(0xFFFFD88A).copy(alpha = if (dark) 0.06f else 0.14f),
+            1f to Color.Transparent,
+            center = Offset(w * 1.2f, h * 0.58f),
+            radius = w * 0.64f
+        )
         onDrawBehind {
             if (!topBar) drawRect(gradient)
-            // 光带以顶栏底边和汇总顶边为接缝，不依赖列表滚动偏移。
+            // 顶栏底边与汇总顶边共用原点，背景渐变不随光带平移。
             clipRect {
                 translate(top = if (topBar) size.height else 0f) {
-                    drawPath(outer, light.copy(alpha = if (dark) 0.08f else 0.16f))
-                    drawPath(inner, light.copy(alpha = if (dark) 0.05f else 0.10f))
+                    val origin = Offset(0f, if (topBar) -size.height else 0f)
+                    drawRect(outer, topLeft = origin, size = size)
+                    drawRect(inner, topLeft = origin, size = size)
                 }
             }
         }
