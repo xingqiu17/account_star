@@ -3,11 +3,11 @@ package com.asterfall.accountbook.data.backup
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.database.LedgerSession
 import com.asterfall.accountbook.data.database.Rejected
+import com.asterfall.accountbook.data.database.insertUndefined
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.SpreadsheetPreview
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.NameRules
-import com.asterfall.accountbook.domain.rule.SystemCategories
 import java.io.File
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -91,20 +91,6 @@ internal fun LedgerSession.recheck(sheet: FrozenSheet, context: CoroutineContext
     sheet.validate(counts, DatabaseSnapshot(db, context).transactionBytes(), skip)
 }
 
-internal fun LedgerSession.undefined(type: TransactionType): Long = categoryIds.insert(this) { id ->
-    val sql = """INSERT INTO categories(id,type,name,normalized_name,icon_key,is_preset,is_enabled)
-        VALUES(NULLIF(?,0),?,?,?,?,1,0)"""
-    connection.compileStatement(sql).use { stmt ->
-        var index = 1
-        stmt.bindLong(index++, id)
-        stmt.bindString(index++, type.name)
-        stmt.bindString(index++, SystemCategories.UNDEFINED_NAME)
-        stmt.bindString(index++, SystemCategories.UNDEFINED_NORMALIZED)
-        stmt.bindString(index, SystemCategories.UNDEFINED_ICON_KEY)
-        stmt.executeInsert()
-    }
-}
-
 // 临近序列上限时先顺序扫描一次，在写入前确定整批空洞，避免逐笔重扫。
 private fun SupportSQLiteDatabase.batchIds(size: Int): LongArray? {
     val seq = query("SELECT seq FROM sqlite_sequence WHERE name='transactions'").use {
@@ -136,13 +122,13 @@ internal fun LedgerSession.insertSheet(
         if (preview.willCreateUndefinedIncome) {
             put(
                 TransactionType.INCOME,
-                undefined(TransactionType.INCOME)
+                insertUndefined(TransactionType.INCOME)
             )
         }
         if (preview.willCreateUndefinedExpense) {
             put(
                 TransactionType.EXPENSE,
-                undefined(TransactionType.EXPENSE)
+                insertUndefined(TransactionType.EXPENSE)
             )
         }
     }

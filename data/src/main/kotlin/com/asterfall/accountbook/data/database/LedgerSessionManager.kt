@@ -261,13 +261,14 @@ private fun verifySeed(db: SupportSQLiteDatabase) {
     db.query(sql).use {
         if (!it.moveToFirst() || it.getLong(0) != 0L) throw LedgerFault(LedgerProblem.INCOMPLETE)
     }
-    val categories = "SELECT type,name,icon_key,normalized_name,is_enabled,is_preset " +
+    val categories = "SELECT type,name,icon_key,normalized_name,is_enabled,is_preset,sort_order " +
         "FROM categories ORDER BY id"
     db.query(categories).use {
         val normalized = it.getColumnIndexOrThrow("normalized_name")
         val enabled = it.getColumnIndexOrThrow("is_enabled")
         val presetFlag = it.getColumnIndexOrThrow("is_preset")
-        for (preset in PresetCategories.initial) {
+        val sortOrder = it.getColumnIndexOrThrow("sort_order")
+        for ((preset, order) in PresetCategories.ordered) {
             requireLedger(it.moveToNext(), LedgerProblem.INCOMPLETE)
             val matches = it.getString(0) == preset.type.name && it.getString(1) == preset.name
             val expected = if (preset.isEnabled) 1 else 0
@@ -275,6 +276,7 @@ private fun verifySeed(db: SupportSQLiteDatabase) {
             val nameValid = it.getString(normalized) == NameRules.normalize(preset.name)
             requireLedger(matches && nameValid && flags, LedgerProblem.INCOMPLETE)
             requireLedger(it.getString(2) == preset.iconKey, LedgerProblem.INCOMPLETE)
+            requireLedger(it.getInt(sortOrder) == order, LedgerProblem.INCOMPLETE)
         }
         requireLedger(!it.moveToNext(), LedgerProblem.INCOMPLETE)
     }

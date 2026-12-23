@@ -17,13 +17,19 @@ object CaptureDedupPolicy {
         candidates: List<DedupCandidate>
     ): DedupDecision {
         if (exactFingerprintMatched) return DedupDecision.SkipDuplicate
-        val eligible = candidates.filter { it.eligibleFor(current) }
-        val proxy = eligible.find { it.isProxyFor(current.channel) }
-        return if (proxy != null && current.hasMerchantName) {
-            DedupDecision.UpgradeMerchant(proxy)
-        } else {
-            val match = proxy ?: current.findMergeTarget(eligible)
-            match?.let { DedupDecision.MergeSkip(it) } ?: DedupDecision.InsertNew
+        val samePage = candidates.find { it.samePresentation(current, WINDOW_MILLIS) }
+        val match = samePage ?: run {
+            val eligible = candidates.filter { it.eligibleFor(current) }
+            eligible.find { it.isProxyFor(current.channel) } ?: current.findMergeTarget(eligible)
+        }
+        return when {
+            match == null -> DedupDecision.InsertNew
+
+            !match.hasMerchantName && current.hasMerchantName -> DedupDecision.UpgradeMerchant(
+                match
+            )
+
+            else -> DedupDecision.MergeSkip(match)
         }
     }
 
@@ -40,18 +46,27 @@ object CaptureDedupPolicy {
     private fun ParsedCapture.findMergeTarget(eligible: List<DedupCandidate>) =
         eligible.find { candidate -> candidate.mergedChannels.any { isProxyForChannel(it) } }
             ?: eligible.find { sameMerchant(it) }
+            ?: eligible.find {
+                (!hasMerchantName || !it.hasMerchantName) && it.sameProvider(channel)
+            }
             ?: eligible.find { sameUnnamedBank(it) }
+
+    private fun DedupCandidate.sameProvider(source: CaptureChannel) =
+        source.role == CaptureSourceRole.PAYMENT_APP &&
+            mergedChannels.any { it.provider == source.provider }
 
     private fun DedupCandidate.accepts(source: CaptureChannel) =
         source.role != CaptureSourceRole.PAYMENT_APP ||
-            mergedChannels.none { it.role == CaptureSourceRole.PAYMENT_APP }
+            mergedChannels.none {
+                it.role == CaptureSourceRole.PAYMENT_APP &&
+                    it.provider != source.provider
+            }
 
     private fun ParsedCapture.isProxyForChannel(other: CaptureChannel) =
         channel.role == CaptureSourceRole.BANK && isThirdPartyProxy && proxyTarget.matches(other)
 
     private fun ProxyTarget.matches(channel: CaptureChannel) = when (this) {
-        ProxyTarget.WECHAT -> channel == CaptureChannel.WECHAT_NOTIFICATION
-        ProxyTarget.ALIPAY -> channel == CaptureChannel.ALIPAY_NOTIFICATION
+        ProxyTarget.WECHAT, ProxyTarget.ALIPAY -> channel.provider == this
         ProxyTarget.GENERIC -> channel.role == CaptureSourceRole.PAYMENT_APP
         ProxyTarget.NONE -> false
     }
@@ -63,4 +78,12 @@ object CaptureDedupPolicy {
         channel.role == CaptureSourceRole.BANK && other.channel.role == CaptureSourceRole.BANK &&
             !bankCode.isNullOrBlank() && bankCode == other.bankCode &&
             !hasMerchantName && !other.hasMerchantName
+}
+
+private fun DedupCandidate.samePresentation(current: ParsedCapture, window: Long): Boolean {
+    val key = current.stableEventKey?.takeIf { it.isNotBlank() } ?: return false
+    val at = current.timestampMillis
+    return type == current.type && amountFen == current.amountFen &&
+        capturedAt in (at - window)..(at + window) &&
+        current.channel in mergedChannels && key in eventKeys
 }

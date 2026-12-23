@@ -25,7 +25,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -62,6 +61,7 @@ import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.component.PillSwitch
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
@@ -139,30 +139,8 @@ internal fun ChartAmount(
 
 @Composable
 private fun ChartTabs(trend: Boolean, select: (Boolean) -> Unit) {
-    val track = LocalAccountBookColors.current.mutedSurface
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 12.dp)
-            .background(track, RoundedCornerShape(16.dp)).padding(4.dp)
-    ) {
-        listOf(R.string.category_share, R.string.daily_trend).forEach { label ->
-            val daily = label == R.string.daily_trend
-            val active = trend == daily
-            Surface(
-                onClick = { select(daily) },
-                modifier = Modifier.weight(1f).semantics { selected = active },
-                shape = RoundedCornerShape(12.dp),
-                color = if (active) colors.primary else track
-            ) {
-                Text(
-                    stringResource(label),
-                    Modifier.padding(vertical = 10.dp),
-                    color = if (active) colors.onPrimary else colors.onSurface,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
+    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+        PillSwitch(R.string.category_share, R.string.daily_trend, trend, select = select)
     }
 }
 

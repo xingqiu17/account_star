@@ -42,6 +42,28 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
     }
 
     @Test
+    fun accessibilityPersistsAfterReopen() = runBlocking {
+        settings { setAccessibilityEnabled(true) }
+        settings { assertEquals(AutoCaptureConfig(accessibilityEnabled = true), currentConfig()) }
+    }
+
+    @Test
+    fun wechatPagePersistsIndependently() = runBlocking {
+        settings { setWechatAccessibilityEnabled(true) }
+        settings {
+            assertEquals(AutoCaptureConfig(wechatAccessibilityEnabled = true), currentConfig())
+        }
+    }
+
+    @Test
+    fun alipayPagePersistsIndependently() = runBlocking {
+        settings { setAlipayAccessibilityEnabled(true) }
+        settings {
+            assertEquals(AutoCaptureConfig(alipayAccessibilityEnabled = true), currentConfig())
+        }
+    }
+
+    @Test
     fun keepAliveDefaultsOffAndPersistsAfterReopen() = runBlocking {
         settings {
             assertEquals(false, currentConfig().keepAliveEnabled)

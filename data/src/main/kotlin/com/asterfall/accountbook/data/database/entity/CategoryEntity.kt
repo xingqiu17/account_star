@@ -23,5 +23,6 @@ internal data class CategoryEntity(
     @ColumnInfo(name = "normalized_name") val normalizedName: String,
     @ColumnInfo(name = "icon_key") val iconKey: String,
     @ColumnInfo(name = "is_preset") val isPreset: Boolean,
-    @ColumnInfo(name = "is_enabled") val isEnabled: Boolean
+    @ColumnInfo(name = "is_enabled") val isEnabled: Boolean,
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0
 )

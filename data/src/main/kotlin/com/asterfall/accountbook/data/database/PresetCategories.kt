@@ -65,4 +65,7 @@ object PresetCategories {
     }.also { items -> require(items.map { it.iconKey }.toSet() == CategoryIconKeys.system) }
 
     val initial = all + systemHidden
+    internal val ordered = initial.mapIndexed { index, preset ->
+        preset to initial.take(index).count { it.type == preset.type }
+    }
 }

@@ -21,6 +21,7 @@ import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveChartsUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.ReorderCategoriesUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
@@ -125,6 +126,9 @@ object MaintenanceModule {
 
     @Provides
     fun delete(repository: TransactionRepository) = DeleteTransactionUseCase(repository)
+
+    @Provides
+    fun reorderCategories(repository: CategoryRepository) = ReorderCategoriesUseCase(repository)
 
     @Provides
     fun saveCategory(repository: CategoryRepository) = SaveCategoryUseCase(repository)

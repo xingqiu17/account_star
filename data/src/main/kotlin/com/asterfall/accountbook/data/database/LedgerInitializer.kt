@@ -19,10 +19,10 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
             arrayOf(ledgerId)
         )
         if (mode != BootstrapMode.FRESH) return
-        val sql =
-            "INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled) " +
-                "VALUES(?,?,?,?,1,?)"
-        for (preset in PresetCategories.initial) {
+        val sql = """INSERT INTO categories
+            (type,name,normalized_name,icon_key,is_preset,is_enabled,sort_order)
+            VALUES(?,?,?,?,1,?,?)"""
+        for ((preset, order) in PresetCategories.ordered) {
             db.execSQL(
                 sql,
                 arrayOf<Any>(
@@ -30,7 +30,8 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
                     preset.name,
                     NameRules.normalize(preset.name),
                     preset.iconKey,
-                    if (preset.isEnabled) 1 else 0
+                    if (preset.isEnabled) 1 else 0,
+                    order
                 )
             )
         }
@@ -45,7 +46,12 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
 }
 
 // Room 的身份哈希仍可能留在结构已损坏的库中。禁止通过重开补建缺失对象。
-internal fun verifySchemaObjects(db: SupportSQLiteDatabase) {
+internal fun verifySchemaObjects(db: SupportSQLiteDatabase, version: Int = db.version) {
+    if (version >= 2) {
+        val sql = """SELECT 1 FROM pragma_table_info('categories') WHERE name='sort_order'
+            AND type='INTEGER' AND "notnull"=1 AND dflt_value='0'"""
+        db.query(sql).use { requireLedger(it.moveToFirst(), LedgerProblem.CORRUPT) }
+    }
     val required = setOf(
         "table:room_master_table",
         "table:ledger_metadata",

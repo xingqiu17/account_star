@@ -1,18 +1,22 @@
 package com.asterfall.accountbook.data.database.dao
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Update
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.TransactionType
 import kotlinx.coroutines.flow.Flow
 
 internal data class CountedCategory(@Embedded val category: CategoryEntity, val total: Long)
 
+internal data class CategoryPosition(val id: Long, @ColumnInfo(name = "sort_order") val order: Int)
+
 @Dao
-internal interface CategoryDao {
-    @Query("SELECT * FROM categories WHERE is_enabled=1 ORDER BY is_preset DESC, id")
+internal interface CategoryDao : CategoryOrderDao {
+    @Query("SELECT * FROM categories WHERE is_enabled=1 ORDER BY sort_order ASC, id ASC")
     fun enabled(): Flow<List<CategoryEntity>>
 
     @Query("SELECT * FROM categories WHERE id=:id")
@@ -21,7 +25,7 @@ internal interface CategoryDao {
     @Query(
         """SELECT c.*, COUNT(t.id) AS total FROM categories c
         LEFT JOIN transactions t ON t.category_id=c.id GROUP BY c.id
-        ORDER BY c.is_enabled DESC, c.is_preset DESC, c.id ASC"""
+        ORDER BY c.is_enabled DESC, c.sort_order ASC, c.id ASC"""
     )
     fun allWithCount(): Flow<List<CountedCategory>>
 
@@ -37,6 +41,23 @@ internal interface CategoryDao {
     @Query("UPDATE categories SET name=:name, normalized_name=:normalized WHERE id=:id")
     fun rename(id: Long, name: String, normalized: String): Int
 
-    @Query("UPDATE categories SET is_enabled=:enabled WHERE id=:id")
-    fun setEnabled(id: Long, enabled: Boolean): Int
+    @Query("UPDATE categories SET is_enabled=:enabled, sort_order=:position WHERE id=:id")
+    fun setEnabled(id: Long, enabled: Boolean, position: Int): Int
+}
+
+internal interface CategoryOrderDao {
+    @Query(
+        """SELECT MAX(sort_order) FROM categories
+        WHERE type=:type AND (:enabledOnly=0 OR is_enabled=1)"""
+    )
+    fun maxOrder(type: TransactionType, enabledOnly: Boolean): Int?
+
+    @Query(
+        """SELECT * FROM categories WHERE type=:type AND (:enabledOnly=0 OR is_enabled=1)
+        ORDER BY sort_order,id"""
+    )
+    fun ordered(type: TransactionType, enabledOnly: Boolean): List<CategoryEntity>
+
+    @Update(entity = CategoryEntity::class)
+    fun updateOrder(positions: List<CategoryPosition>): Int
 }

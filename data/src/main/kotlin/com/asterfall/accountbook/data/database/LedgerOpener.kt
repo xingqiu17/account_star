@@ -27,6 +27,7 @@ internal class LedgerOpener(private val context: Context, private val store: Act
         val create = mode != BootstrapMode.EXISTING
         val room = Room.databaseBuilder(context, LedgerDatabase::class.java, file.name)
             .openHelperFactory(SafeOpenHelperFactory(file, create, guard, id))
+            .addMigrations(MIGRATION_1_2)
             .addCallback(LedgerInitializer(id, mode))
             .build()
         var opened = false

@@ -10,8 +10,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -33,6 +35,9 @@ internal class AutoCaptureViewModel(
     )
     val failed = MutableStateFlow(false)
     private val writes = Mutex()
+    val pending = MutableStateFlow<CaptureOption?>(null)
+    private val grants = Channel<CaptureOption>(Channel.BUFFERED)
+    val permissions = grants.receiveAsFlow()
 
     private fun update(
         syncKeepAlive: Boolean = false,
@@ -52,16 +57,45 @@ internal class AutoCaptureViewModel(
     }
 
     fun master(value: Boolean) = update(syncKeepAlive = true) { setMasterEnabled(value) }
-    val listener: (Boolean) -> Unit = { value ->
-        update(syncKeepAlive = true) { setNotificationListenerEnabled(value) }
+    fun request(option: CaptureOption, value: Boolean) {
+        if (value) {
+            pending.value = option
+        } else {
+            pending.value = null
+            source(option, false)
+        }
     }
 
-    fun keepAlive(value: Boolean) = update(syncKeepAlive = true) { setKeepAliveEnabled(value) }
-    fun wechat(value: Boolean) = update { setWechatNotificationEnabled(value) }
-    fun alipay(value: Boolean) = update { setAlipayNotificationEnabled(value) }
-    fun bankApp(value: Boolean) = update { setBankAppNotificationEnabled(value) }
-    fun sms(value: Boolean) = update { setBankSmsEnabled(value) }
-    fun alert(value: Boolean) = update { setCaptureAlertEnabled(value) }
+    fun accept() {
+        val option = pending.value ?: return
+        pending.value = null
+        source(option, true)
+    }
+
+    private fun source(option: CaptureOption, value: Boolean) =
+        update(syncKeepAlive = option == CaptureOption.LISTENER) {
+            if (value && !currentConfig().masterEnabled) return@update
+            when (option) {
+                CaptureOption.LISTENER -> setNotificationListenerEnabled(value)
+                CaptureOption.PAGES -> setAccessibilityEnabled(value)
+                CaptureOption.SMS -> setBankSmsEnabled(value)
+                else -> error("Not a capture source")
+            }
+            if (value) grants.send(option)
+        }
+
+    fun toggle(option: CaptureOption, value: Boolean) = update(option == CaptureOption.KEEP_ALIVE) {
+        when (option) {
+            CaptureOption.KEEP_ALIVE -> setKeepAliveEnabled(value)
+            CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
+            CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
+            CaptureOption.BANK_APP -> setBankAppNotificationEnabled(value)
+            CaptureOption.WECHAT_PAGE -> setWechatAccessibilityEnabled(value)
+            CaptureOption.ALIPAY_PAGE -> setAlipayAccessibilityEnabled(value)
+            CaptureOption.ALERT -> setCaptureAlertEnabled(value)
+            else -> error("Not a capture option")
+        }
+    }
 
     fun bank(code: String, checked: Boolean) {
         if (BankCatalog.presets.any { it.code == code }) {

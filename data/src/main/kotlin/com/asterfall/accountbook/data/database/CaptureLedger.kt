@@ -1,6 +1,5 @@
 package com.asterfall.accountbook.data.database
 
-import com.asterfall.accountbook.data.backup.undefined
 import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.DedupCandidate
@@ -34,7 +33,8 @@ internal data class CaptureRecord(
 internal fun ParsedCapture.pendingRecord(epoch: String, createdAt: Long) = CaptureRecord(
     DedupCandidate(
         UUID.randomUUID().toString(), timestampMillis, type, amountFen, channel, bankCode,
-        normalizedName, hasMerchantName, isThirdPartyProxy, proxyTarget, setOf(channel)
+        normalizedName, hasMerchantName, isThirdPartyProxy, proxyTarget, setOf(channel),
+        setOfNotNull(stableEventKey)
     ),
     epoch,
     0L,
@@ -114,7 +114,7 @@ internal class RoomCaptureLedger(
         manager.write(session) {
             val category = session.database.categories()
                 .matching(entry.type, SystemCategories.UNDEFINED_NORMALIZED)?.id
-                ?: session.undefined(entry.type)
+                ?: session.insertUndefined(entry.type)
             val row = TransactionEntity(
                 0,
                 category,

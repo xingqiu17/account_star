@@ -48,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -97,6 +99,7 @@ internal fun LedgerScreen(
     val holder = rememberSaveableStateHolder()
     BackHandler(page != R.string.ledger) { page = R.string.ledger }
     val snackbar = remember { SnackbarHostState() }
+    DeletionNotice(model)
     val notice by model.notice.collectAsStateWithLifecycle()
     notice?.let { month ->
         val label = stringResource(R.string.month_label, month.year, month.monthValue)
@@ -135,7 +138,9 @@ internal fun LedgerScreen(
                             LedgerList(
                                 feed,
                                 today,
-                                actions.entry,
+                                LedgerRowActions(actions.entry) {
+                                    model.remove(actions.handle, it)
+                                },
                                 warning = { CopyWarning(actions.protection) },
                                 select = model::select
                             )
@@ -197,7 +202,7 @@ private fun MonthContent(
 internal fun LedgerList(
     feed: MonthFeed,
     today: LocalDate,
-    edit: (Long) -> Unit,
+    actions: LedgerRowActions,
     warning: @Composable () -> Unit,
     select: (YearMonth) -> Unit
 ) {
@@ -213,8 +218,10 @@ internal fun LedgerList(
     val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
+    val anchor = remember(feed) { DeleteAnchor(actions.remove) }
     LazyColumn(
-        Modifier.fillMaxSize().pullMonth(feed.month, current, listState, pages, select),
+        Modifier.fillMaxSize().onGloballyPositioned { anchor.viewport = it.boundsInWindow() }
+            .pullMonth(feed.month, current, listState, pages, select),
         state = listState,
         overscrollEffect = null
     ) {
@@ -244,7 +251,7 @@ internal fun LedgerList(
                 if (pages.itemSnapshotList.items === rows && position < pages.itemCount) {
                     pages[position]
                 }
-                LedgerDetail(rows[position], compact, edit)
+                LedgerDetail(rows[position], compact, actions.edit, anchor)
             }
         }
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }

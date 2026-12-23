@@ -324,6 +324,21 @@ class BookTransfersTest {
     }
 
     @Test
+    fun archiveRestoresCustomCategoryOrder() = fixture { original ->
+        val categories = RoomCategoryRepository(manager)
+        val type = TransactionType.INCOME
+        suspend fun ids(handle: LedgerHandle) = categories.enabled(handle).first()
+            .filter { it.type == type }.map { it.id }
+        val before = ids(original)
+        categories.reorder(original, type, before.reversed()).success()
+        transfers.export(original, "source").success()
+        categories.reorder(original, type, before).success()
+        transfers.replace(original, transfers.preview(original, "source").success()).success()
+        val current = (original.events.first() as LedgerSessionEvent.Replaced).newHandle
+        assertEquals(before.reversed(), ids(current))
+    }
+
+    @Test
     fun fixedPreviewReplacesSessionAndRecoveryRotates() = fixture { original ->
         transfers.export(original, "source").success()
         transactions.add(original, entry).success()

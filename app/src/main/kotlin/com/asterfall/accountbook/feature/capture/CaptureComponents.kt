@@ -48,7 +48,7 @@ internal fun BroadcastReceiver.processAsync(block: suspend () -> Unit) {
     }
 }
 
-private suspend fun Context.ingest(signal: RawCaptureSignal) {
+internal suspend fun Context.ingest(signal: RawCaptureSignal) {
     val dependencies = captureDependencies()
     val saved = dependencies.repository().ingest(signal) as? AutoCaptureOutcome.Saved ?: return
     if (dependencies.settings().currentConfig().captureAlertEnabled) {

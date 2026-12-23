@@ -128,7 +128,7 @@ private class SafeOpenHelper(
             requireLedger(previous > 0, LedgerProblem.INCOMPLETE)
         }
         if (!fresh && expectedId != null) {
-            if (previous == callback.version) verifySchemaObjects(db)
+            verifySchemaObjects(db)
             verifyIdentity(db, expectedId)
         }
         if (wal) db.enableWriteAheadLogging()
@@ -151,6 +151,7 @@ private class SafeOpenHelper(
     private fun migrate(db: SystemDatabase, previous: Int) {
         try {
             callback.onUpgrade(db, previous, callback.version)
+            if (expectedId != null) verifySchemaObjects(db, callback.version)
         } catch (failure: SQLiteException) {
             throw LedgerFault(failure.problem(LedgerProblem.MIGRATION_FAILED), failure)
         } catch (failure: IllegalStateException) {

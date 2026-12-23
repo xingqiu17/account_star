@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,24 +41,25 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.feature.settings.SectionTitle
 import com.asterfall.accountbook.feature.settings.SettingDivider
-import com.asterfall.accountbook.feature.settings.SettingSwitchRow
 import com.asterfall.accountbook.feature.settings.SettingsCard
 
 @Composable
 internal fun AutoCaptureScreen(model: AutoCaptureViewModel, back: () -> Unit) {
     val config by model.config.collectAsStateWithLifecycle()
     val failed by model.failed.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val pageConnected by BillAccessibilityService.connected.collectAsStateWithLifecycle()
     val connected by BillNotificationListenerService.connected.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var status by remember { mutableStateOf(CaptureStatusChecker.read(context)) }
     fun refresh() {
         status = CaptureStatusChecker.read(context)
     }
-    LifecycleResumeEffect(connected) {
+    LifecycleResumeEffect(connected, pageConnected) {
         refresh()
         onPauseOrDispose { }
     }
     val permission = rememberLauncherForActivityResult(RequestPermission()) { refresh() }
+    SourceConsent(model) { permission.launch(Manifest.permission.RECEIVE_SMS) }
     Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -67,30 +69,50 @@ internal fun AutoCaptureScreen(model: AutoCaptureViewModel, back: () -> Unit) {
         }
         Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
             SettingsCard {
-                SettingSwitchRow(
-                    R.string.capture_master,
+                CaptureSwitch(
+                    CaptureOption.MASTER,
                     config.masterEnabled,
-                    subtitle = stringResource(status.summary(config)),
-                    onValueChange = model::master
+                    summary = stringResource(status.summary(config)),
+                    change = model::master
                 )
             }
             if (failed) Warning(R.string.capture_failed)
             ListenerCard(config, status, model)
-            SmsCard(config, status, model) { permission.launch(Manifest.permission.RECEIVE_SMS) }
+            PagesCard(config, status, model)
+            SmsCard(config, status, model)
             AlertCard(config, status, model) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
-            StatusCard(status, config.shouldKeepAlive)
+            StatusCard(status, config)
         }
     }
 }
 
-private fun CaptureStatus.summary(config: AutoCaptureConfig) = when {
-    !config.masterEnabled -> R.string.capture_paused
-    ready(config) -> R.string.capture_ready
-    else -> R.string.capture_not_ready
+@Composable
+private fun SourceConsent(model: AutoCaptureViewModel, requestSms: () -> Unit) {
+    val context = LocalContext.current
+    val pending by model.pending.collectAsStateWithLifecycle()
+    pending?.let { CaptureDetails(it, { model.pending.value = null }, model::accept) }
+    LaunchedEffect(model) {
+        model.permissions.collect { option ->
+            val status = CaptureStatusChecker.read(context)
+            when (option) {
+                CaptureOption.LISTENER -> if (!status.listener) {
+                    context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                }
+
+                CaptureOption.PAGES -> if (!status.pages) {
+                    context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                }
+
+                CaptureOption.SMS -> if (!status.sms) requestSms()
+
+                else -> Unit
+            }
+        }
+    }
 }
 
 @Composable
@@ -103,18 +125,12 @@ private fun ListenerCard(
     val enabled = config.masterEnabled && config.notificationListenerEnabled
     SectionTitle(R.string.capture_sources)
     SettingsCard {
-        SettingSwitchRow(
-            R.string.capture_listener,
+        CaptureSwitch(
+            CaptureOption.LISTENER,
             config.notificationListenerEnabled,
-            config.masterEnabled,
-            stringResource(R.string.capture_privacy)
+            config.masterEnabled
         ) {
-            model.listener(it)
-            if (it &&
-                !status.access
-            ) {
-                context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-            }
+            model.request(CaptureOption.LISTENER, it)
         }
         if (enabled && !status.listener) {
             Warning(
@@ -124,53 +140,60 @@ private fun ListenerCard(
             }
         }
         SettingDivider()
-        SettingSwitchRow(
-            R.string.capture_wechat,
-            config.wechatNotificationEnabled,
-            enabled,
-            onValueChange = model::wechat
-        )
-        SettingSwitchRow(
-            R.string.capture_alipay,
-            config.alipayNotificationEnabled,
-            enabled,
-            onValueChange = model::alipay
-        )
-        SettingSwitchRow(
-            R.string.capture_bank_app,
-            config.bankAppNotificationEnabled,
-            enabled,
-            onValueChange = model::bankApp
-        )
+        CaptureSwitch(CaptureOption.WECHAT, config.wechatNotificationEnabled, enabled) {
+            model.toggle(CaptureOption.WECHAT, it)
+        }
+        CaptureSwitch(CaptureOption.ALIPAY, config.alipayNotificationEnabled, enabled) {
+            model.toggle(CaptureOption.ALIPAY, it)
+        }
+        CaptureSwitch(CaptureOption.BANK_APP, config.bankAppNotificationEnabled, enabled) {
+            model.toggle(CaptureOption.BANK_APP, it)
+        }
         SettingDivider()
-        SettingSwitchRow(
-            R.string.capture_keep_alive,
-            config.keepAliveEnabled,
-            enabled,
-            stringResource(R.string.capture_keep_alive_hint),
-            onValueChange = model::keepAlive
-        )
+        CaptureSwitch(CaptureOption.KEEP_ALIVE, config.keepAliveEnabled, enabled) {
+            model.toggle(CaptureOption.KEEP_ALIVE, it)
+        }
     }
 }
 
 @Composable
-private fun SmsCard(
+private fun PagesCard(
     config: AutoCaptureConfig,
     status: CaptureStatus,
-    model: AutoCaptureViewModel,
-    request: () -> Unit
+    model: AutoCaptureViewModel
 ) {
+    val context = LocalContext.current
+    val enabled = config.masterEnabled && config.accessibilityEnabled
+    SectionTitle(R.string.capture_pages)
+    SettingsCard {
+        CaptureSwitch(CaptureOption.PAGES, config.accessibilityEnabled, config.masterEnabled) {
+            model.request(CaptureOption.PAGES, it)
+        }
+        if (enabled && !status.pages) {
+            val message = if (status.accessibilityAccess) {
+                R.string.capture_page_offline
+            } else {
+                R.string.capture_page_denied
+            }
+            Warning(message) { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
+        }
+        SettingDivider()
+        CaptureSwitch(CaptureOption.WECHAT_PAGE, config.wechatAccessibilityEnabled, enabled) {
+            model.toggle(CaptureOption.WECHAT_PAGE, it)
+        }
+        CaptureSwitch(CaptureOption.ALIPAY_PAGE, config.alipayAccessibilityEnabled, enabled) {
+            model.toggle(CaptureOption.ALIPAY_PAGE, it)
+        }
+    }
+}
+
+@Composable
+private fun SmsCard(config: AutoCaptureConfig, status: CaptureStatus, model: AutoCaptureViewModel) {
     val context = LocalContext.current
     SectionTitle(R.string.capture_sms_group)
     SettingsCard {
-        SettingSwitchRow(
-            R.string.capture_sms,
-            config.bankSmsEnabled,
-            config.masterEnabled,
-            stringResource(R.string.capture_sms_hint)
-        ) {
-            model.sms(it)
-            if (it && !status.sms) request()
+        CaptureSwitch(CaptureOption.SMS, config.bankSmsEnabled, config.masterEnabled) {
+            model.request(CaptureOption.SMS, it)
         }
         if (config.masterEnabled && config.bankSmsEnabled && !status.sms) {
             Warning(R.string.capture_no_sms) {
@@ -193,13 +216,8 @@ private fun AlertCard(
     val context = LocalContext.current
     SectionTitle(R.string.capture_alert_group)
     SettingsCard {
-        SettingSwitchRow(
-            R.string.capture_alert,
-            config.captureAlertEnabled,
-            config.masterEnabled,
-            stringResource(R.string.capture_alert_hint)
-        ) {
-            model.alert(it)
+        CaptureSwitch(CaptureOption.ALERT, config.captureAlertEnabled, config.masterEnabled) {
+            model.toggle(CaptureOption.ALERT, it)
             if (it && !status.post) request()
         }
         if (config.masterEnabled && config.captureAlertEnabled && !status.alerts) {
@@ -258,7 +276,7 @@ private fun Context.requestBatteryExemption() {
 }
 
 @Composable
-private fun StatusCard(status: CaptureStatus, keepAlive: Boolean) {
+private fun StatusCard(status: CaptureStatus, config: AutoCaptureConfig) {
     val context = LocalContext.current
     SectionTitle(R.string.capture_check)
     SettingsCard {
@@ -266,6 +284,8 @@ private fun StatusCard(status: CaptureStatus, keepAlive: Boolean) {
             val checks = listOf(
                 R.string.capture_access to status.access,
                 R.string.capture_connection to status.connected,
+                R.string.capture_page_access to status.accessibilityAccess,
+                R.string.capture_page_connection to status.accessibilityConnected,
                 R.string.capture_sms_permission to status.sms,
                 R.string.capture_post to status.post,
                 R.string.capture_system to status.notifications,
@@ -283,7 +303,12 @@ private fun StatusCard(status: CaptureStatus, keepAlive: Boolean) {
                 )
             }
         }
-        if (keepAlive && !status.ignoringBattery) {
+        if (config.masterEnabled && config.accessibilityEnabled && !status.pages) {
+            TextButton(onClick = { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }) {
+                Text(stringResource(R.string.capture_page_settings))
+            }
+        }
+        if (config.shouldKeepAlive && !status.ignoringBattery) {
             Text(
                 stringResource(R.string.capture_battery_hint),
                 Modifier.padding(horizontal = 16.dp)

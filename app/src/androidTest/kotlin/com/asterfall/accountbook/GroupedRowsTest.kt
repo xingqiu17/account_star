@@ -28,6 +28,7 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.usecase.ledger.ExpenseSearch
 import com.asterfall.accountbook.domain.usecase.ledger.MonthlyLedger
 import com.asterfall.accountbook.feature.ledger.LedgerList
+import com.asterfall.accountbook.feature.ledger.LedgerRowActions
 import com.asterfall.accountbook.feature.ledger.MonthFeed
 import com.asterfall.accountbook.feature.search.Matches
 import com.asterfall.accountbook.feature.search.SearchFeed
@@ -133,7 +134,8 @@ class GroupedRowsTest(private val search: Boolean) {
                     Column { Matches(feed, {}, {}) { clicked = it } }
                 } else {
                     val feed = remember { MonthFeed(YearMonth.from(date), month, scope) }
-                    LedgerList(feed, date.plusDays(1), { clicked = it }, {}, {})
+                    val actions = LedgerRowActions({ clicked = it }, {})
+                    LedgerList(feed, date.plusDays(1), actions, {}, {})
                 }
             }
         }

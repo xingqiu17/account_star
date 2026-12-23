@@ -12,7 +12,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridScope
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -44,15 +46,24 @@ internal fun categoryGridColumns(availableWidthDp: Float, fontScale: Float): Int
         .coerceIn(MIN_COLUMNS, MAX_COLUMNS)
 
 @Composable
-internal fun CategoryGrid(modifier: Modifier = Modifier, content: LazyGridScope.() -> Unit) {
+internal fun CategoryGrid(
+    modifier: Modifier = Modifier,
+    state: LazyGridState = rememberLazyGridState(),
+    gridModifier: Modifier = Modifier,
+    overlay: @Composable () -> Unit = {},
+    content: LazyGridScope.() -> Unit
+) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
         val columns = categoryGridColumns(maxWidth.value, LocalDensity.current.fontScale)
         LazyVerticalGrid(
             GridCells.Fixed(columns),
+            modifier = gridModifier,
+            state = state,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             content = content
         )
+        overlay()
     }
 }
 

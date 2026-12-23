@@ -11,10 +11,10 @@ import com.asterfall.accountbook.domain.repository.LedgerSessionEvent
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.MonthlyLedger
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.time.LocalDate
 import java.time.YearMonth
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +60,8 @@ internal class LedgerViewModel @Inject constructor(
     private val categories: CategoryRepository,
     private val access: LedgerAccess,
     private val observe: ObserveMonthlyLedgerUseCase,
-    private val calendar: LedgerCalendar
+    private val calendar: LedgerCalendar,
+    private val delete: DeleteTransactionUseCase
 ) : ViewModel() {
     val startup = MutableStateFlow<Startup>(Startup.Loading)
     val today = MutableStateFlow(calendar.today())
@@ -73,6 +74,8 @@ internal class LedgerViewModel @Inject constructor(
     private var sessionEpoch = 0L
     private var monthJob: Job? = null
     private var sessionJob: Job? = null
+    private var deleting: Job? = null
+    val deletion = MutableStateFlow<AppResult<Unit>?>(null)
 
     init {
         open()
@@ -88,6 +91,7 @@ internal class LedgerViewModel @Inject constructor(
     fun open() {
         sessionJob?.cancel()
         clearCategories()
+        deletion.value = null
         startup.value = Startup.Loading
         sessionJob = viewModelScope.launch {
             when (val result = access.open()) {
@@ -123,6 +127,7 @@ internal class LedgerViewModel @Inject constructor(
                     monthJob?.cancel()
                     feed.value = null
                     notice.value = null
+                    deletion.value = null
                     selected = YearMonth.from(calendar.today())
                     sessionEpoch++
                     handle = event.newHandle
@@ -161,6 +166,15 @@ internal class LedgerViewModel @Inject constructor(
                 feed.value = MonthFeed(month, observe(handle, month), this)
                 awaitCancellation()
             }
+        }
+    }
+
+    fun remove(handle: LedgerHandle, id: Long) {
+        val ready = startup.value as? Startup.Ready ?: return
+        if (ready.handle !== handle || handle.isReplaced || deleting?.isActive == true) return
+        deleting = viewModelScope.launch {
+            val result = delete(handle, id)
+            if (startup.value === ready && !handle.isReplaced) deletion.value = result
         }
     }
 

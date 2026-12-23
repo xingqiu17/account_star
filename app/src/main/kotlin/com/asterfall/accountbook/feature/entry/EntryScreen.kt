@@ -66,7 +66,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
@@ -80,6 +79,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.ui.component.TypeSwitch
 import com.asterfall.accountbook.ui.component.dateLabel
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
@@ -177,9 +177,6 @@ private fun EntryBar(
     remove: () -> Unit,
     select: (TransactionType) -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(20.dp)
-    val track = LocalAccountBookColors.current.mutedSurface
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -188,26 +185,8 @@ private fun EntryBar(
         IconButton(onClick = back, enabled = !state.locked) {
             Icon(painterResource(R.drawable.ic_action_back), stringResource(R.string.back))
         }
-        Row(Modifier.background(track, shape).padding(3.dp)) {
-            TransactionType.entries.forEach { type ->
-                val active = state.draft.type == type
-                val expense = type == TransactionType.EXPENSE
-                val label = if (expense) R.string.expense else R.string.income
-                Surface(
-                    onClick = { select(type) },
-                    enabled = !state.locked,
-                    modifier = Modifier.semantics { selected = active },
-                    shape = shape,
-                    color = if (active) colors.primary else track
-                ) {
-                    Text(
-                        stringResource(label),
-                        Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
-                        color = if (active) colors.onPrimary else colors.onSurface,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                    )
-                }
-            }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            TypeSwitch(state.draft.type, !state.locked, select)
         }
         Box(Modifier.size(48.dp)) {
             if (state.original != null) DeleteMenu(!state.locked, remove)

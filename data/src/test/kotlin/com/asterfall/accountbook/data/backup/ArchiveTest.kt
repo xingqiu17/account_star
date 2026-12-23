@@ -26,7 +26,7 @@ class ArchiveTest {
     private val input = object : BookSource {
         override fun categories(accept: (CategoryEntity) -> Unit) {
             val expense = CategoryEntity(3, TransactionType.EXPENSE, "餐饮", "餐饮", "meal", true, true)
-            accept(expense)
+            accept(expense.copy(sortOrder = 9))
             accept(expense.copy(id = 1, name = "停用", isEnabled = false))
             accept(expense.copy(id = 2, type = TransactionType.INCOME))
         }
@@ -61,6 +61,37 @@ class ArchiveTest {
     private fun hash(text: String) = MessageDigest.getInstance("SHA-256").apply {
         update(text.toByteArray())
     }.hex()
+
+    @Test
+    fun v2PreservesOrderAndV1RanksByPresetThenIdNotFilePosition() {
+        val good = entries()
+        val rows = good.getValue(CATEGORIES)
+        val manifest = good.getValue(MANIFEST)
+        fun orders(version: Int, categories: String): Map<Long, Int> {
+            val header = manifest.replace("formatVersion\":2", "formatVersion\":$version")
+                .replace(hash(rows), hash(categories))
+            val file = zip(good + mapOf(MANIFEST to header, CATEGORIES to categories))
+            val result = mutableMapOf<Long, Int>()
+            readArchive(
+                file,
+                day,
+                object : BookSink {
+                    override fun category(row: CategoryEntity) {
+                        result[row.id] = row.sortOrder
+                    }
+                    override fun transaction(row: TransactionEntity) = Unit
+                }
+            )
+            return result
+        }
+        val legacy = rows.replace(Regex(",\"sortOrder\":[0-9]+"), "")
+        assertEquals(9, orders(2, rows)[3L])
+        assertEquals(mapOf(1L to 0, 2L to 0, 3L to 1), orders(1, legacy))
+        assertThrows(IllegalArgumentException::class.java) { orders(1, rows) }
+        assertThrows(IllegalArgumentException::class.java) { orders(2, legacy) }
+        val invalid = rows.replace("sortOrder\":9", "sortOrder\":-1")
+        assertThrows(IllegalArgumentException::class.java) { orders(2, invalid) }
+    }
 
     @Test
     fun preservesRawNamesLargeIntegersAndDisabledReferences() {
@@ -224,7 +255,7 @@ class ArchiveTest {
         val manifest = good.getValue(MANIFEST)
         val invalid = listOf(
             manifest.replace("expenseCount\":1", "expenseCount\":2"),
-            manifest.replace("formatVersion\":1", "formatVersion\":2"),
+            manifest.replace("formatVersion\":2", "formatVersion\":3"),
             manifest.replace("accountbook", "unknown"),
             manifest.replaceFirst("{", "{\"formatVersion\":1,")
         )

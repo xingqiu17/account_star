@@ -33,17 +33,58 @@ class AutoCaptureViewModelTest {
     @After
     fun teardown() = Dispatchers.resetMain()
 
+    private fun enable(option: CaptureOption) {
+        model.request(option, true)
+        model.accept()
+    }
+
+    @Test
+    fun riskSourcesRequireConfirmationAndCancelDoesNotPersist() {
+        model.master(true)
+        listOf(CaptureOption.LISTENER, CaptureOption.SMS, CaptureOption.PAGES).forEach {
+            val before = config
+            model.request(it, true)
+            assertEquals(it, model.pending.value)
+            assertEquals(before, config)
+            model.pending.value = null
+            model.accept()
+            assertEquals(before, config)
+            enable(it)
+            assertFalse(before == config)
+            model.request(it, false)
+            assertEquals(before, config)
+        }
+    }
+
+    @Test
+    fun pagesNeedAccessConnectionAndAnEnabledProvider() {
+        model.master(true)
+        enable(CaptureOption.PAGES)
+        val status = denied.copy(accessibilityAccess = true, accessibilityConnected = true)
+        assertFalse(status.ready(config))
+        model.toggle(CaptureOption.WECHAT_PAGE, true)
+        assertFalse(status.copy(accessibilityAccess = false).ready(config))
+        assertFalse(status.copy(accessibilityConnected = false).ready(config))
+        assertTrue(status.ready(config))
+        model.toggle(CaptureOption.WECHAT_PAGE, false)
+        model.toggle(CaptureOption.ALIPAY_PAGE, true)
+        assertTrue(status.ready(config))
+        model.master(false)
+        assertFalse(status.ready(config))
+        assertTrue(config.alipayAccessibilityEnabled)
+    }
+
     @Test
     fun disablingAnySwitchCancelsKeepAliveImmediately() {
         model.master(true)
-        model.listener(true)
-        model.keepAlive(true)
+        enable(CaptureOption.LISTENER)
+        model.toggle(CaptureOption.KEEP_ALIVE, true)
         assertTrue(config.keepAliveEnabled)
         model.master(false)
         model.master(true)
-        model.listener(false)
-        model.listener(true)
-        model.keepAlive(false)
+        model.request(CaptureOption.LISTENER, false)
+        enable(CaptureOption.LISTENER)
+        model.toggle(CaptureOption.KEEP_ALIVE, false)
         assertFalse(config.keepAliveEnabled)
         assertEquals(listOf(false, false, true, false, true, false, true, false), scheduled)
     }
@@ -52,12 +93,12 @@ class AutoCaptureViewModelTest {
     fun masterPreservesAllSourcesAndAlerts() {
         assertEquals(AutoCaptureConfig(), config)
         model.master(true)
-        model.listener(true)
-        model.wechat(true)
-        model.alipay(true)
-        model.bankApp(true)
-        model.sms(true)
-        model.alert(true)
+        enable(CaptureOption.LISTENER)
+        model.toggle(CaptureOption.WECHAT, true)
+        model.toggle(CaptureOption.ALIPAY, true)
+        model.toggle(CaptureOption.BANK_APP, true)
+        enable(CaptureOption.SMS)
+        model.toggle(CaptureOption.ALERT, true)
         model.bank(bank, true)
         model.sender("123", true)
         val all =
@@ -73,7 +114,7 @@ class AutoCaptureViewModelTest {
     fun smsRequiresPermissionAndSelectedSource() {
         val granted = denied.copy(sms = true)
         model.master(true)
-        model.sms(true)
+        enable(CaptureOption.SMS)
         listOf("12", "123456789012345678901", "1a3", " 123").forEach { model.sender(it, true) }
         model.bank("unknown", true)
         assertTrue(config.missingBanks)
@@ -93,8 +134,8 @@ class AutoCaptureViewModelTest {
     @Test
     fun accessConnectionAndNotificationPermissionAreIndependent() {
         model.master(true)
-        model.listener(true)
-        model.wechat(true)
+        enable(CaptureOption.LISTENER)
+        model.toggle(CaptureOption.WECHAT, true)
         val allowed = denied.copy(access = true)
         assertFalse(allowed.ready(config))
         assertTrue(allowed.copy(connected = true).ready(config))
@@ -105,6 +146,16 @@ class AutoCaptureViewModelTest {
 }
 
 private class Settings : AutoCaptureSettingsRepository {
+    override suspend fun setAccessibilityEnabled(enabled: Boolean) {
+        state.value = state.value.copy(accessibilityEnabled = enabled)
+    }
+    override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) {
+        state.value = state.value.copy(wechatAccessibilityEnabled = enabled)
+    }
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) {
+        state.value = state.value.copy(alipayAccessibilityEnabled = enabled)
+    }
+
     private val state = MutableStateFlow(AutoCaptureConfig())
     override fun observeConfig() = state
     override suspend fun currentConfig() = state.value
