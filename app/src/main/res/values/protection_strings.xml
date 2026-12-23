@@ -32,7 +32,6 @@
     <string name="spreadsheet_empty_name">缺少账目名称</string>
     <string name="spreadsheet_long_name">账目名称超过 100 个字符</string>
     <string name="spreadsheet_character">账目名称含不支持的字符</string>
-    <string name="spreadsheet_warning">仅作为新数据追加，不会覆盖原有账目；重复导入同一文件会新增重复记录。导入前会自动保存当前账本为唯一恢复点（覆盖上一次恢复点）。</string>
     <string name="spreadsheet_empty">没有有效记录可导入。</string>
     <string name="spreadsheet_append">确认追加</string>
     <string name="spreadsheet_imported">已新增收入 %1$d 笔、支出 %2$d 笔。</string>

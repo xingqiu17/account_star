@@ -2,6 +2,7 @@ package com.asterfall.accountbook.data.backup
 
 import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.LedgerSessionManager
+import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
@@ -9,8 +10,12 @@ import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
+import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsRepository
 import com.asterfall.accountbook.data.storage.OpenPlan
+import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.Money
+import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupNames
@@ -36,6 +41,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -106,13 +112,67 @@ class BookTransfersTest {
     private fun fixture(block: suspend (LedgerHandle) -> Unit) = runBlocking {
         try {
             val handle = access.open().success()
-            manager.changed = copies::onLedgerChanged
+            manager.changed = { id, revision ->
+                scope.launch { copies.onLedgerChanged(id, revision) }
+            }
             copies.activate(handle)
             block(handle)
         } finally {
             job.cancelAndJoin()
             manager.close()
+            manager.captureStore.close()
         }
+    }
+
+    private suspend fun capture(): AutoCaptureOutcome.Saved {
+        val settings = DataStoreAutoCaptureSettingsRepository(scope) {
+            File(temp.root, "auto_capture.preferences_pb")
+        }
+        settings.setMasterEnabled(true)
+        settings.setNotificationListenerEnabled(true)
+        settings.setWechatNotificationEnabled(true)
+        val repository = RoomAutoCaptureRepository(manager, settings, calendar)
+        val signal = RawCaptureSignal(
+            CaptureChannel.WECHAT_NOTIFICATION,
+            "com.tencent.mm",
+            "微信支付",
+            "你已向测试店付款￥1",
+            clock.millis()
+        )
+        return repository.ingest(signal) as AutoCaptureOutcome.Saved
+    }
+
+    @Test
+    fun captureInvalidatesPreviewAndReplacementClearsLocalHistory() = fixture { handle ->
+        csv("2026-12-19,餐饮,其他,-1\n2026-12-19,餐饮,测试店,-1")
+        val stale = sheets.previewImport(handle, "sheet").success()
+        val saved = capture()
+        val event = saved.captureEventId
+        val changed = AppResult.Failure(AppError.LEDGER_CHANGED)
+        assertEquals(changed, sheets.appendImport(handle, stale))
+        val db = handle.session.connection
+        assertTrue(db.versionInfo().recovery.isEmpty())
+        val fresh = sheets.previewImport(handle, "sheet").success()
+        assertEquals(1L, fresh.duplicateCount)
+        assertEquals(1L, sheets.appendImport(handle, fresh).success().expenseCount)
+        db.query("SELECT name FROM transactions ORDER BY id DESC LIMIT 1").use {
+            assertTrue(it.moveToFirst())
+            assertEquals("其他", it.getString(0))
+        }
+        val settings = DataStoreAutoCaptureSettingsRepository(scope) {
+            File(temp.root, "auto_capture.preferences_pb")
+        }
+        val repository = RoomAutoCaptureRepository(manager, settings, calendar)
+        val epoch = "${handle.session.id}|${db.versionInfo().recovery}"
+        assertTrue(manager.captureStore.find(epoch, event) != null)
+        assertEquals(
+            saved.transactionId,
+            repository.resolveEditableTransaction(event, saved.editToken)
+        )
+        replaceFrom(handle, null)
+        val replaced = "${handle.session.id}|${db.versionInfo().recovery}"
+        assertEquals(null, manager.captureStore.find(replaced, event))
+        assertEquals(null, repository.resolveEditableTransaction(event, saved.editToken))
     }
 
     @Test
@@ -134,8 +194,16 @@ class BookTransfersTest {
         db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=1")
         assertEquals("book.xlsx", sheets.exportXlsx(handle, "book.xlsx").success())
         val next = sheets.previewImport(handle, "book.xlsx").success()
-        assertEquals(0L, next.undefinedExpenseCount)
-        sheets.appendImport(handle, next).success()
+        assertEquals(0L, next.full.undefinedExpenseCount)
+        assertEquals(2L, next.duplicateCount)
+        val before = db.versionInfo()
+        assertEquals(
+            AppResult.Failure(AppError.INVALID_SPREADSHEET),
+            sheets.appendImport(handle, next)
+        )
+        assertEquals(before, db.versionInfo())
+        val full = sheets.previewImport(handle, "book.xlsx").success()
+        sheets.appendImport(handle, full, skipDuplicates = false).success()
         assertFalse(handle.isReplaced)
         assertEquals(4L, db.counts().expense)
         val sql = """SELECT t.name,c.is_enabled,t.created_at,t.updated_at FROM transactions t
@@ -216,7 +284,7 @@ class BookTransfersTest {
         val before = db.versionInfo()
         csv("2026-01-01,,第一,1\n2026-01-01,,第二,2")
         val pending = sheets.previewImport(handle, "sheet").success()
-        assertTrue(pending.willCreateUndefinedIncome)
+        assertTrue(pending.dedup.willCreateUndefinedIncome)
         db.execSQL(
             """CREATE TRIGGER reject_second BEFORE INSERT ON transactions WHEN NEW.name='第二'
                 BEGIN SELECT RAISE(ABORT,'test'); END"""
@@ -456,6 +524,7 @@ class BookTransfersTest {
         }
         transactions.add(old, entry).success()
         transfers.export(old, "source").success()
+        val event = capture().captureEventId
         access.close(old)
         val originals = listOf("", "-wal", "-shm", "-journal").map {
             File(store.database.path + it)
@@ -466,6 +535,7 @@ class BookTransfersTest {
         val preview = recovery.preview("source").success()
         assertEquals(40L, preview.source.counts.categories)
         recovery.recover(preview).success()
+        assertEquals(null, manager.captureStore.find("$oldId|", event))
         val saved = File(store.local, "quarantine").listFiles()!!.single()
         originals.forEach { assertEquals("fixture-${it.name}", File(saved, it.name).readText()) }
         val handle = access.open().success()

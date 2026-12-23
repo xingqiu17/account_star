@@ -22,27 +22,46 @@ internal class SpreadsheetReader(
     private val today: LocalDate = calendar.today()
     private val now = calendar.nowMillis()
 
-    suspend fun read(name: String, token: String): FrozenSheet {
+    suspend fun read(
+        name: String,
+        token: String,
+        matches: suspend (String, String) -> SheetMatches = { _, _ -> SheetMatches() }
+    ): FrozenSheet {
         bounded(source.length() <= MAX_ARCHIVE)
         val context = currentCoroutineContext()
+        val raw = File.createTempFile("rows", null, target.parentFile)
+        try {
+            val stage = decode(context, raw)
+            val existing = if (stage.count == 0L) {
+                SheetMatches()
+            } else {
+                matches(stage.minDate, stage.maxDate)
+            }
+            existing.stage(raw, target, stage, context)
+            return stage.freeze(target, name, token, snapshot)
+        } finally {
+            raw.delete()
+        }
+    }
+
+    private fun decode(context: CoroutineContext, raw: File): SpreadsheetStage {
         val xlsx = source.length() >= Int.SIZE_BYTES && DataInputStream(source.inputStream()).use {
             it.readInt() == ZIP_SIGNATURE
         }
-        val stage = if (xlsx) {
-            parse(context, null)
+        return if (xlsx) {
+            parse(context, raw, null)
         } else {
             try {
-                parse(context, Charsets.UTF_8)
+                parse(context, raw, Charsets.UTF_8)
             } catch (_: CharacterCodingException) {
                 // 重开输出文件和解析器，丢弃此前写入的行、统计和异常样本。
-                parse(context, Charset.forName("GB18030"))
+                parse(context, raw, Charset.forName("GB18030"))
             }
         }
-        return stage.freeze(target, name, token, snapshot)
     }
 
-    private fun parse(context: CoroutineContext, charset: Charset?): SpreadsheetStage =
-        DataOutputStream(target.outputStream().buffered()).use { output ->
+    private fun parse(context: CoroutineContext, raw: File, charset: Charset?): SpreadsheetStage =
+        DataOutputStream(raw.outputStream().buffered()).use { output ->
             val stage = SpreadsheetStage(output, now)
             val parser = SpreadsheetParser(today, snapshot.categories, stage)
             val accept: SheetRow = { number, cells, date1904 ->

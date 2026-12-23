@@ -1,5 +1,6 @@
 package com.asterfall.accountbook
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.widget.Toast
@@ -7,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -16,6 +18,8 @@ import androidx.lifecycle.lifecycleScope
 import com.asterfall.accountbook.domain.repository.SettingsRepository
 import com.asterfall.accountbook.domain.repository.ThemeMode
 import com.asterfall.accountbook.navigation.AppNavHost
+import com.asterfall.accountbook.navigation.PendingActions
+import com.asterfall.accountbook.navigation.pendingAction
 import com.asterfall.accountbook.ui.theme.AccountBookTheme
 import dagger.hilt.android.AndroidEntryPoint
 import java.io.IOException
@@ -26,8 +30,21 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     @Inject lateinit var settings: SettingsRepository
 
+    private val actions by viewModels<PendingActions>()
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        accept(intent)
+    }
+
+    private fun accept(incoming: Intent) {
+        setIntent(Intent())
+        incoming.pendingAction()?.let(actions::enqueue)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) accept(intent) else setIntent(Intent())
         setContent {
             val themes = remember { settings.observeTheme() }
             val mode by themes.collectAsStateWithLifecycle(ThemeMode.SYSTEM)
@@ -44,7 +61,7 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(style, style)
             }
-            AccountBookTheme(dark) { AppNavHost(mode, ::applyThemeMode) }
+            AccountBookTheme(dark) { AppNavHost(mode, ::applyThemeMode, actions) }
         }
     }
 

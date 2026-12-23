@@ -51,19 +51,47 @@ internal suspend fun SupportSQLiteDatabase.sheetSnapshot(): SheetSnapshot {
     return SheetSnapshot(versionInfo(), categories, counts, source.transactionBytes())
 }
 
-internal fun LedgerSession.recheck(sheet: FrozenSheet, context: CoroutineContext) {
-    val db = connection
-    val version = db.versionInfo()
-    if (version.id != sheet.preview.ledgerId || version.revision != sheet.preview.revision) {
-        throw Rejected(AppError.LEDGER_CHANGED)
+internal suspend fun SupportSQLiteDatabase.sheetMatches(
+    expected: BookVersion,
+    start: String,
+    end: String
+): SheetMatches {
+    versionInfo().requireVersion(expected.id, expected.revision)
+    val context = currentCoroutineContext()
+    val matches = SheetMatches()
+    val sql = """SELECT t.transaction_date,c.type,t.amount_fen,t.normalized_name
+        FROM transactions t JOIN categories c ON c.id=t.category_id
+        WHERE t.transaction_date BETWEEN ? AND ?"""
+    query(sql, arrayOf(start, end)).use { rows ->
+        while (rows.moveToNext()) {
+            context.ensureActive()
+            var column = 0
+            matches.add(
+                rows.getString(column++),
+                TransactionType.valueOf(rows.getString(column++)),
+                rows.getLong(column++),
+                rows.getString(column)
+            )
+        }
     }
-    if (version.revision == Long.MAX_VALUE) throw Rejected(AppError.REVISION_LIMIT)
-    val counts = db.counts()
-    sheet.validate(counts, 0)
-    sheet.validate(counts, DatabaseSnapshot(db, context).transactionBytes())
+    return matches
 }
 
-private fun LedgerSession.undefined(type: TransactionType): Long = categoryIds.insert(this) { id ->
+internal fun BookVersion.requireVersion(ledgerId: String, expectedRevision: Long) {
+    if (id != ledgerId || revision != expectedRevision) throw Rejected(AppError.LEDGER_CHANGED)
+}
+
+internal fun LedgerSession.recheck(sheet: FrozenSheet, context: CoroutineContext, skip: Boolean) {
+    val db = connection
+    val version = db.versionInfo()
+    version.requireVersion(sheet.preview.ledgerId, sheet.preview.revision)
+    if (version.revision == Long.MAX_VALUE) throw Rejected(AppError.REVISION_LIMIT)
+    val counts = db.counts()
+    sheet.validate(counts, 0, skip)
+    sheet.validate(counts, DatabaseSnapshot(db, context).transactionBytes(), skip)
+}
+
+internal fun LedgerSession.undefined(type: TransactionType): Long = categoryIds.insert(this) { id ->
     val sql = """INSERT INTO categories(id,type,name,normalized_name,icon_key,is_preset,is_enabled)
         VALUES(NULLIF(?,0),?,?,?,?,1,0)"""
     connection.compileStatement(sql).use { stmt ->
@@ -97,8 +125,13 @@ private fun SupportSQLiteDatabase.batchIds(size: Int): LongArray? {
     return result
 }
 
-internal fun LedgerSession.insertSheet(sheet: FrozenSheet, base: Long, caller: CoroutineContext) {
-    val preview = sheet.preview
+internal fun LedgerSession.insertSheet(
+    sheet: FrozenSheet,
+    base: Long,
+    caller: CoroutineContext,
+    skip: Boolean
+) {
+    val preview = sheet.preview.summary(skip)
     val missing = buildMap {
         if (preview.willCreateUndefinedIncome) {
             put(
@@ -122,7 +155,7 @@ internal fun LedgerSession.insertSheet(sheet: FrozenSheet, base: Long, caller: C
         "INSERT INTO transactions($columns,id) VALUES(?,?,?,?,?,?,?,?)"
     }
     connection.compileStatement(sql).use { stmt ->
-        sheet.rows { index, row ->
+        sheet.rows(skip) { index, row ->
             caller.ensureActive()
             var slot = 1
             stmt.bindLong(slot++, row.categoryId.takeIf { it != 0L } ?: missing.getValue(row.type))

@@ -253,6 +253,23 @@
 - 新增 6 项 JVM 测试：位移、速度临界值，触摸与滚动位置限制及取消归零，密度换算与 fling 去重，以及两项手势阻塞回归。BLOCK-01：固定坐标速度 500 dp/s、移动层回调 1179 dp/s 时，40 dp 短拉回弹。BLOCK-02：下拉 56 dp 收起后保持偏移，忽略取消和重复结算，重新展开归零。更新锁定优先级、名称回金额、面板收起后有修改也直接退出的断言。
 - 未执行设备仪器测试和截图验收。待用隔离账本核对：三处网格单行与长名称、把手点击与跟手下拉、内容回顶后下拉、回弹及重开、横屏短屏整页滚动、名称输入法关闭后金额光标、顶栏直接退出与删除确认；明暗主题页头接缝、窄屏和大字汇总、图表纯色顶栏及 1 秒过拉切月。
 
+### 2026-12-23 · V1.3.0（versionCode 8）离线全量回归与 Release R8
+
+- 独立缓存执行 `powershell -ExecutionPolicy Bypass -File scripts/Verify-Offline.ps1 -Scope All`，最终通过（1 分 35 秒，179 项执行）。首轮发现通知权限 API 判断和旧表格文案两条 Lint 警告，修复后全量重跑。app、data Debug Lint XML 均为 0 错误、0 警告，ktlintCheck、detekt 通过。Debug APK 及 app、data 两份 AndroidTest APK 构建通过。
+
+| JVM XML | 通过 | 跳过 | 失败 | 错误 |
+| --- | ---: | ---: | ---: | ---: |
+| domain | 51 | 0 | 0 | 0 |
+| data | 74 | 0 | 0 | 0 |
+| app | 74 | 0 | 0 | 0 |
+| 合计 | 199 | 0 | 0 | 0 |
+
+- `gradlew.bat --offline --no-daemon :app:assembleRelease --continue` 通过（1 分 7 秒，23 项执行、69 项最新）。`minifyReleaseWithR8` 实际执行，生成未签名 APK。Gradle `SKIPPED` / `NO-SOURCE`：All 4 / 20、Release 3 / 8，不计入 JVM 跳过。
+- **R8 静态核对**：AAPT 规则与 R8 seeds 保留通知监听服务、短信和撤销接收器及其无参构造器。对照 mapping 与 Release DEX，三个组件原名存在，Hilt 单例仍实现混淆后的 `CaptureDependencies`，两仓储与消息解析器均存在，去重决策可在映射中追踪。未追加 keep 规则。
+- **权限核对**：Debug、Release 合并清单及 `aapt2` 读取的 APK 均为 1.3.0（8）。申请项仅 `RECEIVE_SMS`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED` 和各包自有动态接收器签名权限；无 `INTERNET`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`READ_SMS` 或无障碍服务。监听服务与短信接收器分别受 `BIND_NOTIFICATION_LISTENER_SERVICE`、`BROADCAST_SMS` 保护，撤销接收器不导出。
+
+**真机待测（未执行，不计入上述通过数）**：使用隔离账本运行两份 connected 测试；在 Android 12、13+ 及优化构建上验证默认关闭、授权拒绝与撤权、服务重连、长短信拼接、跨源防重、静默入账、提醒编辑和安全撤销。核对分享冷启动与已有草稿、旋转不重复、双模式导入与预览后账本变化、同签名升级和备份隔离，并复核大字号、明暗主题和 TalkBack。
+
 ### T01～T11 核查范围
 
 | 场景 | 本机证据 | 仍需设备核对 |

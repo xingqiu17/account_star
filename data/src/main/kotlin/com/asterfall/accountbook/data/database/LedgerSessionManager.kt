@@ -54,6 +54,10 @@ class LedgerSessionManager internal constructor(
         )
     }
 
+    internal val captureStore by lazy {
+        val directory = testStore?.local?.parentFile ?: context.noBackupFilesDir
+        AutoCaptureStore(context, File(directory, "auto_capture.db"))
+    }
     private val gate = Mutex()
     private val opener by lazy { LedgerOpener(context, store) }
 
@@ -105,6 +109,7 @@ class LedgerSessionManager internal constructor(
                 }
                 active = next
                 session.replacement.value = RoomHandle(next)
+                captureStore.afterReplacement()
             }
         } finally {
             val retired = if (active === next) session else next
@@ -131,7 +136,9 @@ class LedgerSessionManager internal constructor(
 
                     is OpenPlan.Existing -> publish(plan.id, plan.pending)
 
-                    is OpenPlan.Switching -> opener.finish(plan)
+                    is OpenPlan.Switching -> opener.finish(plan).also {
+                        captureStore.afterReplacement()
+                    }
                 }.also { active = it }
             } catch (failure: IOException) {
                 throw LedgerFault(LedgerProblem.UNAVAILABLE, failure)

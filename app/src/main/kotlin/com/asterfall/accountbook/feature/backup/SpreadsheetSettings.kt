@@ -8,6 +8,7 @@ import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.repository.SpreadsheetIssueReason
 import com.asterfall.accountbook.domain.repository.SpreadsheetPreview
 import com.asterfall.accountbook.domain.rule.AmountRules
+import com.asterfall.accountbook.feature.settings.SettingSwitchRow
 import com.asterfall.accountbook.ui.component.AccountBookDialog
 import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.component.DialogInfoCard
@@ -22,24 +23,39 @@ internal fun ConfirmExcelExport(counts: BookCounts, cancel: () -> Unit, choose: 
 }
 
 @Composable
-internal fun ConfirmSpreadsheetImport(preview: SpreadsheetPreview, model: ProtectionViewModel) {
+internal fun ConfirmSpreadsheetImport(
+    preview: SpreadsheetPreview,
+    skipDuplicates: Boolean,
+    model: ProtectionViewModel
+) {
+    val summary = preview.summary(skipDuplicates)
     AccountBookDialog(
         dismiss = model::dismiss,
         title = stringResource(R.string.spreadsheet_import),
         confirm = DialogAction(
             R.string.spreadsheet_append,
-            enabled = preview.validCount > 0,
+            enabled = summary.validCount > 0,
             click = model::confirmSpreadsheet
         )
     ) {
         Text(stringResource(R.string.spreadsheet_file, preview.fileName))
-        val income = AmountRules.display(preview.incomeTotalFen)
-        val expense = AmountRules.display(preview.expenseTotalFen)
+        SettingSwitchRow(
+            R.string.sheet_skip,
+            skipDuplicates,
+            preview.canImportFull,
+            stringResource(R.string.sheet_skip_hint),
+            model::setSkipDuplicates
+        )
+        if (!preview.canImportFull) Text(stringResource(R.string.sheet_capacity))
+        val duplicates = if (skipDuplicates) preview.duplicateCount else 0L
+        Text(stringResource(R.string.sheet_duplicates, duplicates))
+        val income = AmountRules.display(summary.incomeTotalFen)
+        val expense = AmountRules.display(summary.expenseTotalFen)
         DialogInfoCard {
-            Text(stringResource(R.string.spreadsheet_income, preview.incomeCount, income))
-            Text(stringResource(R.string.spreadsheet_expense, preview.expenseCount, expense))
+            Text(stringResource(R.string.spreadsheet_income, summary.incomeCount, income))
+            Text(stringResource(R.string.spreadsheet_expense, summary.expenseCount, expense))
         }
-        val undefined = preview.undefinedIncomeCount + preview.undefinedExpenseCount
+        val undefined = summary.undefinedIncomeCount + summary.undefinedExpenseCount
         if (undefined > 0) Text(stringResource(R.string.spreadsheet_undefined, undefined))
         if (preview.skippedCount > 0) {
             Text(stringResource(R.string.spreadsheet_skipped, preview.skippedCount))
@@ -48,8 +64,8 @@ internal fun ConfirmSpreadsheetImport(preview: SpreadsheetPreview, model: Protec
                 Text(stringResource(R.string.spreadsheet_issue, issue.rowNumber, reason))
             }
         }
-        Text(stringResource(R.string.spreadsheet_warning))
-        if (preview.validCount == 0L) Text(stringResource(R.string.spreadsheet_empty))
+        Text(stringResource(R.string.sheet_append_hint))
+        if (summary.validCount == 0L) Text(stringResource(R.string.spreadsheet_empty))
     }
 }
 

@@ -3,11 +3,15 @@ package com.asterfall.accountbook.di
 import android.content.Context
 import com.asterfall.accountbook.data.backup.LedgerProtection
 import com.asterfall.accountbook.data.database.LedgerSessionManager
+import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomStatisticsRepository
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
+import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsRepository
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
+import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
+import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.SettingsRepository
@@ -59,6 +63,21 @@ object ProtectionModule {
 @Module
 @InstallIn(SingletonComponent::class)
 object LedgerModule {
+    @Provides
+    @Singleton
+    fun captureSettings(@ApplicationContext context: Context): AutoCaptureSettingsRepository =
+        DataStoreAutoCaptureSettingsRepository(context)
+
+    @Provides
+    @Singleton
+    fun capture(
+        manager: LedgerSessionManager,
+        settings: AutoCaptureSettingsRepository,
+        calendar: LedgerCalendar,
+        protection: LedgerProtection
+    ): AutoCaptureRepository =
+        RoomAutoCaptureRepository(manager, settings, calendar, protection::syncBackground)
+
     @Provides
     fun clock(): Clock = Clock.systemUTC()
 
