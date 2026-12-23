@@ -10,6 +10,11 @@
     <string name="capture_failed">设置未保存，请重试。</string>
     <string name="capture_sources">支付与银行通知</string>
     <string name="capture_listener">通知栏监听</string>
+    <string name="capture_keep_alive">后台自动重连保活</string>
+    <string name="capture_keep_alive_hint">清理任务栏或重启后，在后台静默尝试恢复监听，不显示常驻通知。</string>
+    <string name="capture_battery">电池优化白名单</string>
+    <string name="capture_battery_hint">电池优化可能延迟重连。可在系统中允许记账星不受电池优化限制。</string>
+    <string name="capture_battery_action">关闭电池优化</string>
     <string name="capture_privacy">允许通知使用权后，仅在本机识别所选来源，不保存通知原文。</string>
     <string name="capture_disconnected">监听服务未连接，请在系统设置中重新开启通知使用权。</string>
     <string name="capture_no_access">尚未授予通知使用权，无法识别支付通知。</string>

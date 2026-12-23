@@ -74,7 +74,7 @@ internal fun PanelHandle(drag: PanelDrag?, collapse: () -> Unit) {
     val label = stringResource(R.string.collapse_entry_panel)
     HorizontalDivider(thickness = 1.dp, color = warm.divider)
     Box(
-        Modifier.fillMaxWidth().height(24.dp)
+        Modifier.fillMaxWidth().height(18.dp)
             .semantics { contentDescription = label }
             .draggable(
                 state = rememberDraggableState { drag?.move(it) },

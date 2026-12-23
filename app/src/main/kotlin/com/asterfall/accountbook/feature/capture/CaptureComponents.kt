@@ -63,6 +63,17 @@ class BillNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         connected.value = false
+        recoverListener()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        recoverListener()
+    }
+
+    private fun recoverListener() {
+        val context = applicationContext
+        captureScope.launch { CaptureKeepAlive.recover(context) }
     }
 
     override fun onDestroy() {

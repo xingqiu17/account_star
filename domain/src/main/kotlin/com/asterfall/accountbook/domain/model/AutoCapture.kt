@@ -22,8 +22,11 @@ data class AutoCaptureConfig(
     val bankSmsEnabled: Boolean = false,
     val selectedBankCodes: Set<String> = emptySet(),
     val customSmsSenders: Set<String> = emptySet(),
-    val captureAlertEnabled: Boolean = false
-)
+    val captureAlertEnabled: Boolean = false,
+    val keepAliveEnabled: Boolean = false
+) {
+    val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
+}
 
 data class BankPreset(
     val code: String,

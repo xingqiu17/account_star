@@ -19,6 +19,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class AutoCaptureViewModelTest {
     private lateinit var model: AutoCaptureViewModel
+    private val scheduled = mutableListOf<Boolean>()
     private val config get() = model.config.value
     private val bank = BankCatalog.presets.first().code
     private val denied = CaptureStatus(false, false, false, false, false)
@@ -26,11 +27,26 @@ class AutoCaptureViewModelTest {
     @Before
     fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        model = AutoCaptureViewModel(Settings())
+        model = AutoCaptureViewModel(Settings()) { scheduled.add(it.shouldKeepAlive) }
     }
 
     @After
     fun teardown() = Dispatchers.resetMain()
+
+    @Test
+    fun disablingAnySwitchCancelsKeepAliveImmediately() {
+        model.master(true)
+        model.listener(true)
+        model.keepAlive(true)
+        assertTrue(config.keepAliveEnabled)
+        model.master(false)
+        model.master(true)
+        model.listener(false)
+        model.listener(true)
+        model.keepAlive(false)
+        assertFalse(config.keepAliveEnabled)
+        assertEquals(listOf(false, false, true, false, true, false, true, false), scheduled)
+    }
 
     @Test
     fun masterPreservesAllSourcesAndAlerts() {
@@ -98,6 +114,10 @@ private class Settings : AutoCaptureSettingsRepository {
 
     override suspend fun setNotificationListenerEnabled(enabled: Boolean) {
         state.value = state.value.copy(notificationListenerEnabled = enabled)
+    }
+
+    override suspend fun setKeepAliveEnabled(enabled: Boolean) {
+        state.value = state.value.copy(keepAliveEnabled = enabled)
     }
 
     override suspend fun setWechatNotificationEnabled(enabled: Boolean) {
