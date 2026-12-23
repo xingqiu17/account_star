@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -23,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -32,8 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -187,27 +182,19 @@ internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
 
 @Composable
 private fun SummaryMetrics(total: LedgerTotals) {
-    val dark = headerColor.luminance() < 0.5f
-    val fill = if (dark) Color.Black.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.24f)
-    val divider = headerInk.copy(alpha = 0.16f)
     val income = AmountRules.display(total.incomeFen)
     val balance = AmountRules.display(total.balanceFen)
-    BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(top = 12.dp)
-            .background(fill, RoundedCornerShape(14.dp)).padding(12.dp)
-    ) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f ||
             maxOf(income.length, balance.length) > 12
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column {
                 Metric(R.string.income, income)
-                HorizontalDivider(thickness = 1.dp, color = divider)
                 Metric(R.string.balance, balance)
             }
         } else {
-            Row(Modifier.height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
+            Row {
                 Box(Modifier.weight(1f)) { Metric(R.string.income, income) }
-                VerticalDivider(thickness = 1.dp, color = divider)
                 Box(Modifier.weight(1f)) { Metric(R.string.balance, balance) }
             }
         }

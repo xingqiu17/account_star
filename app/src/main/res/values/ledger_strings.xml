@@ -69,10 +69,6 @@
     <string name="reset_today">回到今天</string>
     <string name="confirm">确定</string>
     <string name="cancel">取消</string>
-    <string name="keep">继续填写</string>
-    <string name="discard">放弃修改</string>
-    <string name="discard_title">放弃这笔账的修改？</string>
-    <string name="discard_message">尚未保存的内容会丢失。</string>
     <string name="row_spoken">%1$s，%2$s，%3$s，%4$s %5$s 元</string>
     <string name="currency_yuan">¥</string>
     <string name="symbol_dot">.</string>

@@ -83,7 +83,8 @@ internal fun isCompactEntryViewport(availableHeightDp: Float, panelOpen: Boolean
 
 @Composable
 internal fun EntryLayout(
-    panelOpen: Boolean,
+    state: EntryUiState,
+    collapse: () -> Unit,
     header: @Composable () -> Unit,
     grid: @Composable () -> Unit,
     panel: @Composable () -> Unit
@@ -92,12 +93,13 @@ internal fun EntryLayout(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
             .statusBarsPadding().navigationBarsPadding().imePadding()
     ) {
+        val panelOpen = state.panelOpen
         val compact = isCompactEntryViewport(maxHeight.value, panelOpen)
         val page = if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier
         Column(Modifier.fillMaxSize().then(page)) {
             header()
             BoxWithConstraints(if (compact) Modifier else Modifier.weight(1f)) {
-                val row = 66.dp + with(LocalDensity.current) { 36.sp.toDp() }
+                val row = 60.dp + with(LocalDensity.current) { 18.sp.toDp() }
                 val limit = if (compact) {
                     Modifier
                 } else {
@@ -112,7 +114,7 @@ internal fun EntryLayout(
                         enter = expandVertically(expandFrom = Alignment.Top),
                         exit = shrinkVertically(shrinkTowards = Alignment.Top)
                     ) {
-                        EntryPanelSurface(compact, panel)
+                        EntryPanelSurface(compact, panelOpen && !state.locked, collapse, panel)
                     }
                 }
             }
@@ -121,11 +123,27 @@ internal fun EntryLayout(
 }
 
 @Composable
-private fun EntryPanelSurface(compact: Boolean, panel: @Composable () -> Unit) {
-    val warm = LocalAccountBookColors.current
-    Surface(color = warm.card, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-        val scroll = if (compact) Modifier else Modifier.verticalScroll(rememberScrollState())
-        Column(scroll) { panel() }
+private fun EntryPanelSurface(
+    compact: Boolean,
+    enabled: Boolean,
+    collapse: () -> Unit,
+    panel: @Composable () -> Unit
+) {
+    val scroll = rememberScrollState()
+    val drag = rememberPanelDrag(enabled, scroll, collapse)
+    val active = drag.takeIf { enabled && !it.closing }
+    Box(Modifier.trackPanelTouch(active, compact)) {
+        Surface(
+            modifier = Modifier.panelOffset(drag),
+            color = LocalAccountBookColors.current.card,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            val content = if (compact) Modifier else Modifier.verticalScroll(scroll)
+            Column(content) {
+                PanelHandle(active, collapse)
+                panel()
+            }
+        }
     }
 }
 
@@ -215,7 +233,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     }
     val shape = RoundedCornerShape(12.dp)
     val border = BorderStroke(1.dp, LocalAccountBookColors.current.divider)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         keys.forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                 line.forEach { digit ->
@@ -223,7 +241,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
                         onClick = { press(digit) },
                         enabled = !locked,
                         shape = shape,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        modifier = Modifier.weight(1f).height(42.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = border
                     ) {
@@ -237,7 +255,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
                                 Text(
                                     digit,
                                     style = MaterialTheme.typography.titleLarge.tabularNumbers(),
-                                    fontSize = 22.sp,
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }

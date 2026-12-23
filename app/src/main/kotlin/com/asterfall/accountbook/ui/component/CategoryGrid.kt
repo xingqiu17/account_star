@@ -50,7 +50,7 @@ internal fun CategoryGrid(modifier: Modifier = Modifier, content: LazyGridScope.
         LazyVerticalGrid(
             GridCells.Fixed(columns),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             content = content
         )
     }
@@ -65,16 +65,15 @@ internal fun CategoryGridTile(
 ) {
     CategoryChoice(Modifier.alpha(if (category.isEnabled) 1f else 0.52f), active, click) {
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             CategoryIcon(category, 48.dp, 14.dp, 30.dp, disabled = !category.isEnabled)
             Text(
                 name,
                 fontSize = 14.sp,
                 lineHeight = 18.sp,
-                minLines = 2,
                 maxLines = 2,
                 textAlign = TextAlign.Center,
                 overflow = TextOverflow.Ellipsis
