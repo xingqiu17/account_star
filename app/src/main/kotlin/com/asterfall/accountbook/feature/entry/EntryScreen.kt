@@ -13,6 +13,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -59,6 +61,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -70,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -225,18 +229,15 @@ private fun AmountField(
     val warm = LocalAccountBookColors.current
     val shape = RoundedCornerShape(16.dp)
     val active = focused && !state.locked
-    val stroke = if (active) {
-        BorderStroke(1.5.dp, colors.primary)
-    } else {
-        BorderStroke(1.dp, warm.divider)
-    }
+    val stroke =
+        if (active) BorderStroke(1.5.dp, colors.primary) else BorderStroke(1.dp, warm.divider)
     fun paste() {
         val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
         clip?.getItemAt(0)?.text?.takeIf { it.isNotEmpty() }?.let { change(it.toString()) }
     }
     val label = stringResource(R.string.amount)
     Row(
-        Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 46.dp)
+        Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 42.dp)
             .background(warm.card, shape).semantics { contentDescription = label }
             .border(stroke, shape)
             .focusRequester(requester).onFocusChanged { focused = it.isFocused }
@@ -253,11 +254,24 @@ private fun AmountField(
                 onClick = focus,
                 onLongClickLabel = stringResource(R.string.paste),
                 onLongClick = ::paste
-            ).padding(horizontal = 14.dp, vertical = 6.dp),
+            ).padding(horizontal = 14.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(stringResource(R.string.currency_yuan), fontSize = 20.sp)
-        AmountText(state.draft.amount, active)
+        Box(Modifier.weight(1f)) { AmountText(state.draft.amount, active) }
+        if (state.draft.amount.isNotEmpty()) {
+            IconButton(
+                onClick = { change("") },
+                modifier = Modifier.size(34.dp),
+                enabled = !state.locked
+            ) {
+                Icon(
+                    painterResource(R.drawable.ic_action_clear_circle),
+                    stringResource(R.string.clear_amount),
+                    Modifier.size(20.dp)
+                )
+            }
+        }
     }
     FieldError(
         state.error,
@@ -321,9 +335,24 @@ private fun EntryInput.InputPanel(
         Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        NameField(state, this@InputPanel, model::name)
+        BoxWithConstraints(Modifier.fillMaxWidth().height(40.dp)) {
+            val dateWidth = maxWidth / 2
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.weight(1f)) { NameField(state, this@InputPanel, model::name) }
+                DateChip(state, route.today, pick, Modifier.widthIn(max = dateWidth))
+            }
+        }
+        FieldError(
+            state.error,
+            AppError.EMPTY_NAME to R.string.name_empty,
+            AppError.NAME_TOO_LONG to R.string.name_long,
+            AppError.INVALID_NAME_CHARACTER to R.string.name_invalid,
+            AppError.INVALID_DATE to R.string.date_invalid
+        )
         Suggestions(state, model::name)
-        DateRow(state, route.today, pick) { model.amount("") }
         // Compose 动画跟随系统时长缩放；退出不保留键盘，避免与输入法叠加。
         AnimatedVisibility(
             visible = !naming && !imeVisible,
@@ -356,7 +385,7 @@ private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { input.amount() }),
         decorationBox = { field ->
-            Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(40.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_action_note),
                     null,
@@ -365,7 +394,11 @@ private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -
                 )
                 Box(Modifier.weight(1f)) {
                     if (state.draft.name.isEmpty()) {
-                        Text(stringResource(R.string.name_hint), color = colors.onSurfaceVariant)
+                        Text(
+                            stringResource(R.string.name_hint),
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1
+                        )
                     }
                     field()
                 }
@@ -381,44 +414,37 @@ private fun NameField(state: EntryUiState, input: EntryInput, change: (String) -
             }
         }
     )
-    FieldError(
-        state.error,
-        AppError.EMPTY_NAME to R.string.name_empty,
-        AppError.NAME_TOO_LONG to R.string.name_long,
-        AppError.INVALID_NAME_CHARACTER to R.string.name_invalid
-    )
 }
 
 @Composable
-private fun DateRow(state: EntryUiState, today: LocalDate, pick: () -> Unit, clear: () -> Unit) {
-    val fill = LocalAccountBookColors.current.mutedSurface
-    val shape = RoundedCornerShape(16.dp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Surface(
-            onClick = pick,
-            modifier = Modifier.weight(1f, fill = false),
-            enabled = !state.locked,
-            color = fill,
-            shape = shape
+private fun DateChip(state: EntryUiState, today: LocalDate, pick: () -> Unit, modifier: Modifier) {
+    Surface(
+        onClick = pick,
+        modifier = modifier,
+        enabled = !state.locked,
+        color = LocalAccountBookColors.current.mutedSurface,
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(painterResource(R.drawable.ic_action_calendar), null, Modifier.size(18.dp))
-                Text(dateLabel(state.draft.date, today), fontSize = 14.sp)
-            }
-        }
-        Surface(onClick = clear, enabled = !state.locked, color = fill, shape = shape) {
-            Text(
-                stringResource(R.string.clear_amount),
-                Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                fontSize = 14.sp
+            Icon(painterResource(R.drawable.ic_action_calendar), null, Modifier.size(18.dp))
+            BasicText(
+                dateLabel(state.draft.date, today),
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(
+                    minFontSize = with(LocalDensity.current) { 9.dp.toSp() },
+                    maxFontSize = 14.sp
+                ),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 1.2.em
+                )
             )
         }
     }
-    FieldError(state.error, AppError.INVALID_DATE to R.string.date_invalid)
 }
 
 @Composable
@@ -442,7 +468,7 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier.fillMaxWidth().background(LocalAccountBookColors.current.card)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         val button = Modifier.weight(1f).height(44.dp)

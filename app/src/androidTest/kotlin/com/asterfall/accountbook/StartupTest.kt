@@ -1,6 +1,8 @@
 package com.asterfall.accountbook
 
 import android.Manifest
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -9,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.asterfall.accountbook.feature.capture.BankSmsReceiver
 import com.asterfall.accountbook.feature.capture.BillNotificationListenerService
+import com.asterfall.accountbook.feature.capture.CaptureBootReceiver
+import com.asterfall.accountbook.feature.capture.CaptureStatusChecker
 import com.asterfall.accountbook.feature.capture.CaptureUndoReceiver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,7 +43,10 @@ class StartupTest {
         assertTrue(permissions.intersect(forbidden).isEmpty())
         assertTrue(Manifest.permission.RECEIVE_SMS in permissions)
         assertTrue(Manifest.permission.POST_NOTIFICATIONS in permissions)
+        assertTrue(Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in permissions)
+        assertTrue(Manifest.permission.RECEIVE_BOOT_COMPLETED in permissions)
         val receivers = info.receivers.orEmpty()
+        assertTrue(receivers.single { it.name == CaptureBootReceiver::class.java.name }.exported)
         val sms = receivers.single { it.name == BankSmsReceiver::class.java.name }
         assertTrue(sms.exported)
         assertEquals(Manifest.permission.BROADCAST_SMS, sms.permission)
@@ -54,6 +61,22 @@ class StartupTest {
             it.name == BillNotificationListenerService::class.java.name
         }
         assertEquals(Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE, listener.permission)
+    }
+
+    @Test
+    fun missingOrDeniedPowerServiceOnlyDisablesBatteryExemption() {
+        val app = compose.activity.application
+        val expected = CaptureStatusChecker.read(app).copy(ignoringBattery = false)
+        for (denied in listOf(false, true)) {
+            val context = object : ContextWrapper(app) {
+                override fun getSystemService(name: String): Any? {
+                    if (name != Context.POWER_SERVICE) return super.getSystemService(name)
+                    if (denied) throw SecurityException()
+                    return null
+                }
+            }
+            assertEquals(expected, CaptureStatusChecker.read(context))
+        }
     }
 
     @Test

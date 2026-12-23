@@ -42,6 +42,17 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
     }
 
     @Test
+    fun keepAliveDefaultsOffAndPersistsAfterReopen() = runBlocking {
+        settings {
+            assertEquals(false, currentConfig().keepAliveEnabled)
+            setKeepAliveEnabled(true)
+        }
+        settings {
+            assertEquals(AutoCaptureConfig(keepAliveEnabled = true), currentConfig())
+        }
+    }
+
+    @Test
     fun masterDoesNotImplicitlyEnableAnyChannel() = runBlocking {
         settings {
             setMasterEnabled(true)

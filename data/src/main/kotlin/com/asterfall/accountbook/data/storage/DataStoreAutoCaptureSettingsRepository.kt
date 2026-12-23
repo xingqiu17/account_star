@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val banks = stringSetPreferencesKey("banks")
@@ -48,6 +47,7 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
 
     private val master = booleanPreferencesKey("master")
     private val listener = booleanPreferencesKey("listener")
+    private val keepAlive = booleanPreferencesKey("keep_alive")
     private val wechat = booleanPreferencesKey("wechat")
     private val alipay = booleanPreferencesKey("alipay")
     private val bankApp = booleanPreferencesKey("bank_app")
@@ -61,6 +61,7 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
         AutoCaptureConfig(
             masterEnabled = it[master] == true,
             notificationListenerEnabled = it[listener] == true,
+            keepAliveEnabled = it[keepAlive] == true,
             wechatNotificationEnabled = it[wechat] == true,
             alipayNotificationEnabled = it[alipay] == true,
             bankAppNotificationEnabled = it[bankApp] == true,
@@ -71,14 +72,13 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
         )
     }
 
-    override suspend fun currentConfig() = observeConfig().first()
-
     private suspend fun <T> set(key: Preferences.Key<T>, value: T) {
         store.edit { it[key] = value }
     }
 
     override suspend fun setMasterEnabled(enabled: Boolean) = set(master, enabled)
     override suspend fun setNotificationListenerEnabled(enabled: Boolean) = set(listener, enabled)
+    override suspend fun setKeepAliveEnabled(enabled: Boolean) = set(keepAlive, enabled)
     override suspend fun setWechatNotificationEnabled(enabled: Boolean) = set(wechat, enabled)
     override suspend fun setAlipayNotificationEnabled(enabled: Boolean) = set(alipay, enabled)
     override suspend fun setBankAppNotificationEnabled(enabled: Boolean) = set(bankApp, enabled)

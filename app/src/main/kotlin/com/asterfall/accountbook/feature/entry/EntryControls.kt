@@ -213,7 +213,7 @@ internal fun Suggestions(state: EntryUiState, apply: (String) -> Unit) {
                 color = LocalAccountBookColors.current.mutedSurface,
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Text(suggestion, Modifier.padding(12.dp, 6.dp), maxLines = 1)
+                Text(suggestion, Modifier.padding(10.dp, 4.dp), maxLines = 1)
             }
         }
     }
@@ -224,24 +224,22 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     val point = stringResource(R.string.symbol_dot)
     val density = LocalDensity.current
     val size = LocalWindowInfo.current.containerSize
-    val compact = size.height / density.density < 700 || density.fontScale > 1.4f
-    val width = size.width / density.density
-    val columns = if (compact && width >= 317) 6 else 3
-    val gap = if (compact && width < 342) 1.dp else 6.dp
+    val metrics = amountKeyboardMetrics(size.height / density.density, size.width / density.density)
+    val columns = metrics.columns
     val keys = remember(point, columns) {
         ((1..9).map { it.toString() } + listOf(point, "0", "")).chunked(columns)
     }
     val shape = RoundedCornerShape(12.dp)
     val border = BorderStroke(1.dp, LocalAccountBookColors.current.divider)
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(metrics.rowGapDp.dp)) {
         keys.forEach { line ->
-            Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(metrics.colGapDp.dp)) {
                 line.forEach { digit ->
                     Surface(
                         onClick = { press(digit) },
                         enabled = !locked,
                         shape = shape,
-                        modifier = Modifier.weight(1f).height(42.dp),
+                        modifier = Modifier.weight(1f).height(metrics.keyHeightDp.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = border
                     ) {
@@ -255,7 +253,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
                                 Text(
                                     digit,
                                     style = MaterialTheme.typography.titleLarge.tabularNumbers(),
-                                    fontSize = 20.sp,
+                                    fontSize = metrics.fontSp.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                             }

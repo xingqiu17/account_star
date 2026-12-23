@@ -778,6 +778,7 @@ flowchart TD
 - **保护边界**。主库无独立加密，备份未设密码，应用锁延后。应用不主动联网，系统备份按 Q52 允许迁移账本并隔离本机状态。备份导出提示应说明文件可被获得者读取。
 - **清单核查（Q74）**。保持 0 `INTERNET`，移除 `ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`，不申请 `READ_SMS`，不接入无障碍服务。不请求通讯录、定位、相机、麦克风、悬浮窗或所有文件访问权限。文件访问限系统选择器或分享方授予的文件、目录。核查 WorkManager 合并项并验证离线调度。
 - **v1.3.0 变更原因**。为离线识别用户选定的动账消息及提供撤销入口，仅按用户开启的功能引导授权。通知监听服务由 `BIND_NOTIFICATION_LISTENER_SERVICE` 保护，不作为应用申请的权限；接收新短信需 `RECEIVE_SMS`，导出的接收器要求发送方持有 `BROADCAST_SMS`；Android 13+ 提醒需 `POST_NOTIFICATIONS`。撤销接收器不导出，禁止提醒不影响入账。
+- **v1.3.1 变更原因（Q74）**。为降低划卡、重启和升级后的漏记风险，新增默认关闭的后台自动重连。总开关、通知监听和保活同时开启才安排 WorkManager 唯一周期巡检（15 分钟）；任一关闭即取消周期与延迟任务。断连或划卡后有通知使用权才静默请求重绑并安排唯一延迟复查（5 秒）；开机或本应用替换后重读配置。导出接收器只接受 `BOOT_COMPLETED`、`MY_PACKAGE_REPLACED` 两个受保护动作。巡检仅在已授权且断连时重绑，不使用前台服务、常驻通知、弹窗或 Toast。新增 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，仅用户点按时请求系统放行。系统可能延迟任务，不保证进程常驻。
 - **本机状态隔离**。主库保持 Room v1。去重指纹与撤销快照存 `noBackupFilesDir/auto_capture.db`，开关与来源存同目录的 `auto_capture.preferences_pb`，均不进入系统云备份、设备迁移或 `.accountbook`。通知及短信原文仅在内存解析，不落盘、不写日志。
 
 ### 5. 自动化与设备验证（Q75–Q76）

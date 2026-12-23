@@ -270,6 +270,16 @@
 
 **真机待测（未执行，不计入上述通过数）**：使用隔离账本运行两份 connected 测试；在 Android 12、13+ 及优化构建上验证默认关闭、授权拒绝与撤权、服务重连、长短信拼接、跨源防重、静默入账、提醒编辑和安全撤销。核对分享冷启动与已有草稿、旋转不重复、双模式导入与预览后账本变化、同签名升级和备份隔离，并复核大字号、明暗主题和 TalkBack。
 
+### 2026-12-23 · V1.3.1（versionCode 9）静默重连与单手录入
+
+- 独立缓存执行 `powershell -ExecutionPolicy Bypass -File scripts/Verify-Offline.ps1 -Scope All` 最终通过（1 分 50 秒，179 项执行）。JVM XML：domain 52、data 75、app 77，共 **204/204**，跳过、失败、错误均为 0。覆盖保活默认值及八种组合、DataStore 重开、三开关调度回调与键盘 560/317/342 dp 边界。Windows 首轮同文件二次覆盖重命名失败，持久化用例改为写入后关闭重开，关闭路径由 ViewModel 单测覆盖。
+- detekt、ktlintCheck 通过，app、data Debug Lint 均 0 错误、0 警告。电池豁免直接请求触发的 `BatteryLife` 政策提示仅在用户主动发起的函数局部豁免；若上架 Play 须另行核查。不计入设备通过数：Debug 及两份 AndroidTest APK 已构建，`StartupTest` 已编译未运行。
+- `gradlew.bat --offline --no-daemon :app:assembleRelease --continue` 通过（1 分 41 秒，87 项执行、5 项最新），R8 实际执行，生成未签名 APK。Gradle `SKIPPED` / `NO-SOURCE`：All 4 / 20、Release 3 / 8。mapping、seeds 与解包后 `classes.dex` 核对：`CaptureRebindWorker(Context, WorkerParameters)` 和 `CaptureBootReceiver()` 原名及公开构造器保留。
+- Debug、Release 合并清单与 `aapt2` APK 均为 1.3.1（9），含 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 和 `RECEIVE_BOOT_COMPLETED`。导出接收器只声明开机与本包替换；无 `INTERNET`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`READ_SMS`、前台服务或无障碍服务。
+- **真机待测**：隔离账本核验断连、划卡、重启、覆盖升级、撤权、关闭任一开关取消两类任务，确认无常驻通知、弹窗或 Toast；验证用户点击电池放行、拒绝与两级回退。复核大字号跨年日期、金额清空与锁定、横竖屏键盘、类别换类和拖动收起。WorkManager 延迟非准点保证。
+
+- **F1 抽检复验**：开机或本包替换后，未连接且首次重绑请求成功才安排 5 秒唯一复查，不重复立即重绑。电池服务缺失或抛异常按未放行处理。离线 All 通过（1 分 37 秒，204/204 JVM），Release R8 通过（58 秒）。`StartupTest` 新增电池服务缺失、拒绝访问时其余状态不变的设备用例，已编译未运行；开机与升级调度仍待真机验证。
+
 ### T01～T11 核查范围
 
 | 场景 | 本机证据 | 仍需设备核对 |

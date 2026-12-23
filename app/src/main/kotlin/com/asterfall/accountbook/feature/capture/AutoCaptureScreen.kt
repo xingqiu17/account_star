@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.feature.capture
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -81,7 +82,7 @@ internal fun AutoCaptureScreen(model: AutoCaptureViewModel, back: () -> Unit) {
                     permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
-            StatusCard(status)
+            StatusCard(status, config.shouldKeepAlive)
         }
     }
 }
@@ -140,6 +141,14 @@ private fun ListenerCard(
             config.bankAppNotificationEnabled,
             enabled,
             onValueChange = model::bankApp
+        )
+        SettingDivider()
+        SettingSwitchRow(
+            R.string.capture_keep_alive,
+            config.keepAliveEnabled,
+            enabled,
+            stringResource(R.string.capture_keep_alive_hint),
+            onValueChange = model::keepAlive
         )
     }
 }
@@ -227,8 +236,30 @@ private fun Warning(message: Int, settings: (() -> Unit)? = null) {
     }
 }
 
+// 仅本地使用，用户主动点击才请求；如上架 Play，需重新核查电池豁免政策。
+@SuppressLint("BatteryLife")
+private fun Context.requestBatteryExemption() {
+    val app = Uri.fromParts("package", packageName, null)
+    val intents = listOf(
+        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, app),
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app)
+    )
+    intents.forEach { intent ->
+        try {
+            startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) {
+            return@forEach
+        } catch (_: SecurityException) {
+            return@forEach
+        }
+    }
+}
+
 @Composable
-private fun StatusCard(status: CaptureStatus) {
+private fun StatusCard(status: CaptureStatus, keepAlive: Boolean) {
+    val context = LocalContext.current
     SectionTitle(R.string.capture_check)
     SettingsCard {
         Column(Modifier.padding(16.dp)) {
@@ -238,7 +269,8 @@ private fun StatusCard(status: CaptureStatus) {
                 R.string.capture_sms_permission to status.sms,
                 R.string.capture_post to status.post,
                 R.string.capture_system to status.notifications,
-                R.string.capture_channel to status.channel
+                R.string.capture_channel to status.channel,
+                R.string.capture_battery to status.ignoringBattery
             )
             checks.forEach { (label, ok) ->
                 val value = if (ok) R.string.capture_ok else R.string.capture_unavailable
@@ -249,6 +281,18 @@ private fun StatusCard(status: CaptureStatus) {
                         stringResource(value)
                     )
                 )
+            }
+        }
+        if (keepAlive && !status.ignoringBattery) {
+            Text(
+                stringResource(R.string.capture_battery_hint),
+                Modifier.padding(horizontal = 16.dp)
+            )
+            TextButton(
+                onClick = context::requestBatteryExemption,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(R.string.capture_battery_action))
             }
         }
         SettingDivider()
