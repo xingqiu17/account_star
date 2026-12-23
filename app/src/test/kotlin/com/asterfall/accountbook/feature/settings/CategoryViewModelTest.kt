@@ -8,6 +8,7 @@ import com.asterfall.accountbook.domain.repository.CategorySaveResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.usecase.ledger.ReorderCategoriesUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 internal class FakeCategories : CategoryRepository {
+    override suspend fun reorder(
+        handle: LedgerHandle,
+        type: TransactionType,
+        orderedIds: List<Long>
+    ): AppResult<Unit> {
+        orders.add(orderedIds)
+        return orderResult
+    }
+
+    val orders = mutableListOf<List<Long>>()
+    var orderResult: AppResult<Unit> = AppResult.Success(Unit)
     var activated: Long? = null
     override fun enabled(handle: LedgerHandle) = emptyFlow<List<Category>>()
     var rows = emptyList<CategoryItem>()
@@ -48,6 +60,56 @@ internal class FakeCategories : CategoryRepository {
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryViewModelTest {
     @Test
+    fun dragPreviewsEnabledTypeOnlyAndRollsBackOnFailure() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val type = TransactionType.EXPENSE
+            val row = Category(1, type, "测试", "meal", true, true)
+            repo.rows = listOf(
+                row,
+                row.copy(id = 2),
+                row.copy(id = 3, isEnabled = false),
+                row.copy(id = 4, type = TransactionType.INCOME)
+            ).map { CategoryItem(it, 0) }
+            val model =
+                CategoryViewModel(
+                    repo,
+                    SaveCategoryUseCase(repo),
+                    SetCategoryEnabledUseCase(repo),
+                    ReorderCategoriesUseCase(repo)
+                )
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            dispatcher.scheduler.runCurrent()
+            assertEquals(false, model.begin(type, 3))
+            assertEquals(true, model.begin(type, 1))
+            model.moveTo(1, 1)
+            model.moveTo(1, 1)
+            model.moveTo(1, 5)
+            assertEquals(listOf(2L, 1L), model.preview.value?.map { it.category.id })
+            assertEquals(0, repo.orders.size)
+            repo.orderResult = AppResult.Failure(AppError.WRITE_FAILED)
+            model.finish(true)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(repo.rows, model.items.value)
+            assertEquals(AppError.WRITE_FAILED, model.orderError.value)
+            repo.orderResult = AppResult.Success(Unit)
+            model.begin(type, 1)
+            model.moveTo(1, 1)
+            model.moveTo(1, 1)
+            model.finish(true)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(listOf(2L, 1L), repo.orders.last())
+            assertEquals(listOf(2L, 1L, 3L, 4L), model.items.value.map { it.category.id })
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun errorsStayLocalAndDuplicateOffersExactId() {
         val dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
@@ -56,7 +118,8 @@ class CategoryViewModelTest {
             val model = CategoryViewModel(
                 repo,
                 SaveCategoryUseCase(repo),
-                SetCategoryEnabledUseCase(repo)
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo)
             )
             model.attach(object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()

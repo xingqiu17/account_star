@@ -1,7 +1,6 @@
 package com.asterfall.accountbook.feature.ledger
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,18 +28,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupPositionProvider
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
@@ -265,18 +268,30 @@ private fun DailyAmount(label: Int, fen: Long) {
     )
 }
 
-@Composable
-internal fun LedgerDetail(row: Transaction, compact: Boolean, edit: (Long) -> Unit) {
-    val income = row.category.type == TransactionType.INCOME
-    val amount = remember(row.amount, row.category.type) {
-        AmountRules.detail(row.amount, row.category.type)
+internal class DeleteAnchor(val remove: (Long) -> Unit) : PopupPositionProvider {
+    var viewport = Rect.Zero
+
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize
+    ): IntOffset {
+        val top = viewport.top.toInt()
+        val bottom = (viewport.bottom.toInt() - popupContentSize.height).coerceAtLeast(top)
+        val y = anchorBounds.center.y - popupContentSize.height / 2
+        return IntOffset(anchorBounds.right - popupContentSize.width, y.coerceIn(top, bottom))
     }
-    val amountStyle = MaterialTheme.typography.bodyLarge.tabularNumbers().copy(
-        fontSize = 18.sp,
-        fontWeight = FontWeight.Medium
-    )
-    val green = LocalAccountBookColors.current.income
-    val ink = if (income) green else MaterialTheme.colorScheme.onSurface
+}
+
+@Composable
+internal fun LedgerDetail(
+    row: Transaction,
+    compact: Boolean,
+    edit: (Long) -> Unit,
+    anchor: DeleteAnchor? = null
+) {
+    val income = row.category.type == TransactionType.INCOME
     val resources = LocalResources.current
     val spoken = remember(row, resources.configuration.locales) {
         resources.getString(
@@ -288,11 +303,16 @@ internal fun LedgerDetail(row: Transaction, compact: Boolean, edit: (Long) -> Un
             AmountRules.display(row.amount.fen)
         )
     }
-    Box(
-        Modifier.fillMaxWidth().clickable { edit(row.id) }
-            .clearAndSetSemantics { contentDescription = spoken }
-            .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
-    ) {
+    InteractiveRow(row.id, spoken, edit, anchor) {
+        val amount = remember(row.amount, row.category.type) {
+            AmountRules.detail(row.amount, row.category.type)
+        }
+        val amountStyle = MaterialTheme.typography.bodyLarge.tabularNumbers().copy(
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium
+        )
+        val green = LocalAccountBookColors.current.income
+        val ink = if (income) green else MaterialTheme.colorScheme.onSurface
         val stacked = compact || amount.length > 12
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {

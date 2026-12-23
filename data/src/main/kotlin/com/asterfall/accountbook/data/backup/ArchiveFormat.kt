@@ -79,7 +79,7 @@ internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
                 emit(
                     """{"id":${row.id},"type":"${row.type}","name":${row.name.quoted()},""" +
                         """"iconKey":${row.iconKey.quoted()},"isPreset":${row.isPreset},""" +
-                        """"isEnabled":${row.isEnabled}}"""
+                        """"isEnabled":${row.isEnabled},"sortOrder":${row.sortOrder}}"""
                 )
             }
         }
@@ -118,14 +118,15 @@ private fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit
 }
 
 private fun BackupInfo.manifest(categories: String, transactions: String) = """
-    {"format":"accountbook","formatVersion":1,"exportedAt":"$exportedAt",
+    {"format":"accountbook","formatVersion":2,"exportedAt":"$exportedAt",
     "sourceRevision":$sourceRevision,"incomeCount":${counts.income},
     "expenseCount":${counts.expense},"categoryCount":${counts.categories},
     "checksums":{"$CATEGORIES":"$categories","$TRANSACTIONS":"$transactions"}}
 """.trimIndent()
 
 internal fun Fields.info(): BackupInfo {
-    require(keys == MANIFEST_FIELDS && get("format") == "accountbook" && get("formatVersion") == 1L)
+    require(keys == MANIFEST_FIELDS && get("format") == "accountbook")
+    require(field<Long>("formatVersion") in 1L..2L)
     val timestamp = field<String>("exportedAt")
     require(timestamp.endsWith('Z'))
     val counts = BookCounts(field("incomeCount"), field("expenseCount"), field("categoryCount"))

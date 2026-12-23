@@ -2,6 +2,8 @@ package com.asterfall.accountbook.data.database
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.database.dao.CategoryDao
 import com.asterfall.accountbook.data.database.dao.LedgerMetadataDao
 import com.asterfall.accountbook.data.database.dao.StatisticsDao
@@ -10,9 +12,21 @@ import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.LedgerMetadataEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 
+internal val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE categories ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            """WITH ranked AS (
+                SELECT id, ROW_NUMBER() OVER (PARTITION BY type ORDER BY is_preset DESC, id) - 1 AS position
+                FROM categories
+            ) UPDATE categories SET sort_order = (SELECT position FROM ranked WHERE ranked.id = categories.id)"""
+        )
+    }
+}
+
 @Database(
     entities = [CategoryEntity::class, TransactionEntity::class, LedgerMetadataEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 internal abstract class LedgerDatabase : RoomDatabase() {

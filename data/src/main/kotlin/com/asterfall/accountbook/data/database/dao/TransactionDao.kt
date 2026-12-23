@@ -22,7 +22,7 @@ internal data class LedgerRow(
 internal const val ROW_SQL = """
     SELECT t.*, c.id AS c_id, c.type AS c_type, c.name AS c_name,
         c.normalized_name AS c_normalized_name, c.icon_key AS c_icon_key,
-        c.is_enabled AS c_is_enabled, c.is_preset AS c_is_preset
+        c.is_enabled AS c_is_enabled, c.is_preset AS c_is_preset, c.sort_order AS c_sort_order
     FROM transactions AS t JOIN categories AS c ON c.id=t.category_id
 """
 

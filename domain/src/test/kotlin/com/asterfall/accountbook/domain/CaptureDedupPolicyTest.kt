@@ -15,6 +15,56 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class CaptureDedupPolicyTest {
+    @Test
+    fun accessibilityPairsOnlyWithItsProviderAndMatchingBank() {
+        val page = payment.copy(channel = CaptureChannel.WECHAT_ACCESSIBILITY)
+        val unnamed = page.copy(hasMerchantName = false)
+        assertEquals(UpgradeMerchant(unnamed.candidate()), decide(payment, unnamed))
+        assertEquals(MergeSkip(payment.candidate()), decide(unnamed, payment))
+        assertEquals(UpgradeMerchant(proxy.candidate()), decide(page, proxy))
+        assertEquals(MergeSkip(page.candidate()), decide(proxy, page))
+        val ali = page.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY)
+        assertEquals(InsertNew, decide(ali, payment))
+        assertEquals(InsertNew, decide(ali, proxy))
+        val app = proxy.copy(
+            channel = CaptureChannel.BANK_APP_NOTIFICATION,
+            proxyTarget = ProxyTarget.ALIPAY
+        )
+        assertEquals(UpgradeMerchant(app.candidate()), decide(ali, app))
+        assertEquals(InsertNew, decide(ali.copy(timestampMillis = 160_001), app))
+    }
+
+    @Test
+    fun sameAccessibilityPresentationUpgradesOrMergesWithoutMergingDistinctPayments() {
+        val unnamed = payment.copy(
+            channel = CaptureChannel.ALIPAY_ACCESSIBILITY,
+            hasMerchantName = false,
+            name = "支付宝支出",
+            normalizedName = "支付宝支出",
+            stableEventKey = "a11y:ali:1:1"
+        )
+        val named = unnamed.copy(hasMerchantName = true, name = "测试店", normalizedName = "测试店")
+        val first = unnamed.candidate("e1").copy(eventKeys = setOf("a11y:ali:1:1"))
+        assertEquals(UpgradeMerchant(first), CaptureDedupPolicy.decide(named, false, listOf(first)))
+
+        val afterNotif = first.copy(
+            hasMerchantName = true,
+            normalizedName = "测试店",
+            mergedChannels = setOf(
+                CaptureChannel.ALIPAY_ACCESSIBILITY,
+                CaptureChannel.ALIPAY_NOTIFICATION
+            ),
+            eventKeys = setOf("a11y:ali:1:1", "notif-1")
+        )
+        assertEquals(
+            MergeSkip(afterNotif),
+            CaptureDedupPolicy.decide(named, false, listOf(afterNotif))
+        )
+
+        val nextPayment = named.copy(stableEventKey = "a11y:ali:1:2")
+        assertEquals(InsertNew, CaptureDedupPolicy.decide(nextPayment, false, listOf(afterNotif)))
+    }
+
     private val payment = ParsedCapture(
         TransactionType.EXPENSE, 100, LocalDate.of(2026, 1, 1), "Shop", "shop", true,
         false, ProxyTarget.NONE, CaptureChannel.WECHAT_NOTIFICATION, null, "hash", 100_000

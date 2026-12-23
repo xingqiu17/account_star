@@ -17,6 +17,7 @@ import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.MonthRange
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
 import com.asterfall.accountbook.feature.settings.FakeCategories
 import java.time.Clock
@@ -49,6 +50,7 @@ class LedgerViewModelTest {
         StatisticsRepository,
         LedgerHandle
 
+    private val removed = mutableListOf<Long>()
     private val store = object : TestStore {
         override val invalidation = emptyFlow<AppError>()
         override val events = this@LedgerViewModelTest.events
@@ -66,7 +68,16 @@ class LedgerViewModelTest {
         override suspend fun close(handle: LedgerHandle) = Unit
         override suspend fun add(handle: LedgerHandle, entry: NewTransaction) = error("unexpected")
         override suspend fun getById(handle: LedgerHandle, id: Long) = error("unexpected")
-        override suspend fun delete(handle: LedgerHandle, id: Long) = error("unexpected")
+        override suspend fun delete(handle: LedgerHandle, id: Long): AppResult<Unit> {
+            removed.add(id)
+            return if (id ==
+                1L
+            ) {
+                AppResult.Success(Unit)
+            } else {
+                AppResult.Failure(AppError.WRITE_FAILED)
+            }
+        }
         override suspend fun update(handle: LedgerHandle, command: UpdateTransaction) =
             error("unexpected")
         override fun pages(handle: LedgerHandle, range: MonthRange) =
@@ -77,6 +88,32 @@ class LedgerViewModelTest {
 
         override fun daily(handle: LedgerHandle, range: MonthRange) =
             flowOf(emptyMap<LocalDate, LedgerTotals>())
+    }
+
+    @Test
+    fun deleteOnceRejectsForeignSessionAndReportsFailure() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val model = LedgerViewModel(
+                FakeCategories(),
+                store,
+                ObserveMonthlyLedgerUseCase(store, store),
+                LedgerCalendar(clock),
+                DeleteTransactionUseCase(store)
+            )
+            dispatcher.scheduler.runCurrent()
+            model.remove(object : LedgerHandle by store {}, 9L)
+            repeat(2) { model.remove(store, 1L) }
+            dispatcher.scheduler.runCurrent()
+            assertEquals(AppResult.Success(Unit), model.deletion.value)
+            model.remove(store, 2L)
+            dispatcher.scheduler.runCurrent()
+            assertEquals(listOf(1L, 2L), removed)
+            assertEquals(AppResult.Failure(AppError.WRITE_FAILED), model.deletion.value)
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -102,7 +139,8 @@ class LedgerViewModelTest {
                 categories,
                 store,
                 ObserveMonthlyLedgerUseCase(store, store),
-                LedgerCalendar(clock)
+                LedgerCalendar(clock),
+                DeleteTransactionUseCase(store)
             )
             val nextErrors = MutableSharedFlow<AppError>(replay = 1)
             val next = object : LedgerHandle {
@@ -140,7 +178,8 @@ class LedgerViewModelTest {
                     FakeCategories(),
                     store,
                     ObserveMonthlyLedgerUseCase(store, store),
-                    LedgerCalendar(clock)
+                    LedgerCalendar(clock),
+                    DeleteTransactionUseCase(store)
                 )
             val scheduler = dispatcher.scheduler
             scheduler.runCurrent()

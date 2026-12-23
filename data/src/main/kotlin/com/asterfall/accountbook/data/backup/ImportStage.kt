@@ -18,7 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 
 private const val INSERT_CATEGORY = """INSERT INTO categories
-    (id,type,name,normalized_name,icon_key,is_preset,is_enabled) VALUES(?,?,?,?,?,?,?)"""
+    (id,type,name,normalized_name,icon_key,is_preset,is_enabled,sort_order) VALUES(?,?,?,?,?,?,?,?)"""
 private const val INSERT_ENTRY = """INSERT INTO transactions
     (id,category_id,name,normalized_name,amount_fen,transaction_date,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?)"""
@@ -117,6 +117,7 @@ private class StageWriter(private val output: DataOutputStream, private val tota
         writeUTF(row.iconKey)
         writeBoolean(row.isPreset)
         writeBoolean(row.isEnabled)
+        writeInt(row.sortOrder)
     }
 
     override fun transaction(row: TransactionEntity) = with(output) {
@@ -140,7 +141,8 @@ private fun SupportSQLiteStatement.category(input: DataInputStream) {
     bindString(index++, input.readUTF())
     bindString(index++, input.readUTF())
     bindLong(index++, if (input.readBoolean()) 1 else 0)
-    bindLong(index, if (input.readBoolean()) 1 else 0)
+    bindLong(index++, if (input.readBoolean()) 1 else 0)
+    bindLong(index, input.readInt().toLong())
     check(executeInsert() >= 0)
 }
 

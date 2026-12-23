@@ -187,7 +187,10 @@ class RoomAutoCaptureRepository internal constructor(
         val updated = now?.let { upgrade(original, entry, it) }
         val base = updated ?: original
         val channels = base.candidate.mergedChannels + entry.channel
-        val merged = base.copy(candidate = base.candidate.copy(mergedChannels = channels))
+        val keys = base.candidate.eventKeys + setOfNotNull(entry.stableEventKey)
+        val merged = base.copy(
+            candidate = base.candidate.copy(mergedChannels = channels, eventKeys = keys)
+        )
         local { save(merged, entry) }
         if (updated != null) syncCopy()
         return if (updated != null) merged.saved(true) else AutoCaptureOutcome.DuplicateSkipped
@@ -232,6 +235,14 @@ private fun AutoCaptureConfig.allowedSms(signal: RawCaptureSignal): RawCaptureSi
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
     if (!masterEnabled) return null
     return when (signal.channel) {
+        CaptureChannel.WECHAT_ACCESSIBILITY -> signal.copy(bankCode = null).takeIf {
+            accessibilityEnabled && wechatAccessibilityEnabled
+        }
+
+        CaptureChannel.ALIPAY_ACCESSIBILITY -> signal.copy(bankCode = null).takeIf {
+            accessibilityEnabled && alipayAccessibilityEnabled
+        }
+
         CaptureChannel.BANK_SMS -> allowedSms(signal)
 
         CaptureChannel.BANK_APP_NOTIFICATION -> {

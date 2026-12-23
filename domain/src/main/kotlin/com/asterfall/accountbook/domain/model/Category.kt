@@ -6,5 +6,6 @@ data class Category(
     val name: String,
     val iconKey: String,
     val isPreset: Boolean,
-    val isEnabled: Boolean
+    val isEnabled: Boolean,
+    val sortOrder: Int = 0
 )

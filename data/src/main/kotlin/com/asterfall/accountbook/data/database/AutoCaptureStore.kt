@@ -34,11 +34,12 @@ internal interface CaptureHistory {
     fun undo(record: CaptureRecord, now: Long)
 }
 
+private const val STORE_VERSION = 3
 private const val META = "CREATE TABLE capture_meta(id INTEGER PRIMARY KEY CHECK(id=1)," +
     "pending_clear INTEGER NOT NULL DEFAULT 0)"
 
 internal class AutoCaptureStore(context: Context, internal val file: File) :
-    SQLiteOpenHelper(context, file.absolutePath, null, 2),
+    SQLiteOpenHelper(context, file.absolutePath, null, STORE_VERSION),
     CaptureHistory {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -47,7 +48,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
                 bank_code TEXT,type TEXT,amount_fen INTEGER,transaction_date TEXT,saved_name TEXT,
                 normalized_name TEXT,saved_category_id INTEGER,saved_updated_at INTEGER,
                 has_merchant_name INTEGER,is_third_party_proxy INTEGER,proxy_target TEXT,
-                merged_channels TEXT NOT NULL DEFAULT '',captured_at INTEGER,edit_token TEXT NOT NULL,
+                merged_channels TEXT NOT NULL DEFAULT '',stable_event_keys TEXT NOT NULL DEFAULT '',
+                captured_at INTEGER,edit_token TEXT NOT NULL,
                 state TEXT NOT NULL,created_at INTEGER NOT NULL)"""
         )
         db.execSQL(
@@ -60,13 +62,24 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // 旧快照无法证明所属恢复代，保留空代标识，由首次核对淘汰。
-        for (column in listOf("ledger_epoch", "merged_channels", "edit_token", "state")) {
-            db.execSQL("ALTER TABLE capture_records ADD COLUMN $column TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 2) {
+            // 旧快照无法证明所属恢复代，保留空代标识，由首次核对淘汰。
+            for (column in listOf("ledger_epoch", "merged_channels", "edit_token", "state")) {
+                db.execSQL(
+                    "ALTER TABLE capture_records ADD COLUMN $column TEXT NOT NULL DEFAULT ''"
+                )
+            }
+            db.execSQL(
+                "ALTER TABLE capture_records ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0"
+            )
+            db.execSQL(META)
+            db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
         }
-        db.execSQL("ALTER TABLE capture_records ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0")
-        db.execSQL(META)
-        db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
+        if (oldVersion < STORE_VERSION) {
+            db.execSQL(
+                "ALTER TABLE capture_records ADD COLUMN stable_event_keys TEXT NOT NULL DEFAULT ''"
+            )
+        }
     }
 
     override fun prune(epoch: String, now: Long) = update {
@@ -196,6 +209,7 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("created_at", createdAt)
     put("state", state.name)
     put("merged_channels", candidate.mergedChannels.joinToString(",") { it.name })
+    put("stable_event_keys", candidate.eventKeys.joinToString("\n"))
     put("transaction_id", transactionId)
     put("channel", candidate.channel.name)
     put("bank_code", candidate.bankCode)
@@ -220,7 +234,8 @@ private fun Cursor.record(): CaptureRecord {
         number("amount_fen"), CaptureChannel.valueOf(text("channel")), text("bank_code"),
         text("normalized_name"), number("has_merchant_name") != 0L,
         number("is_third_party_proxy") != 0L, ProxyTarget.valueOf(text("proxy_target")),
-        text("merged_channels").split(',').map(CaptureChannel::valueOf).toSet()
+        text("merged_channels").split(',').map(CaptureChannel::valueOf).toSet(),
+        text("stable_event_keys").lines().filter { it.isNotEmpty() }.toSet()
     )
     return CaptureRecord(
         candidate, text("ledger_epoch"), number("transaction_id"), text("saved_name"),

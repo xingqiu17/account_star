@@ -31,7 +31,11 @@ class BankCatalogTest {
         assertEquals("BOB", BankCatalog.matchSms("+8695526", "")?.code)
         assertEquals("BOB", BankCatalog.matchSms("9552601", "【北京银行】支出")?.code)
         assertEquals("ICBC", BankCatalog.matchSms("10651234", "【中国工商银行】支出")?.code)
-        listOf("10681234", "1069a", "1065", " 95588").forEach {
+        assertEquals("ICBC", BankCatalog.matchSms("10681234", "【工银信使】")?.code)
+        assertEquals("CCB", BankCatalog.matchSms("1061234", "【建行龙卡】")?.code)
+        assertNull(BankCatalog.matchSms("1061234", "【工银融e联】【招行信用卡】"))
+        assertEquals("CMB", BankCatalog.matchPackage("com.cmbchina.ccd.pluto.cmbActivity")?.code)
+        listOf("106812", "1069a", "1065", " 95588").forEach {
             assertNull(BankCatalog.matchSms(it, "【工商银行】"))
         }
         listOf("工商银行", "【工商银行活动】", "【工商银行】【招商银行】").forEach {

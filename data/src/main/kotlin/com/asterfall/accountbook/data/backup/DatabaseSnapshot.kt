@@ -49,6 +49,7 @@ internal class DatabaseSnapshot(
             val icon = cursor.getColumnIndexOrThrow("icon_key")
             val preset = cursor.getColumnIndexOrThrow("is_preset")
             val enabled = cursor.getColumnIndexOrThrow("is_enabled")
+            val order = cursor.getColumnIndexOrThrow("sort_order")
             while (cursor.moveToNext()) {
                 context.ensureActive()
                 val row = CategoryEntity(
@@ -58,7 +59,8 @@ internal class DatabaseSnapshot(
                     cursor.getString(normalized),
                     cursor.getString(icon),
                     cursor.getInt(preset) == 1,
-                    cursor.getInt(enabled) == 1
+                    cursor.getInt(enabled) == 1,
+                    cursor.getInt(order)
                 )
                 accept(row)
             }

@@ -1,5 +1,7 @@
 package com.asterfall.accountbook.data.database
 
+import com.asterfall.accountbook.data.database.dao.CategoryDao
+import com.asterfall.accountbook.data.database.dao.CategoryPosition
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -22,6 +24,24 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
         handle.session.database.categories().allWithCount().map { rows ->
             rows.map { CategoryItem(it.category.model(), it.total) }
         }
+
+    override suspend fun reorder(
+        handle: LedgerHandle,
+        type: TransactionType,
+        orderedIds: List<Long>
+    ) = manager.change(handle) {
+        val dao = database.categories()
+        val current = dao.ordered(type, enabledOnly = true)
+            .filterNot { SystemCategories.isSystemHidden(it.iconKey) }.map { it.id }
+        val ids = orderedIds.toList()
+        if (ids.isEmpty() || ids.size != current.size || ids.toSet() != current.toSet()) {
+            throw Rejected(AppError.INVALID_CATEGORY)
+        }
+        if (current != ids) {
+            dao.writeOrder(ids)
+            advance()
+        }
+    }
 
     override suspend fun create(
         handle: LedgerHandle,
@@ -66,7 +86,7 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
         }
         val saved = if (creating) {
             categoryIds.insert(this) { id ->
-                dao.insert(if (id == 0L) row else row.copy(id = id))
+                dao.insert(row.copy(id = id, sortOrder = dao.nextOrder(row.type)))
             }.also { advance() }
         } else {
             advance(dao.rename(row.id, row.name, row.normalizedName))
@@ -83,9 +103,42 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
                 if (!enabled && !CategoryRules.mayDisable(dao.enabledCount(row.type))) {
                     throw Rejected(AppError.LAST_ENABLED_CATEGORY)
                 }
-                advance(dao.setEnabled(id, enabled))
+                val order = if (enabled) dao.nextOrder(row.type, true) else row.sortOrder
+                advance(dao.setEnabled(id, enabled, order))
             }
         }
+}
+
+private fun CategoryDao.writeOrder(ids: List<Long>) {
+    val affected = updateOrder(ids.mapIndexed { index, id -> CategoryPosition(id, index) })
+    if (affected != ids.size) throw Rejected(AppError.WRITE_FAILED)
+}
+
+internal fun LedgerSession.insertUndefined(type: TransactionType): Long {
+    val dao = database.categories()
+    return categoryIds.insert(this) { id ->
+        dao.insert(
+            CategoryEntity(
+                id,
+                type,
+                SystemCategories.UNDEFINED_NAME,
+                SystemCategories.UNDEFINED_NORMALIZED,
+                SystemCategories.UNDEFINED_ICON_KEY,
+                isPreset = true,
+                isEnabled = false,
+                sortOrder = dao.nextOrder(type)
+            )
+        )
+    }
+}
+
+private fun CategoryDao.nextOrder(type: TransactionType, enabledOnly: Boolean = false): Int {
+    val last = maxOrder(type, enabledOnly) ?: -1
+    if (last != Int.MAX_VALUE) return last + 1
+    // 合法备份可能已占用最大序号，保持相对顺序压紧后再追加。
+    val ids = ordered(type, enabledOnly).map { it.id }
+    writeOrder(ids)
+    return ids.size
 }
 
 private fun AppResult<CategorySaveResult>.outcome() = when (this) {

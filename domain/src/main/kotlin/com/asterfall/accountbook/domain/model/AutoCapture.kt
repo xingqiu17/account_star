@@ -6,11 +6,16 @@ import java.time.LocalDate
 enum class CaptureSourceRole { PAYMENT_APP, BANK }
 enum class ProxyTarget { NONE, WECHAT, ALIPAY, GENERIC }
 
-enum class CaptureChannel(val role: CaptureSourceRole) {
-    WECHAT_NOTIFICATION(CaptureSourceRole.PAYMENT_APP),
-    ALIPAY_NOTIFICATION(CaptureSourceRole.PAYMENT_APP),
+enum class CaptureChannel(
+    val role: CaptureSourceRole,
+    val provider: ProxyTarget = ProxyTarget.NONE
+) {
+    WECHAT_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
+    ALIPAY_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY),
     BANK_APP_NOTIFICATION(CaptureSourceRole.BANK),
-    BANK_SMS(CaptureSourceRole.BANK)
+    BANK_SMS(CaptureSourceRole.BANK),
+    WECHAT_ACCESSIBILITY(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
+    ALIPAY_ACCESSIBILITY(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY)
 }
 
 data class AutoCaptureConfig(
@@ -23,7 +28,10 @@ data class AutoCaptureConfig(
     val selectedBankCodes: Set<String> = emptySet(),
     val customSmsSenders: Set<String> = emptySet(),
     val captureAlertEnabled: Boolean = false,
-    val keepAliveEnabled: Boolean = false
+    val keepAliveEnabled: Boolean = false,
+    val accessibilityEnabled: Boolean = false,
+    val wechatAccessibilityEnabled: Boolean = false,
+    val alipayAccessibilityEnabled: Boolean = false
 ) {
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
 }
@@ -33,7 +41,8 @@ data class BankPreset(
     val displayName: String,
     val smsPrefixes: Set<String>,
     val smsSignatures: Set<String>,
-    val packageNames: Set<String>
+    val packageNames: Set<String>,
+    val shortName: String
 )
 
 // 仅在内存中流转，不生成包含短信或通知正文的 toString。
@@ -61,7 +70,8 @@ data class ParsedCapture(
     val channel: CaptureChannel,
     val bankCode: String?,
     val exactFingerprint: String,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val stableEventKey: String? = null
 )
 
 data class DedupCandidate(
@@ -75,7 +85,8 @@ data class DedupCandidate(
     val hasMerchantName: Boolean,
     val isThirdPartyProxy: Boolean,
     val proxyTarget: ProxyTarget,
-    val mergedChannels: Set<CaptureChannel> = setOf(channel)
+    val mergedChannels: Set<CaptureChannel> = setOf(channel),
+    val eventKeys: Set<String> = emptySet()
 )
 
 sealed interface DedupDecision {

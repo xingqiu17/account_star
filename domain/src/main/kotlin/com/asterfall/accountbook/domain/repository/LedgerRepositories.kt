@@ -74,6 +74,11 @@ sealed interface CategorySaveResult {
 }
 
 interface CategoryRepository {
+    suspend fun reorder(
+        handle: LedgerHandle,
+        type: TransactionType,
+        orderedIds: List<Long>
+    ): AppResult<Unit>
     fun enabled(handle: LedgerHandle): Flow<List<Category>>
     fun observeAllWithCount(handle: LedgerHandle): Flow<List<CategoryItem>>
     suspend fun create(

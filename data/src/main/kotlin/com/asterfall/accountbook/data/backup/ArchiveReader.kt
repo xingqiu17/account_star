@@ -60,8 +60,9 @@ internal fun readArchive(file: File, today: LocalDate, sink: BookSink? = null): 
         val info = manifest.info()
         val hashes = manifest.field<Fields>("checksums")
         require(hashes.keys == setOf(CATEGORIES, TRANSACTIONS))
-        val validator = RecordValidator(today, sink)
+        val validator = RecordValidator(today, sink, manifest["formatVersion"] == 1L)
         zip.parse(CATEGORIES, hashes.field<String>(CATEGORIES)) { it.array(validator::category) }
+        validator.finishCategories()
         zip.parse(TRANSACTIONS, hashes.field<String>(TRANSACTIONS)) {
             it.array(validator::transaction)
         }
@@ -102,7 +103,13 @@ private class SizedInput(input: InputStream, var remaining: Long) : FilterInputS
     }
 }
 
-private class RecordValidator(private val today: LocalDate, private val sink: BookSink?) {
+private class RecordValidator(
+    private val today: LocalDate,
+    private val sink: BookSink?,
+    private val legacy: Boolean
+) {
+    private val fields = if (legacy) categoryKeys else categoryKeys + "sortOrder"
+    private val legacyRows = mutableListOf<CategoryEntity>()
     private val categories = mutableMapOf<Long, TransactionType>()
     private val names = mutableSetOf<Pair<TransactionType, String>>()
     private val enabled = mutableSetOf<TransactionType>()
@@ -111,7 +118,9 @@ private class RecordValidator(private val today: LocalDate, private val sink: Bo
 
     fun category(values: Fields) {
         bounded(categories.size < MAX_CATEGORIES)
-        require(values.keys == categoryKeys)
+        require(values.keys == fields)
+        val order = if (legacy) 0L else values.field<Long>("sortOrder")
+        require(order in 0L..Int.MAX_VALUE.toLong())
         val id = values.field<Long>("id")
         val type = TransactionType.valueOf(values.field("type"))
         val name = values.field<String>("name")
@@ -130,7 +139,20 @@ private class RecordValidator(private val today: LocalDate, private val sink: Bo
             require(icon in CategoryIconKeys.selectable)
             if (active) enabled.add(type)
         }
-        sink?.category(CategoryEntity(id, type, name, normalized, icon, preset, active))
+        if (sink != null) {
+            val row =
+                CategoryEntity(id, type, name, normalized, icon, preset, active, order.toInt())
+            if (legacy) legacyRows.add(row) else sink.category(row)
+        }
+    }
+
+    fun finishCategories() {
+        val comparator = compareByDescending<CategoryEntity> { it.isPreset }.thenBy { it.id }
+        legacyRows.groupBy { it.type }.values.forEach { rows ->
+            rows.sortedWith(comparator).forEachIndexed { order, row ->
+                sink?.category(row.copy(sortOrder = order))
+            }
+        }
     }
 
     fun transaction(values: Fields) {

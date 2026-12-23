@@ -122,6 +122,50 @@ class LedgerRepositoryTest {
     }
 
     @Test
+    fun reorderRequiresCurrentEnabledSetAndAdvancesOnce() = fixture { repo, manager, h ->
+        val type = TransactionType.EXPENSE
+        suspend fun ids() = repo.enabled(h).first().filter { it.type == type }.map { it.id }
+        val original = ids()
+        val reverse = original.reversed()
+        assertEquals(AppResult.Success(Unit), repo.reorder(h, type, reverse))
+        assertEquals(reverse, ids())
+        assertEquals(AppResult.Success(Unit), repo.reorder(h, type, reverse))
+        assertEquals(1L, manager.revision())
+        val created = repo.create(h, type, "新增类别", "meal") as CategorySaveResult.Saved
+        assertEquals(reverse + created.id, ids())
+        val invalid = AppResult.Failure(AppError.INVALID_CATEGORY)
+        assertEquals(invalid, repo.reorder(h, type, original))
+        assertEquals(invalid, repo.reorder(h, type, original + 35L))
+        assertEquals(invalid, repo.reorder(h, type, original + original.first()))
+        repo.setEnabled(h, reverse.first(), false)
+        assertEquals(invalid, repo.reorder(h, type, reverse + created.id))
+        repo.setEnabled(h, reverse.first(), true)
+        assertEquals(reverse.drop(1) + created.id + reverse.first(), ids())
+        assertEquals(4L, manager.revision())
+    }
+
+    @Test
+    fun concurrentDisableAndReorderCommitInOneOfTwoOrders() = fixture { repo, manager, h ->
+        val type = TransactionType.INCOME
+        suspend fun ids() = repo.enabled(h).first().filter { it.type == type }.map { it.id }
+        val before = ids()
+        val result = coroutineScope {
+            val order = async { repo.reorder(h, type, before.reversed()) }
+            val disable = async { repo.setEnabled(h, before.first(), false) }
+            assertEquals(AppResult.Success(Unit), disable.await())
+            order.await()
+        }
+        if (result is AppResult.Success) {
+            assertEquals(before.drop(1).reversed(), ids())
+            assertEquals(2L, manager.revision())
+        } else {
+            assertEquals(AppResult.Failure(AppError.INVALID_CATEGORY), result)
+            assertEquals(before.drop(1), ids())
+            assertEquals(1L, manager.revision())
+        }
+    }
+
+    @Test
     fun editsKeepIdentityAndRejectStaleOrMissingRows() = fixture { repo, manager, h ->
         repo.add(h, entry)
         val row = (repo.getById(h, 1) as AppResult.Success).data

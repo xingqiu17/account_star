@@ -11,6 +11,20 @@ import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.NameRules
 import com.asterfall.accountbook.domain.rule.SystemCategories
 
+class ReorderCategoriesUseCase(private val repository: CategoryRepository) {
+    suspend operator fun invoke(
+        handle: LedgerHandle,
+        type: TransactionType,
+        orderedIds: List<Long>
+    ): AppResult<Unit> = if (orderedIds.isEmpty() ||
+        orderedIds.distinct().size != orderedIds.size
+    ) {
+        AppResult.Failure(AppError.INVALID_CATEGORY)
+    } else {
+        repository.reorder(handle, type, orderedIds)
+    }
+}
+
 class SaveCategoryUseCase(private val repository: CategoryRepository) {
     suspend operator fun invoke(
         handle: LedgerHandle,

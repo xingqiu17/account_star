@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.repository.AccessibilitySources
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.BankSmsSources
 import java.io.File
@@ -19,8 +20,25 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
+private val accessibility = booleanPreferencesKey("accessibility")
+private val wechatPage = booleanPreferencesKey("wechat_accessibility")
+private val alipayPage = booleanPreferencesKey("alipay_accessibility")
 private val banks = stringSetPreferencesKey("banks")
 private val smsSenders = stringSetPreferencesKey("senders")
+
+private class PageSources(private val store: DataStore<Preferences>) : AccessibilitySources {
+    override suspend fun setAccessibilityEnabled(enabled: Boolean) {
+        store.edit { it[accessibility] = enabled }
+    }
+
+    override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) {
+        store.edit { it[wechatPage] = enabled }
+    }
+
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) {
+        store.edit { it[alipayPage] = enabled }
+    }
+}
 
 private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSources {
     override suspend fun setSelectedBankCodes(codes: Set<String>) {
@@ -35,6 +53,7 @@ private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSou
 class DataStoreAutoCaptureSettingsRepository private constructor(
     private val store: DataStore<Preferences>
 ) : AutoCaptureSettingsRepository,
+    AccessibilitySources by PageSources(store),
     BankSmsSources by SmsSources(store) {
     internal constructor(scope: CoroutineScope, file: () -> File) : this(
         PreferenceDataStoreFactory.create(scope = scope, produceFile = file)
@@ -60,6 +79,9 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
     }.map {
         AutoCaptureConfig(
             masterEnabled = it[master] == true,
+            accessibilityEnabled = it[accessibility] == true,
+            wechatAccessibilityEnabled = it[wechatPage] == true,
+            alipayAccessibilityEnabled = it[alipayPage] == true,
             notificationListenerEnabled = it[listener] == true,
             keepAliveEnabled = it[keepAlive] == true,
             wechatNotificationEnabled = it[wechat] == true,

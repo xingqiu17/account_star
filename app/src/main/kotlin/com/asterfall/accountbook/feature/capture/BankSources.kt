@@ -37,19 +37,19 @@ internal fun BankSources(config: AutoCaptureConfig, model: AutoCaptureViewModel)
     var banks by rememberSaveable { mutableStateOf(false) }
     var senders by rememberSaveable { mutableStateOf(false) }
     val enabled = config.masterEnabled && config.bankSmsEnabled
-    SettingRow(
-        R.string.capture_banks,
-        stringResource(R.string.capture_bank_count, config.selectedBankCodes.size),
-        enabled
-    ) {
-        banks = true
+    WithDetails(CaptureOption.BANKS) {
+        SettingRow(
+            R.string.capture_banks,
+            stringResource(R.string.capture_bank_count, config.selectedBankCodes.size),
+            enabled
+        ) { banks = true }
     }
-    SettingRow(
-        R.string.capture_custom,
-        stringResource(R.string.capture_custom_count, config.customSmsSenders.size),
-        enabled
-    ) {
-        senders = true
+    WithDetails(CaptureOption.CUSTOM) {
+        SettingRow(
+            R.string.capture_custom,
+            stringResource(R.string.capture_custom_count, config.customSmsSenders.size),
+            enabled
+        ) { senders = true }
     }
     if (enabled && banks) {
         AccountBookBottomSheet({ banks = false }, stringResource(R.string.capture_banks)) {

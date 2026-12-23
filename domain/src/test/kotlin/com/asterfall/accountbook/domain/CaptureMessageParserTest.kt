@@ -5,6 +5,7 @@ import com.asterfall.accountbook.domain.model.ProxyTarget
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.TransactionType.EXPENSE
 import com.asterfall.accountbook.domain.model.TransactionType.INCOME
+import com.asterfall.accountbook.domain.rule.BankCatalog
 import com.asterfall.accountbook.domain.rule.CaptureMessageParser
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import java.time.Clock
@@ -30,6 +31,55 @@ class CaptureMessageParserTest {
     )
     private val alipay = wechat.copy(channel = CaptureChannel.ALIPAY_NOTIFICATION, title = "支付宝")
     private val sms = wechat.copy(channel = CaptureChannel.BANK_SMS, title = "", bankCode = "CMB")
+
+    @Test
+    fun bankMovementsKeepDirectionAndDiscardBalanceAndDiscount() {
+        BankCatalog.presets.forEach { bank ->
+            val source = sms.copy(bankCode = bank.code)
+            val app = source.copy(channel = CaptureChannel.BANK_APP_NOTIFICATION)
+            val paid = parse("【${bank.displayName}】信用卡交易人民币-35.00，可用额度500元", source)
+            assertEquals("${bank.shortName}卡支出", paid.name)
+            assertEquals(3500L, paid.amountFen)
+            val salary = parse("收入(工资)人民币6,000.00，余额7,200.00，登录手机银行查明细", app)
+            assertEquals("${bank.shortName}卡收入", salary.name)
+            assertEquals(600000L, salary.amountFen)
+        }
+        assertEquals(INCOME, parse("人民币+5000.00").type)
+        assertEquals(EXPENSE, parse("金额：-128.50元").type)
+        assertEquals("张三", parse("来账发生额(人民币)128.00元，对方：张三").name)
+        assertEquals("美团", parse("刷卡（财付通-美团）RMB28.50，优惠2元").name)
+        listOf("支出人民币+35.00", "收入-35元", "尾号-1234元", "交易2026-12-20元").forEach {
+            assertNull(it, parser.parse(sms.copy(body = it)))
+        }
+    }
+
+    @Test
+    fun bankVerbsAndAmountsWithSummaries() {
+        val incoming = "来账 代发 工资 结息 分红 报销 奖金 冲正 退税"
+        val outgoing = "刷卡 取款 取现 扣收 划扣 缴款 缴费 网银在线 快捷交易 POS消费 银联代付"
+        incoming.split(' ').forEach {
+            assertEquals(INCOME, parse("$it（摘要）CNY+500.00，交易后余额1,234.00").type)
+        }
+        outgoing.split(' ').forEach {
+            assertEquals(EXPENSE, parse("$it（摘要）RMB-12.34，可用余额人民币500").type)
+        }
+    }
+
+    @Test
+    fun settledReceiptsOnBothPaymentChannels() {
+        val service = wechat.copy(title = "服务通知")
+        assertNull(parser.parse(service.copy(body = "付款成功12元")))
+        assertEquals(EXPENSE, parse("微信支付成功12元", service).type)
+        assertEquals(EXPENSE, parse("微信转账成功12元", service).type)
+        assertEquals(INCOME, parse("微信退款到账12元", service).type)
+        assertEquals(INCOME, parse("收款到账12元", wechat.copy(title = "微信收款商业版")).type)
+        val page = wechat.copy(channel = CaptureChannel.WECHAT_ACCESSIBILITY, title = "")
+        assertEquals(INCOME, parse("收到转账12元", page).type)
+        listOf(alipay, alipay.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY)).forEach {
+            assertEquals(2850L, parse("支付成功 28.50 元（立减 1.50 元）", it).amountFen)
+            assertNull(parser.parse(it.copy(body = "立减活动，支付成功10元")))
+        }
+    }
 
     private fun parse(body: String, source: RawCaptureSignal = sms) =
         requireNotNull(parser.parse(source.copy(body = body))) { body }
@@ -129,6 +179,21 @@ class CaptureMessageParserTest {
             "零钱通转入", "余额宝转出", "信用卡还款", "花呗还款", "白条还款", "本人账户互转",
             "交易关闭", "交易失败", "退款申请中", "退款处理中", "发起退款", "预计到账"
         ).forEach { assertNull(it, parser.parse(wechat.copy(body = "$it，付款12元"))) }
+        listOf(
+            "支付成功\n-￥12.50\n花呗\n自动还款",
+            "账单详情\n-￥12.50\n转账到本人银行卡",
+            "账单详情\n-￥12.50\n交易状态\n已关闭",
+            "账单详情\n-￥12.50\n失败"
+        ).forEach {
+            val page = alipay.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY, title = "")
+            assertNull(it, parser.parse(page.copy(body = it)))
+        }
+        listOf(
+            "您尾号0000卡转出至本人账户1000元",
+            "您有100元刷卡金待使用",
+            "取款失败，金额人民币500.00元",
+            "缴费失败，金额人民币12元"
+        ).forEach { assertNull(it, parser.parse(sms.copy(body = it))) }
     }
 
     @Test
