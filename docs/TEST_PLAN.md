@@ -2,14 +2,15 @@
 
 > 本文聚焦**当前版本验证基线、核心回归矩阵与用户真机待执行清单**；早期 M0～M5 逐轮过程日志已归档于 Git 历史与 [变更记录](../CHANGELOG.md)。离线构建与缓存同步命令见 [AGENTS.md](../AGENTS.md#本机环境构建与离线复检)。
 
-## 当前验证基线 · v1.4.0（versionCode 10）
+## 当前验证基线 · v1.4.1（versionCode 11）
 
-- **本机离线全量复检**（2026-12-24，含「老法师」5 项阻塞修复闭环复验）：`Verify-Offline.ps1 -Scope All` 通过（1 分 51 秒，179 项执行）。
-  - **JVM 单元测试**：**229/229 通过**（`:domain` 61、`:data` 82、`:app` 86；失败 0、错误 0、跳过 0）。Gradle `SKIPPED` 4、`NO-SOURCE` 20 不计入测试数。
-  - **静态检查与测试包**：`ktlintCheck`、`detekt`（maxIssues=0）、`:app:lintDebug` 与 `:data:lintDebug` 均通过（0 错误），Debug APK 及两份 androidTest APK 编译通过。新增覆盖首页长按删除、类别槽位幂等拖动与回滚、高危通道开启确认、无障碍页面会话跟踪与状态过滤、17 家银行动账与失败/权益过滤、内部流转跨节点过滤、Room v1→v2 迁移与 `.accountbook` v2/v1 兼容导入单测。
-- **Release R8 与权限核验**：`:app:assembleRelease --rerun-tasks` 离线通过（1 分 47 秒，92 项执行，`SKIPPED` 3、`NO-SOURCE` 8）。核对合并清单和未签名 APK：版本 `1.4.0 (10)`，权限仅 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`RECEIVE_SMS`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED` 与自有动态接收器权限；**无** `INTERNET`、`ACCESS_NETWORK_STATE`、`READ_SMS`、`FOREGROUND_SERVICE`。无障碍服务仅允许系统绑定，配置 XML 严格限定微信与支付宝包名。
-- **R8 映射核验**：`mapping.txt` 确认 `BillAccessibilityService`、`BillNotificationListenerService`、`BankSmsReceiver`、`CaptureBootReceiver`、`CaptureUndoReceiver`、`CopySyncWorker`、`CaptureRebindWorker`、`LedgerDatabase_Impl` 原类名完整保留。
-- **真机执行数**：v1.4.0 设备自动化与实机验收尚未执行（设备执行 0 项，见下方待执行清单）。
+- **本机离线全量复检**（2026-12-26，混合来源升级修复后）：`Verify-Offline.ps1 -Scope Data` 通过（27 秒），`-Scope All` 通过（1 分 49 秒，179 项执行）。
+  - **JVM 单元测试**：**219/219 通过**（`:domain` 59、`:data` 79、`:app` 81；失败 0、错误 0、跳过 0）。Gradle `SKIPPED` 4、`NO-SOURCE` 20 不计入测试数。
+  - **静态检查与测试包**：`ktlintCheck`、`detekt`（maxIssues=0）、`:app:lintDebug` 与 `:data:lintDebug` 均通过（Lint 0 错误、0 警告），Debug APK 及两份 androidTest APK 编译通过。单测覆盖旧 DataStore 文件重开、无效主通道回退到首个合法合并来源、无合法来源时跳过、同一通知更新防重。
+  - **本机防重库**：另用内存 SQLite 验证 v3 → v4 清理 SQL，112 条合成记录中，54 条退役主通道的混合记录全部转到首个合法合并来源，仅删除 2 条纯退役记录并清理孤儿指纹。保留 110 条记录及 220 条指纹，撤销快照、事件 ID 和稳定事件键不变。此项不计入 JVM 测试，不替代真机覆盖升级。
+- **Release R8 与权限核验**：`:app:assembleRelease --rerun-tasks` 离线通过（1 分 44 秒，92 项执行，`SKIPPED` 3、`NO-SOURCE` 8）。核对 Debug / Release 合并清单与 APK：版本 `1.4.1 (11)`，权限仅 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`RECEIVE_SMS`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED` 与自有动态接收器权限；**无** `INTERNET`、`ACCESS_NETWORK_STATE`、`READ_SMS`、`FOREGROUND_SERVICE`、`BIND_ACCESSIBILITY_SERVICE`。
+- **R8 映射核验**：`mapping.txt` 确认 `BillNotificationListenerService`、`BankSmsReceiver`、`CaptureBootReceiver`、`CaptureUndoReceiver`、`CopySyncWorker`、`CaptureRebindWorker`、`LedgerDatabase_Impl` 原类名完整保留。
+- **真机执行数**：v1.4.1 设备自动化与实机验收尚未执行（设备执行 0 项，见下方待执行清单）。
 
 ## 历史验证基线 · v1.3.1（versionCode 9）
 
@@ -33,7 +34,8 @@
 | 1.2.1 (7) | 24 | 55 | 66 | 145/145 | 面板下拉收起、手势边界、页头柔光与无框汇总 |
 | 1.3.0 (8) | 51 | 74 | 74 | 199/199 | 纯离线自动记账、三通道防重、表格去重与系统分享直达 |
 | 1.3.1 (9) | 54 | 75 | 77 | 206/206 | 无感后台重连保活、电池白名单入口、单手大键盘录入与银行短信解析修复 |
-| **1.4.0 (10)** | **61** | **82** | **86** | **229/229** | 首页长按直删、无外框切换器、Room v2 类别拖动排序、微信/支付宝无障碍识别、17 家银行规则增强与逐项风险说明 |
+| 1.4.0 (10) | 61 | 82 | 86 | 229/229 | 首页长按直删、无外框切换器、Room v2 类别拖动排序、17 家银行规则增强与逐项风险说明 |
+| **1.4.1 (11)** | **59** | **79** | **81** | **219/219** | 精简自动记账来源，兼容旧配置与防重记录 |
 
 ## 核心测试场景矩阵（T01～T11）
 
@@ -62,10 +64,11 @@
 ### 待测检查清单
 
 - [ ] **自动化仪器测试**：运行 `:data:connectedDebugAndroidTest` 与 `:app:connectedDebugAndroidTest`，分别记录通过、失败、错误与跳过数。
-- [ ] **v1.4.0 重点回归**（仅隔离测试账本）：
+- [ ] **v1.4.1 重点回归**（仅隔离测试账本）：
   - 首页首尾行长按高亮、浮窗避让、外部与返回键关闭；点击红色「删除」直接删除且只执行一次，失败保留记录。核对短按编辑、搜索不弹窗、编辑页二次确认及四向切月；
   - 三处胶囊切换器在深浅色、窄屏和大字号下的选中态、触控与过渡；收支类别独立拖动、跨屏双向滚动、禁跨区、取消与保存失败回滚、重启后录入和筛选顺序；
-  - 13 项说明、三通道风险取消/确认、拒绝授权与撤权、9 项自检及系统设置跳转。分别核对微信、支付宝结果页、聊天页、朋友圈、首页、纯余额页、历史账单和 60 秒跨源合并及提醒，检查无截图、无原文落盘；
+  - 10 项说明、通知与短信风险取消/确认、拒绝授权与撤权、7 项自检及系统设置跳转。核对同一通知更新、60 秒跨源合并、入账提醒与撤销；
+  - 从 v1.4.0 同签名覆盖升级，使用含旧来源及混合来源记录的测试库，确认旧服务与设置入口消失，通知和短信配置保留，首次入账与防重正常；
   - 同签名覆盖升级旧测试库，核对类别顺序和历史账目；验证旧 v1 备份导入及新 v2 自定义顺序往返。
 - [ ] **v1.3.1 重点回归**：
   - 自动记账默认关闭；开启通知监听与「后台自动重连保活」后，实测断连、划掉任务栏、重启、同签名覆盖升级与撤权恢复，确认全程零常驻通知、零弹窗/Toast；实测「关闭电池优化」放行、拒绝与回退；

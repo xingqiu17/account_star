@@ -47,14 +47,13 @@ import com.asterfall.accountbook.feature.settings.SettingsCard
 internal fun AutoCaptureScreen(model: AutoCaptureViewModel, back: () -> Unit) {
     val config by model.config.collectAsStateWithLifecycle()
     val failed by model.failed.collectAsStateWithLifecycle()
-    val pageConnected by BillAccessibilityService.connected.collectAsStateWithLifecycle()
     val connected by BillNotificationListenerService.connected.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var status by remember { mutableStateOf(CaptureStatusChecker.read(context)) }
     fun refresh() {
         status = CaptureStatusChecker.read(context)
     }
-    LifecycleResumeEffect(connected, pageConnected) {
+    LifecycleResumeEffect(connected) {
         refresh()
         onPauseOrDispose { }
     }
@@ -78,7 +77,6 @@ internal fun AutoCaptureScreen(model: AutoCaptureViewModel, back: () -> Unit) {
             }
             if (failed) Warning(R.string.capture_failed)
             ListenerCard(config, status, model)
-            PagesCard(config, status, model)
             SmsCard(config, status, model)
             AlertCard(config, status, model) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -101,10 +99,6 @@ private fun SourceConsent(model: AutoCaptureViewModel, requestSms: () -> Unit) {
             when (option) {
                 CaptureOption.LISTENER -> if (!status.listener) {
                     context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                }
-
-                CaptureOption.PAGES -> if (!status.pages) {
-                    context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 }
 
                 CaptureOption.SMS -> if (!status.sms) requestSms()
@@ -152,37 +146,6 @@ private fun ListenerCard(
         SettingDivider()
         CaptureSwitch(CaptureOption.KEEP_ALIVE, config.keepAliveEnabled, enabled) {
             model.toggle(CaptureOption.KEEP_ALIVE, it)
-        }
-    }
-}
-
-@Composable
-private fun PagesCard(
-    config: AutoCaptureConfig,
-    status: CaptureStatus,
-    model: AutoCaptureViewModel
-) {
-    val context = LocalContext.current
-    val enabled = config.masterEnabled && config.accessibilityEnabled
-    SectionTitle(R.string.capture_pages)
-    SettingsCard {
-        CaptureSwitch(CaptureOption.PAGES, config.accessibilityEnabled, config.masterEnabled) {
-            model.request(CaptureOption.PAGES, it)
-        }
-        if (enabled && !status.pages) {
-            val message = if (status.accessibilityAccess) {
-                R.string.capture_page_offline
-            } else {
-                R.string.capture_page_denied
-            }
-            Warning(message) { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
-        }
-        SettingDivider()
-        CaptureSwitch(CaptureOption.WECHAT_PAGE, config.wechatAccessibilityEnabled, enabled) {
-            model.toggle(CaptureOption.WECHAT_PAGE, it)
-        }
-        CaptureSwitch(CaptureOption.ALIPAY_PAGE, config.alipayAccessibilityEnabled, enabled) {
-            model.toggle(CaptureOption.ALIPAY_PAGE, it)
         }
     }
 }
@@ -284,8 +247,6 @@ private fun StatusCard(status: CaptureStatus, config: AutoCaptureConfig) {
             val checks = listOf(
                 R.string.capture_access to status.access,
                 R.string.capture_connection to status.connected,
-                R.string.capture_page_access to status.accessibilityAccess,
-                R.string.capture_page_connection to status.accessibilityConnected,
                 R.string.capture_sms_permission to status.sms,
                 R.string.capture_post to status.post,
                 R.string.capture_system to status.notifications,
@@ -301,11 +262,6 @@ private fun StatusCard(status: CaptureStatus, config: AutoCaptureConfig) {
                         stringResource(value)
                     )
                 )
-            }
-        }
-        if (config.masterEnabled && config.accessibilityEnabled && !status.pages) {
-            TextButton(onClick = { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) }) {
-                Text(stringResource(R.string.capture_page_settings))
             }
         }
         if (config.shouldKeepAlive && !status.ignoringBattery) {

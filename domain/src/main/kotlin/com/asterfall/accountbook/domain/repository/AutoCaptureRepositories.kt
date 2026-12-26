@@ -7,15 +7,7 @@ import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
-interface AccessibilitySources {
-    suspend fun setAccessibilityEnabled(enabled: Boolean)
-    suspend fun setWechatAccessibilityEnabled(enabled: Boolean)
-    suspend fun setAlipayAccessibilityEnabled(enabled: Boolean)
-}
-
-interface AutoCaptureSettingsRepository :
-    BankSmsSources,
-    AccessibilitySources {
+interface AutoCaptureSettingsRepository : BankSmsSources {
     fun observeConfig(): Flow<AutoCaptureConfig>
     suspend fun currentConfig(): AutoCaptureConfig = observeConfig().first()
     suspend fun setMasterEnabled(enabled: Boolean)

@@ -34,7 +34,9 @@ internal interface CaptureHistory {
     fun undo(record: CaptureRecord, now: Long)
 }
 
-private const val STORE_VERSION = 3
+private const val STORE_VERSION = 4
+private const val STABLE_KEYS_VERSION = 3
+private const val ORPHAN = "event_id NOT IN (SELECT event_id FROM capture_records)"
 private const val META = "CREATE TABLE capture_meta(id INTEGER PRIMARY KEY CHECK(id=1)," +
     "pending_clear INTEGER NOT NULL DEFAULT 0)"
 
@@ -75,10 +77,40 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             db.execSQL(META)
             db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
         }
-        if (oldVersion < STORE_VERSION) {
+        if (oldVersion < STABLE_KEYS_VERSION) {
             db.execSQL(
                 "ALTER TABLE capture_records ADD COLUMN stable_event_keys TEXT NOT NULL DEFAULT ''"
             )
+        }
+        if (oldVersion < STORE_VERSION) {
+            val retired = arrayOf("WECHAT_ACCESSIBILITY", "ALIPAY_ACCESSIBILITY")
+            for (name in retired) {
+                db.execSQL(
+                    """UPDATE capture_records SET merged_channels =
+                        trim(replace(',' || merged_channels || ',', ?, ','), ',')
+                        WHERE instr(merged_channels, ?) > 0""",
+                    arrayOf(",$name,", name)
+                )
+            }
+            // 先保留混合记录的事件 ID、撤销快照和全部指纹，再清理纯退役来源。
+            val sql = "SELECT event_id, merged_channels FROM capture_records " +
+                "WHERE channel IN (?,?) AND merged_channels <> ''"
+            val replacements = db.rawQuery(sql, retired).use { rows ->
+                buildMap {
+                    while (rows.moveToNext()) {
+                        val channel = StoredChannels.primary(null, rows.getString(1)) ?: continue
+                        put(rows.getString(0), channel.name)
+                    }
+                }
+            }
+            for ((event, channel) in replacements) {
+                db.execSQL(
+                    "UPDATE capture_records SET channel=? WHERE event_id=?",
+                    arrayOf(channel, event)
+                )
+            }
+            db.delete("capture_records", "channel IN (?,?)", retired)
+            db.delete("capture_fingerprints", ORPHAN, null)
         }
     }
 
@@ -86,8 +118,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         val expired = "ledger_epoch<>? OR (captured_at<? AND state IN ('COMMITTED','UNDONE')) " +
             "OR (SELECT pending_clear FROM capture_meta WHERE id=1)=1"
         delete("capture_records", expired, arrayOf(epoch, captureCutoff(now).toString()))
-        val orphan = "event_id NOT IN (SELECT event_id FROM capture_records)"
-        delete("capture_fingerprints", orphan, null)
+        delete("capture_fingerprints", ORPHAN, null)
         execSQL("UPDATE capture_meta SET pending_clear=0 WHERE id=1 AND pending_clear=1")
     }
 
@@ -183,7 +214,7 @@ internal fun AutoCaptureStore.advanceEpoch(previous: String, next: String) {
 
 private fun SQLiteOpenHelper.queryRecords(where: String, vararg args: String): List<CaptureRecord> =
     readableDatabase.rawQuery("SELECT * FROM capture_records WHERE $where", args).use { cursor ->
-        buildList { while (cursor.moveToNext()) add(cursor.record()) }
+        buildList { while (cursor.moveToNext()) cursor.record()?.let { add(it) } }
     }
 
 private fun SQLiteDatabase.replaceSnapshot(record: CaptureRecord) {
@@ -226,15 +257,29 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("captured_at", candidate.capturedAt)
 }
 
-private fun Cursor.record(): CaptureRecord {
+internal object StoredChannels {
+    private val byName = CaptureChannel.entries.associateBy { it.name }
+
+    fun parse(name: String?) = byName[name]
+
+    fun primary(name: String?, names: String) =
+        parse(name) ?: names.split(',').firstNotNullOfOrNull(::parse)
+
+    fun merged(names: String, channel: CaptureChannel) =
+        names.split(',').mapNotNull(::parse).toSet().ifEmpty { setOf(channel) }
+}
+
+private fun Cursor.record(): CaptureRecord? {
     fun text(key: String) = getString(getColumnIndexOrThrow(key))
     fun number(key: String) = getLong(getColumnIndexOrThrow(key))
+    val merged = text("merged_channels")
+    val channel = StoredChannels.primary(text("channel"), merged) ?: return null
     val candidate = DedupCandidate(
         text("event_id"), number("captured_at"), TransactionType.valueOf(text("type")),
-        number("amount_fen"), CaptureChannel.valueOf(text("channel")), text("bank_code"),
+        number("amount_fen"), channel, text("bank_code"),
         text("normalized_name"), number("has_merchant_name") != 0L,
         number("is_third_party_proxy") != 0L, ProxyTarget.valueOf(text("proxy_target")),
-        text("merged_channels").split(',').map(CaptureChannel::valueOf).toSet(),
+        StoredChannels.merged(merged, channel),
         text("stable_event_keys").lines().filter { it.isNotEmpty() }.toSet()
     )
     return CaptureRecord(
