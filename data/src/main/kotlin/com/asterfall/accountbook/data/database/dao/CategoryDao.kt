@@ -10,6 +10,11 @@ import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.TransactionType
 import kotlinx.coroutines.flow.Flow
 
+internal const val ALL_CATEGORIES =
+    "SELECT * FROM categories ORDER BY is_enabled DESC, sort_order ASC, id ASC"
+internal const val CATEGORY_TRANSACTION_COUNT =
+    "SELECT COUNT(*) FROM transactions WHERE category_id = :categoryId"
+
 internal data class CountedCategory(@Embedded val category: CategoryEntity, val total: Long)
 
 internal data class CategoryPosition(val id: Long, @ColumnInfo(name = "sort_order") val order: Int)
@@ -18,6 +23,12 @@ internal data class CategoryPosition(val id: Long, @ColumnInfo(name = "sort_orde
 internal interface CategoryDao : CategoryOrderDao {
     @Query("SELECT * FROM categories WHERE is_enabled=1 ORDER BY sort_order ASC, id ASC")
     fun enabled(): Flow<List<CategoryEntity>>
+
+    @Query(ALL_CATEGORIES)
+    fun observeAll(): Flow<List<CategoryEntity>>
+
+    @Query(CATEGORY_TRANSACTION_COUNT)
+    suspend fun transactionCount(categoryId: Long): Int
 
     @Query("SELECT * FROM categories WHERE id=:id")
     fun find(id: Long): CategoryEntity?

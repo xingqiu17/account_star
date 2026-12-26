@@ -24,8 +24,8 @@ import com.asterfall.accountbook.ui.component.DialogAction
 internal enum class CaptureOption(
     val title: Int,
     val summary: Int,
-    val benefit: Int,
-    val risk: Int
+    val benefit: Int? = null,
+    val risk: Int? = null
 ) {
     MASTER(
         R.string.capture_master,
@@ -39,24 +39,9 @@ internal enum class CaptureOption(
         R.string.capture_listener_use,
         R.string.capture_listener_risk
     ),
-    WECHAT(
-        R.string.capture_wechat,
-        R.string.capture_wechat_hint,
-        R.string.capture_wechat_use,
-        R.string.capture_wechat_risk
-    ),
-    ALIPAY(
-        R.string.capture_alipay,
-        R.string.capture_alipay_hint,
-        R.string.capture_alipay_use,
-        R.string.capture_alipay_risk
-    ),
-    BANK_APP(
-        R.string.capture_bank_app,
-        R.string.capture_bank_app_hint,
-        R.string.capture_bank_app_use,
-        R.string.capture_bank_app_risk
-    ),
+    WECHAT(R.string.capture_wechat, R.string.capture_wechat_hint),
+    ALIPAY(R.string.capture_alipay, R.string.capture_alipay_hint),
+    BANK_APP(R.string.capture_bank_app, R.string.capture_bank_app_hint),
     BANK_SMS_NOTIFICATION(
         R.string.capture_sms_notification,
         R.string.capture_sms_notification_hint,
@@ -75,18 +60,8 @@ internal enum class CaptureOption(
         R.string.capture_sms_use,
         R.string.capture_sms_risk
     ),
-    BANKS(
-        R.string.capture_banks,
-        R.string.capture_bank_count,
-        R.string.capture_banks_use,
-        R.string.capture_banks_risk
-    ),
-    CUSTOM(
-        R.string.capture_custom,
-        R.string.capture_custom_count,
-        R.string.capture_custom_use,
-        R.string.capture_custom_risk
-    ),
+    BANKS(R.string.capture_banks, R.string.capture_bank_count),
+    CUSTOM(R.string.capture_custom, R.string.capture_custom_count),
     ALERT(
         R.string.capture_alert,
         R.string.capture_alert_hint,
@@ -110,6 +85,7 @@ internal fun CaptureSwitch(
 
 @Composable
 internal fun WithDetails(option: CaptureOption, content: @Composable () -> Unit) {
+    if (option.benefit == null) return content()
     var showing by rememberSaveable { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { content() }
@@ -138,9 +114,8 @@ internal fun CaptureDetails(
         cancelLabel = if (accept == null) null else R.string.cancel
     ) {
         Text(stringResource(R.string.capture_benefit), fontWeight = FontWeight.Bold)
-        Text(stringResource(option.benefit))
+        Text(stringResource(requireNotNull(option.benefit)))
         Text(stringResource(R.string.capture_risk), fontWeight = FontWeight.Bold)
-        Text(stringResource(option.risk))
-        if (accept != null) Text(stringResource(R.string.capture_offline))
+        Text(stringResource(requireNotNull(option.risk)))
     }
 }

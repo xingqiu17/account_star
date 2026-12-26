@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -25,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -57,11 +60,13 @@ private val TransactionType.label get() =
 internal fun CategoryScreen(
     handle: LedgerHandle,
     initial: TransactionType,
+    warm: List<Category>,
     fault: (AppError) -> Unit,
     back: () -> Unit
 ) {
     val model: CategoryViewModel = hiltViewModel()
-    val items by model.items.collectAsStateWithLifecycle()
+    val loaded by model.items.collectAsStateWithLifecycle()
+    val items = loaded.ifEmpty { warm }
     val preview by model.preview.collectAsStateWithLifecycle()
     val orderError by model.orderError.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -73,21 +78,32 @@ internal fun CategoryScreen(
     }
     val editor by model.editor.collectAsStateWithLifecycle()
     val error by model.fault.collectAsStateWithLifecycle()
-    LaunchedEffect(handle) { model.attach(handle) }
+    LaunchedEffect(handle) { model.attach(handle, warm) }
     LaunchedEffect(error) { error?.let(fault) }
     var type by rememberSaveable { mutableStateOf(initial) }
-    Column(Modifier.safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         CategoryBar(type, back, { type = it }) { model.edit(type) }
         key(type) {
-            val rows = items.filter {
-                it.category.type == type && !SystemCategories.isSystemHidden(it.category)
+            val (enabled, disabled) = remember(items, preview, type) {
+                categorySections(items, preview, type)
             }
-            val enabled = preview?.takeIf { it.first().category.type == type }
-                ?: rows.filter { it.category.isEnabled }
-            SortableCategories(type, enabled, rows.filterNot { it.category.isEnabled }, model)
+            SortableCategories(type, enabled, disabled, model, Modifier.weight(1f))
         }
     }
-    editor?.let { EditorSheet(it, model) }
+    editor?.let { key(it.item?.id) { EditorSheet(it, model) } }
+}
+
+internal fun categorySections(
+    items: List<Category>,
+    preview: List<Category>?,
+    type: TransactionType
+): Pair<List<Category>, List<Category>> {
+    val (active, inactive) = items.filter {
+        it.type == type && !SystemCategories.isSystemHidden(it)
+    }.partition { it.isEnabled }
+    // 两个状态可能分帧到达，不能让旧预览和停用区共用同一个网格键。
+    val order = preview?.takeIf { it.firstOrNull()?.type == type && it.matchesActive(active) }
+    return (order ?: active) to inactive
 }
 
 @Composable
@@ -123,8 +139,7 @@ private fun Action(label: Int, click: () -> Unit) {
 
 @Composable
 private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
-    val item = editor.item
-    val category = item?.category
+    val category = editor.item
     var name by rememberSaveable { mutableStateOf(category?.name.orEmpty()) }
     var icon by rememberSaveable { mutableStateOf(category?.iconKey.orEmpty()) }
     var disabling by rememberSaveable { mutableStateOf(false) }
@@ -138,12 +153,12 @@ private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            if (item == null) {
+            if (category == null) {
                 Text(stringResource(R.string.category_lock))
                 IconPicker(editor.type, icon) { icon = it }
             } else {
-                CategoryIcon(item.category)
-                Text(stringResource(R.string.category_detail, item.transactionCount))
+                CategoryIcon(category)
+                editor.transactionCount?.let { Text(stringResource(R.string.category_detail, it)) }
             }
             editor.error?.let { CategoryError(it, editor.type) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -154,7 +169,7 @@ private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
                     Action(R.string.enable_again) { model.setEnabled(true) }
                 }
                 Button(onClick = { model.submit(name, icon) }, enabled = !editor.saving) {
-                    Text(stringResource(if (item == null) R.string.save else R.string.rename))
+                    Text(stringResource(if (category == null) R.string.save else R.string.rename))
                 }
             }
         }
@@ -170,7 +185,7 @@ private fun ConfirmCategory(editor: CategoryEditor, model: CategoryViewModel, cl
     val message = if (enable) {
         stringResource(R.string.duplicate_disabled)
     } else {
-        stringResource(R.string.disable_title, requireNotNull(editor.item).category.name)
+        stringResource(R.string.disable_title, requireNotNull(editor.item).name)
     }
     val cancel = { if (enable) model.dismiss() else close() }
     AccountBookDialog(

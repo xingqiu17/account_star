@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -36,13 +37,13 @@ import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.toOffset
 import androidx.compose.ui.zIndex
 import com.asterfall.accountbook.R
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.TransactionType
-import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.ui.component.CategoryGrid
 import com.asterfall.accountbook.ui.component.CategoryGridTile
 
 private class CategoryDrag(val grid: LazyGridState, val model: CategoryViewModel) {
-    var active by mutableStateOf<CategoryItem?>(null)
+    var active by mutableStateOf<Category?>(null)
     var finger by mutableStateOf(Offset.Zero)
     var grab = Offset.Zero
     var width = 0
@@ -59,7 +60,7 @@ private class CategoryDrag(val grid: LazyGridState, val model: CategoryViewModel
             finger = point
             grab = point - cell.offset.toOffset()
             width = cell.size.width
-            active = model.preview.value?.first { it.category.id == id }
+            active = model.preview.value?.first { it.id == id }
         }
         return active != null
     }
@@ -69,7 +70,7 @@ private class CategoryDrag(val grid: LazyGridState, val model: CategoryViewModel
         val cell = hit(point) ?: return
         val slot = cell.index - 1
         if (slot !in 0 until enabledCount) return
-        active?.let { model.moveTo(it.category.id, slot) }
+        active?.let { model.moveTo(it.id, slot) }
     }
 
     fun end(commit: Boolean) {
@@ -107,7 +108,7 @@ private fun Modifier.dragCategories(
 }
 
 @Composable
-private fun DragOverlay(drag: CategoryDrag, item: CategoryItem, count: Int) {
+private fun DragOverlay(drag: CategoryDrag, item: Category, count: Int) {
     val density = LocalDensity.current
     val edge = with(density) { 56.dp.toPx() }
     val speed = with(density) { 8.dp.toPx() }
@@ -134,34 +135,45 @@ private fun DragOverlay(drag: CategoryDrag, item: CategoryItem, count: Int) {
             .width(with(density) { drag.width.toDp() }).scale(1.07f)
             .shadow(6.dp, shape).background(MaterialTheme.colorScheme.surface, shape)
             .clearAndSetSemantics { }
-    ) { CategoryGridTile(item.category) {} }
+    ) { CategoryGridTile(item) {} }
 }
 
 @Composable
 internal fun SortableCategories(
     type: TransactionType,
-    enabled: List<CategoryItem>,
-    disabled: List<CategoryItem>,
-    model: CategoryViewModel
+    enabled: List<Category>,
+    disabled: List<Category>,
+    model: CategoryViewModel,
+    modifier: Modifier
 ) {
     val grid = rememberLazyGridState()
     val drag = remember(grid, model) { CategoryDrag(grid, model) }
+    LaunchedEffect(drag) {
+        model.preview.collect { if (it == null) drag.active = null }
+    }
     val enabledCount by rememberUpdatedState(enabled.size)
     CategoryGrid(
+        modifier = modifier.fillMaxSize(),
         state = grid,
         gridModifier = Modifier.dragCategories(type, drag) { enabledCount },
         overlay = { drag.active?.let { DragOverlay(drag, it, enabled.size) } }
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.enabled_categories) }
-        items(enabled, key = { it.category.id }) { item ->
-            val moving = drag.active?.category?.id == item.category.id
-            Box(if (moving) Modifier.alpha(0f) else Modifier.animateItem()) {
-                CategoryGridTile(item.category) { model.edit(type, item) }
-            }
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
+            SectionTitle(R.string.enabled_categories)
         }
-        item(span = { GridItemSpan(maxLineSpan) }) { SectionTitle(R.string.disabled_categories) }
-        items(disabled, key = { it.category.id }) { item ->
-            CategoryGridTile(item.category) { model.edit(type, item) }
+        items(enabled, key = { it.id }, contentType = { "enabled" }) { item ->
+            val tile = if (drag.active?.id == item.id) {
+                Modifier.alpha(0f)
+            } else {
+                Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+            }
+            Box(tile) { CategoryGridTile(item) { model.edit(type, item) } }
+        }
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
+            SectionTitle(R.string.disabled_categories)
+        }
+        items(disabled, key = { it.id }, contentType = { "disabled" }) { item ->
+            CategoryGridTile(item) { model.edit(type, item) }
         }
     }
 }
