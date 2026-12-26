@@ -3,39 +3,23 @@ package com.asterfall.accountbook
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.w3c.dom.Element
 
 class BackupRulesTest {
     @Test
-    fun accessibilityBindingIsSystemProtectedAndLimitedToPaymentApps() {
+    fun manifestExcludesAccessibilityServiceAndForbiddenPermissions() {
         val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val manifest = parser.parse(File("src/main/AndroidManifest.xml"))
         val services = manifest.getElementsByTagName("service")
-        val service = (0 until services.length).map { services.item(it) as Element }.single {
-            it.getAttribute("android:name") == ".feature.capture.BillAccessibilityService"
+        for (index in 0 until services.length) {
+            val service = services.item(index) as Element
+            val permission = service.getAttribute("android:permission")
+            assertFalse(permission == "android.permission.BIND_ACCESSIBILITY_SERVICE")
         }
-        assertEquals(
-            "android.permission.BIND_ACCESSIBILITY_SERVICE",
-            service.getAttribute("android:permission")
-        )
-        val metadata = service.getElementsByTagName("meta-data").item(0) as Element
-        assertEquals("@xml/bill_accessibility_service", metadata.getAttribute("android:resource"))
-        val config = parser.parse(
-            File("src/main/res/xml/bill_accessibility_service.xml")
-        ).documentElement
-        assertEquals(
-            "com.tencent.mm,com.eg.android.AlipayGphone",
-            config.getAttribute("android:packageNames")
-        )
-        assertEquals(
-            "typeWindowStateChanged|typeWindowContentChanged",
-            config.getAttribute("android:accessibilityEventTypes")
-        )
-        assertEquals("true", config.getAttribute("android:canRetrieveWindowContent"))
-        assertEquals("200", config.getAttribute("android:notificationTimeout"))
-        assertEquals("", config.getAttribute("android:canTakeScreenshot"))
+        assertFalse(File("src/main/res/xml/bill_accessibility_service.xml").exists())
         val permissions = manifest.getElementsByTagName("uses-permission")
         val blocked = setOf("INTERNET", "ACCESS_NETWORK_STATE", "READ_SMS", "FOREGROUND_SERVICE")
         for (index in 0 until permissions.length) {
@@ -43,7 +27,6 @@ class BackupRulesTest {
             val name = permission.getAttribute("android:name").substringAfterLast('.')
             assertTrue(name !in blocked || permission.getAttribute("tools:node") == "remove")
         }
-        assertTrue(File("proguard-rules.pro").readText().contains("BillAccessibilityService"))
     }
 
     @Test

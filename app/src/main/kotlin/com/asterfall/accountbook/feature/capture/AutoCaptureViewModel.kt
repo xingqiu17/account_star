@@ -77,7 +77,6 @@ internal class AutoCaptureViewModel(
             if (value && !currentConfig().masterEnabled) return@update
             when (option) {
                 CaptureOption.LISTENER -> setNotificationListenerEnabled(value)
-                CaptureOption.PAGES -> setAccessibilityEnabled(value)
                 CaptureOption.SMS -> setBankSmsEnabled(value)
                 else -> error("Not a capture source")
             }
@@ -90,8 +89,6 @@ internal class AutoCaptureViewModel(
             CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
             CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
             CaptureOption.BANK_APP -> setBankAppNotificationEnabled(value)
-            CaptureOption.WECHAT_PAGE -> setWechatAccessibilityEnabled(value)
-            CaptureOption.ALIPAY_PAGE -> setAlipayAccessibilityEnabled(value)
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }

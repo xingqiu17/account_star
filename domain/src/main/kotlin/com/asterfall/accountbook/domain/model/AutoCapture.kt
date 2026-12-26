@@ -13,9 +13,7 @@ enum class CaptureChannel(
     WECHAT_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
     ALIPAY_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY),
     BANK_APP_NOTIFICATION(CaptureSourceRole.BANK),
-    BANK_SMS(CaptureSourceRole.BANK),
-    WECHAT_ACCESSIBILITY(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
-    ALIPAY_ACCESSIBILITY(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY)
+    BANK_SMS(CaptureSourceRole.BANK)
 }
 
 data class AutoCaptureConfig(
@@ -28,10 +26,7 @@ data class AutoCaptureConfig(
     val selectedBankCodes: Set<String> = emptySet(),
     val customSmsSenders: Set<String> = emptySet(),
     val captureAlertEnabled: Boolean = false,
-    val keepAliveEnabled: Boolean = false,
-    val accessibilityEnabled: Boolean = false,
-    val wechatAccessibilityEnabled: Boolean = false,
-    val alipayAccessibilityEnabled: Boolean = false
+    val keepAliveEnabled: Boolean = false
 ) {
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
 }

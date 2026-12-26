@@ -63,24 +63,6 @@ internal enum class CaptureOption(
         R.string.capture_keep_alive_use,
         R.string.capture_keep_alive_risk
     ),
-    PAGES(
-        R.string.capture_pages,
-        R.string.capture_pages_hint,
-        R.string.capture_pages_use,
-        R.string.capture_pages_risk
-    ),
-    WECHAT_PAGE(
-        R.string.capture_wechat_page,
-        R.string.capture_wechat_page_hint,
-        R.string.capture_wechat_page_use,
-        R.string.capture_wechat_page_risk
-    ),
-    ALIPAY_PAGE(
-        R.string.capture_alipay_page,
-        R.string.capture_alipay_page_hint,
-        R.string.capture_alipay_page_use,
-        R.string.capture_alipay_page_risk
-    ),
     SMS(
         R.string.capture_sms,
         R.string.capture_sms_hint,

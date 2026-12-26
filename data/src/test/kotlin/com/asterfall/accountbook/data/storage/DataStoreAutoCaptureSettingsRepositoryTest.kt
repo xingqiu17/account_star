@@ -1,5 +1,8 @@
 package com.asterfall.accountbook.data.storage
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -42,25 +45,23 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
     }
 
     @Test
-    fun accessibilityPersistsAfterReopen() = runBlocking {
-        settings { setAccessibilityEnabled(true) }
-        settings { assertEquals(AutoCaptureConfig(accessibilityEnabled = true), currentConfig()) }
-    }
-
-    @Test
-    fun wechatPagePersistsIndependently() = runBlocking {
-        settings { setWechatAccessibilityEnabled(true) }
-        settings {
-            assertEquals(AutoCaptureConfig(wechatAccessibilityEnabled = true), currentConfig())
+    fun legacyKeysAreIgnoredAfterReopeningExistingPreferences() = runBlocking {
+        val job = Job()
+        try {
+            val scope = CoroutineScope(job + Dispatchers.IO)
+            val store = PreferenceDataStoreFactory.create(scope = scope) {
+                File(temp.root, "auto_capture.preferences_pb")
+            }
+            store.edit {
+                it[booleanPreferencesKey("master")] = true
+                it[booleanPreferencesKey("accessibility")] = true
+                it[booleanPreferencesKey("wechat_accessibility")] = true
+                it[booleanPreferencesKey("alipay_accessibility")] = true
+            }
+        } finally {
+            job.cancelAndJoin()
         }
-    }
-
-    @Test
-    fun alipayPagePersistsIndependently() = runBlocking {
-        settings { setAlipayAccessibilityEnabled(true) }
-        settings {
-            assertEquals(AutoCaptureConfig(alipayAccessibilityEnabled = true), currentConfig())
-        }
+        settings { assertEquals(AutoCaptureConfig(masterEnabled = true), currentConfig()) }
     }
 
     @Test

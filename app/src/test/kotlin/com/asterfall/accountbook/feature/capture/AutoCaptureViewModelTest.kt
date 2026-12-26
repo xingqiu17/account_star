@@ -41,7 +41,7 @@ class AutoCaptureViewModelTest {
     @Test
     fun riskSourcesRequireConfirmationAndCancelDoesNotPersist() {
         model.master(true)
-        listOf(CaptureOption.LISTENER, CaptureOption.SMS, CaptureOption.PAGES).forEach {
+        listOf(CaptureOption.LISTENER, CaptureOption.SMS).forEach {
             val before = config
             model.request(it, true)
             assertEquals(it, model.pending.value)
@@ -54,24 +54,6 @@ class AutoCaptureViewModelTest {
             model.request(it, false)
             assertEquals(before, config)
         }
-    }
-
-    @Test
-    fun pagesNeedAccessConnectionAndAnEnabledProvider() {
-        model.master(true)
-        enable(CaptureOption.PAGES)
-        val status = denied.copy(accessibilityAccess = true, accessibilityConnected = true)
-        assertFalse(status.ready(config))
-        model.toggle(CaptureOption.WECHAT_PAGE, true)
-        assertFalse(status.copy(accessibilityAccess = false).ready(config))
-        assertFalse(status.copy(accessibilityConnected = false).ready(config))
-        assertTrue(status.ready(config))
-        model.toggle(CaptureOption.WECHAT_PAGE, false)
-        model.toggle(CaptureOption.ALIPAY_PAGE, true)
-        assertTrue(status.ready(config))
-        model.master(false)
-        assertFalse(status.ready(config))
-        assertTrue(config.alipayAccessibilityEnabled)
     }
 
     @Test
@@ -146,16 +128,6 @@ class AutoCaptureViewModelTest {
 }
 
 private class Settings : AutoCaptureSettingsRepository {
-    override suspend fun setAccessibilityEnabled(enabled: Boolean) {
-        state.value = state.value.copy(accessibilityEnabled = enabled)
-    }
-    override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) {
-        state.value = state.value.copy(wechatAccessibilityEnabled = enabled)
-    }
-    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) {
-        state.value = state.value.copy(alipayAccessibilityEnabled = enabled)
-    }
-
     private val state = MutableStateFlow(AutoCaptureConfig())
     override fun observeConfig() = state
     override suspend fun currentConfig() = state.value

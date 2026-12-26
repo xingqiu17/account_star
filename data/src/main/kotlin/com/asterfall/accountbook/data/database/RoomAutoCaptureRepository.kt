@@ -235,14 +235,6 @@ private fun AutoCaptureConfig.allowedSms(signal: RawCaptureSignal): RawCaptureSi
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
     if (!masterEnabled) return null
     return when (signal.channel) {
-        CaptureChannel.WECHAT_ACCESSIBILITY -> signal.copy(bankCode = null).takeIf {
-            accessibilityEnabled && wechatAccessibilityEnabled
-        }
-
-        CaptureChannel.ALIPAY_ACCESSIBILITY -> signal.copy(bankCode = null).takeIf {
-            accessibilityEnabled && alipayAccessibilityEnabled
-        }
-
         CaptureChannel.BANK_SMS -> allowedSms(signal)
 
         CaptureChannel.BANK_APP_NOTIFICATION -> {

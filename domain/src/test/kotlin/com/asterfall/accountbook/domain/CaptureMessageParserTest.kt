@@ -73,12 +73,8 @@ class CaptureMessageParserTest {
         assertEquals(EXPENSE, parse("微信转账成功12元", service).type)
         assertEquals(INCOME, parse("微信退款到账12元", service).type)
         assertEquals(INCOME, parse("收款到账12元", wechat.copy(title = "微信收款商业版")).type)
-        val page = wechat.copy(channel = CaptureChannel.WECHAT_ACCESSIBILITY, title = "")
-        assertEquals(INCOME, parse("收到转账12元", page).type)
-        listOf(alipay, alipay.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY)).forEach {
-            assertEquals(2850L, parse("支付成功 28.50 元（立减 1.50 元）", it).amountFen)
-            assertNull(parser.parse(it.copy(body = "立减活动，支付成功10元")))
-        }
+        assertEquals(2850L, parse("支付成功 28.50 元（立减 1.50 元）", alipay).amountFen)
+        assertNull(parser.parse(alipay.copy(body = "立减活动，支付成功10元")))
     }
 
     private fun parse(body: String, source: RawCaptureSignal = sms) =
@@ -184,10 +180,7 @@ class CaptureMessageParserTest {
             "账单详情\n-￥12.50\n转账到本人银行卡",
             "账单详情\n-￥12.50\n交易状态\n已关闭",
             "账单详情\n-￥12.50\n失败"
-        ).forEach {
-            val page = alipay.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY, title = "")
-            assertNull(it, parser.parse(page.copy(body = it)))
-        }
+        ).forEach { assertNull(it, parser.parse(alipay.copy(body = it))) }
         listOf(
             "您尾号0000卡转出至本人账户1000元",
             "您有100元刷卡金待使用",

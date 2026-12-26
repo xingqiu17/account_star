@@ -45,9 +45,7 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
                     !chat.containsMatchIn(body)
                 )
 
-        CaptureChannel.WECHAT_ACCESSIBILITY -> !chat.containsMatchIn(text)
-
-        CaptureChannel.ALIPAY_ACCESSIBILITY, CaptureChannel.ALIPAY_NOTIFICATION ->
+        CaptureChannel.ALIPAY_NOTIFICATION ->
             alipayMovement.containsMatchIn(text) && !chat.containsMatchIn(text)
 
         else -> true
