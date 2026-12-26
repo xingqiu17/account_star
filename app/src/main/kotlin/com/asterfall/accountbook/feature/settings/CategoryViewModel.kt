@@ -44,7 +44,7 @@ internal class CategoryViewModel @Inject constructor(
     private val enable: SetCategoryEnabledUseCase,
     private val reorder: ReorderCategoriesUseCase
 ) : ViewModel() {
-    val items = MutableStateFlow<List<Category>>(emptyList())
+    val items = MutableStateFlow<List<Category>?>(null)
     val preview = MutableStateFlow<List<Category>?>(null)
     private var countJob: Job? = null
     val orderError = MutableStateFlow<AppError?>(null)
@@ -53,10 +53,9 @@ internal class CategoryViewModel @Inject constructor(
     val fault = MutableStateFlow<AppError?>(null)
     private var session: LedgerHandle? = null
 
-    fun attach(handle: LedgerHandle, warm: List<Category> = emptyList()) {
+    fun attach(handle: LedgerHandle) {
         if (session != null) return
         session = handle
-        items.value = warm
         viewModelScope.launch {
             categories.observeAll(handle)
                 .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
@@ -72,7 +71,7 @@ internal class CategoryViewModel @Inject constructor(
     }
 
     fun begin(type: TransactionType, id: Long): Boolean {
-        val enabled = items.value.enabledFor(type)
+        val enabled = items.value.orEmpty().enabledFor(type)
         val valid = !savingOrder && session != null && enabled.any { it.id == id }
         if (valid) preview.value = enabled
         return valid
@@ -102,7 +101,7 @@ internal class CategoryViewModel @Inject constructor(
 
                 is AppResult.Success -> {
                     // Room 的失效通知可能晚于写事务返回，避免短暂跳回旧顺序。
-                    val current = items.value
+                    val current = items.value.orEmpty()
                     val byId = current.associateBy { it.id }
                     if (ids.all { byId[it]?.isEnabled == true }) {
                         val ordered = ids.map(byId::getValue).iterator()

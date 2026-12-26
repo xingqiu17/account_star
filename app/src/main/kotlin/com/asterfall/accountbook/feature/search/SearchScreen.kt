@@ -1,28 +1,41 @@
 package com.asterfall.accountbook.feature.search
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,14 +46,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -49,6 +70,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.ExpenseFilter
+import com.asterfall.accountbook.domain.model.ExpenseSummary
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.AmountRules
@@ -82,12 +104,29 @@ internal fun SearchScreen(
             focus = false
         }
     }
-    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize()) {
         SearchBar(filter.keyword, requester, back, model::keyword)
-        FilterBar(filter, today, model)
-        error?.let { SearchError(it) }
-        feed?.let { current ->
-            key(current) { Matches(current, model::retry, model::reset, edit) }
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .navigationBarsPadding().imePadding()
+        ) {
+            val short = maxHeight < 200.dp
+            FilterHost(filter, today, model) { filters ->
+                Column {
+                    if (!short) filters()
+                    val current = feed
+                    if (current == null) {
+                        LazyColumn {
+                            if (short) item(key = "filters") { filters() }
+                            error?.let { failure -> item(key = "error") { SearchError(failure) } }
+                        }
+                    } else {
+                        val reset = if (hasActiveFilter(filter)) model::reset else null
+                        key(current) { Matches(current, if (short) filters else null, reset, edit) }
+                    }
+                }
+            }
         }
     }
 }
@@ -100,42 +139,68 @@ private fun SearchBar(
     change: (String) -> Unit
 ) {
     val focus = LocalFocusManager.current
-    val fill = LocalAccountBookColors.current.mutedSurface
+    val warm = LocalAccountBookColors.current
+    val color = MaterialTheme.colorScheme
+    val gradient = Brush.linearGradient(listOf(warm.headerStart, warm.headerEnd))
+    val shape = RoundedCornerShape(16.dp)
+    var focused by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(end = 12.dp),
+        Modifier.fillMaxWidth()
+            .background(gradient, RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(top = 4.dp, bottom = 8.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = back) {
-            Icon(painterResource(R.drawable.ic_action_back), stringResource(R.string.back))
+            Icon(
+                painterResource(R.drawable.ic_action_back),
+                stringResource(R.string.back),
+                tint = warm.headerInk
+            )
         }
-        TextField(
+        BasicTextField(
             keyword,
             change,
-            modifier = Modifier.weight(1f).focusRequester(requester),
+            modifier = Modifier.weight(1f).heightIn(min = 44.dp).focusRequester(requester)
+                .onFocusChanged { focused = it.isFocused }
+                .background(color.surfaceContainerLowest, shape)
+                .border(1.5.dp, if (focused) color.secondary else warm.divider, shape),
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = fill,
-                unfocusedContainerColor = fill,
-                focusedIndicatorColor = Color.Transparent,
-                unfocusedIndicatorColor = Color.Transparent,
-                cursorColor = MaterialTheme.colorScheme.secondary
-            ),
-            placeholder = { Text(stringResource(R.string.search_hint)) },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = color.onSurface),
+            cursorBrush = SolidColor(color.secondary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-            trailingIcon = {
-                if (keyword.isNotEmpty()) {
-                    IconButton(onClick = { change("") }) {
-                        Icon(
-                            painterResource(R.drawable.ic_action_clear_circle),
-                            stringResource(R.string.clear_name),
-                            Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
+            decorationBox = { SearchContent(keyword, change, it) }
         )
+    }
+}
+
+@Composable
+private fun SearchContent(
+    keyword: String,
+    change: (String) -> Unit,
+    input: @Composable () -> Unit
+) {
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(R.drawable.ic_action_search), null, Modifier.size(18.dp), tint)
+        Box(Modifier.weight(1f).padding(start = 6.dp), contentAlignment = Alignment.CenterStart) {
+            if (keyword.isEmpty()) {
+                Text(stringResource(R.string.search_hint), color = tint, maxLines = 1)
+            }
+            input()
+        }
+        if (keyword.isNotEmpty()) {
+            IconButton(onClick = { change("") }) {
+                Icon(
+                    painterResource(R.drawable.ic_action_clear_circle),
+                    stringResource(R.string.clear_name),
+                    Modifier.size(20.dp),
+                    tint
+                )
+            }
+        }
     }
 }
 
@@ -168,7 +233,12 @@ internal fun SearchButton(label: Int, action: () -> Unit) {
 }
 
 @Composable
-internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edit: (Long) -> Unit) {
+internal fun Matches(
+    feed: SearchFeed,
+    filters: (@Composable () -> Unit)?,
+    reset: (() -> Unit)?,
+    edit: (Long) -> Unit
+) {
     val pages = feed.pages.collectAsLazyPagingItems()
     val summary by feed.summary.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
@@ -178,28 +248,9 @@ internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edi
     val compact = width < 340.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    Surface(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = LocalAccountBookColors.current.card
-    ) {
-        when (val result = summary) {
-            Load.Failed -> Retry(R.string.summary_error, retry)
-
-            Load.Loading -> Loading()
-
-            is Load.Data -> Text(
-                stringResource(
-                    R.string.expense_summary,
-                    result.value.count,
-                    AmountRules.display(result.value.totalFen)
-                ),
-                Modifier.padding(16.dp, 12.dp),
-                style = MaterialTheme.typography.titleMedium.tabularNumbers()
-            )
-        }
-    }
     LazyColumn(Modifier.fillMaxSize()) {
+        if (filters != null) item(key = "filters") { filters() }
+        item(key = "summary") { SummaryCard(summary, compact, feed::retrySummary) }
         val (rows, groups) = grouped.value
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
@@ -208,8 +259,14 @@ internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edi
         }
         groups.forEach { range ->
             val date = rows[range.first].date
-            stickyHeader(key = date.toString(), contentType = "day") {
-                MatchHeader(days, date, retry)
+            if (filters == null) {
+                stickyHeader(key = date.toString(), contentType = "day") {
+                    MatchHeader(days, date, compact, feed::retryDaily)
+                }
+            } else {
+                item(key = date.toString(), contentType = "day") {
+                    MatchHeader(days, date, compact, feed::retryDaily)
+                }
             }
             items(
                 count = range.last - range.first + 1,
@@ -229,39 +286,95 @@ internal fun Matches(feed: SearchFeed, retry: () -> Unit, reset: () -> Unit, edi
 }
 
 @Composable
-private fun MatchHeader(days: Load<Map<LocalDate, Long>>, date: LocalDate, retry: () -> Unit) {
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(12.dp)) {
-        when (days) {
-            Load.Failed -> Retry(R.string.summary_error, retry)
+private fun SummaryCard(summary: Load<ExpenseSummary>, compact: Boolean, retry: () -> Unit) {
+    val warm = LocalAccountBookColors.current
+    val color = MaterialTheme.colorScheme
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = warm.card,
+        border = BorderStroke(1.dp, warm.divider)
+    ) {
+        Box(
+            Modifier.drawBehind {
+                drawRect(color.primary, size = Size(4.dp.toPx(), size.height))
+            }
+        ) {
+            when (summary) {
+                Load.Failed -> Retry(R.string.summary_error, retry)
 
-            Load.Loading -> Text(date.toString())
+                Load.Loading -> Loading()
 
-            is Load.Data -> {
-                val total = days.value[date]
-                val label = total?.let {
-                    stringResource(R.string.expense_day, date.toString(), AmountRules.display(it))
+                is Load.Data -> FlowRow(
+                    Modifier.fillMaxWidth().padding(16.dp, 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    maxItemsInEachRow = if (compact) 1 else 2
+                ) {
+                    Text(
+                        stringResource(R.string.expense_count, summary.value.count),
+                        Modifier.align(Alignment.CenterVertically),
+                        color = color.onSurfaceVariant
+                    )
+                    Text(
+                        stringResource(
+                            R.string.expense_amount,
+                            AmountRules.display(summary.value.totalFen)
+                        ),
+                        style = MaterialTheme.typography.headlineSmall.tabularNumbers(),
+                        fontWeight = FontWeight.Bold
+                    )
                 }
-                Text(
-                    label ?: date.toString(),
-                    style = MaterialTheme.typography.bodyMedium.tabularNumbers()
-                )
             }
         }
     }
 }
 
 @Composable
-private fun EmptyMatches(refresh: LoadState, reset: () -> Unit) {
+private fun MatchHeader(
+    days: Load<Map<LocalDate, Long>>,
+    date: LocalDate,
+    compact: Boolean,
+    retry: () -> Unit
+) {
+    val warm = LocalAccountBookColors.current
+    Column(Modifier.fillMaxWidth().background(warm.card)) {
+        val amount = (days as? Load.Data)?.value?.get(date)?.let(AmountRules::display)
+        val label = amount?.let { stringResource(R.string.expense_day, date.toString(), it) }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(12.dp, 8.dp).clearAndSetSemantics {
+                text = AnnotatedString(label ?: date.toString())
+            },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            maxItemsInEachRow = if (compact) 1 else 2
+        ) {
+            Text(date.toString(), fontWeight = FontWeight.SemiBold)
+            if (amount != null) {
+                Text(
+                    stringResource(R.string.expense_amount, amount),
+                    style = MaterialTheme.typography.bodyMedium.tabularNumbers()
+                )
+            }
+        }
+        when (days) {
+            Load.Failed -> Retry(R.string.summary_error, retry)
+            Load.Loading -> Loading()
+            is Load.Data -> Unit
+        }
+        HorizontalDivider(color = warm.divider)
+    }
+}
+
+@Composable
+private fun EmptyMatches(refresh: LoadState, reset: (() -> Unit)?) {
     if (refresh is LoadState.Loading) {
         Loading()
     } else {
-        Row(
+        FlowRow(
             Modifier.fillMaxWidth().padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(stringResource(R.string.no_matches))
-            SearchButton(R.string.reset_filters, reset)
+            Text(stringResource(R.string.no_matches), Modifier.align(Alignment.CenterVertically))
+            if (reset != null) SearchButton(R.string.reset_filters, reset)
         }
     }
 }

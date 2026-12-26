@@ -9,15 +9,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,10 +24,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,49 +34,54 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.feature.settings.SectionTitle
 import com.asterfall.accountbook.feature.settings.SettingDivider
 import com.asterfall.accountbook.feature.settings.SettingRow
+import com.asterfall.accountbook.feature.settings.SettingSwitchRow
 import com.asterfall.accountbook.feature.settings.SettingsCard
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val CONNECTION_GRACE = 2_000L
 
 @Composable
 internal fun AutoCaptureScreen(
     model: AutoCaptureViewModel,
+    requestPermission: (String) -> Unit,
     back: () -> Unit,
     mappings: () -> Unit
 ) {
     val config by model.config.collectAsStateWithLifecycle()
-    val failed by model.failed.collectAsStateWithLifecycle()
+    val system by model.status.collectAsStateWithLifecycle()
+    val attempt by model.attempt.collectAsStateWithLifecycle()
     val connected by BillNotificationListenerService.connected.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var system by remember { mutableStateOf(CaptureStatusChecker.read(context)) }
-    var attempt by remember { mutableIntStateOf(0) }
-    fun refresh() {
-        system = CaptureStatusChecker.read(context)
-    }
-    fun reconnect() {
-        refresh()
-        attempt++
-        scope.launch { CaptureKeepAlive.reconnect(context) }
-    }
-    LifecycleResumeEffect(Unit) {
-        reconnect()
+    var dialog by rememberSaveable { mutableStateOf<CaptureOption?>(null) }
+    LifecycleResumeEffect(model) {
+        model.refreshStatus(reconnect = true)
         onPauseOrDispose { }
     }
     val waiting = config.masterEnabled && config.notificationListenerEnabled &&
-        system.access && !connected
-    val status = system.copy(connected = connected, reconnecting = reconnecting(waiting, attempt))
-    val permission = rememberLauncherForActivityResult(RequestPermission()) { refresh() }
-    SourceConsent(model) { permission.launch(Manifest.permission.RECEIVE_SMS) }
+        system?.access == true && !connected
+    val buffering = reconnecting(waiting, attempt)
+    val status = system?.copy(connected = connected, reconnecting = buffering)
+    dialog?.let { option ->
+        val close = { dialog = null }
+        when (option) {
+            CaptureOption.BANKS, CaptureOption.CUSTOM -> BankDialog(option, config, model, close)
+            else -> CaptureDetails(option, close)
+        }
+    }
+    val pending by model.pending.collectAsStateWithLifecycle()
+    pending?.let { CaptureDetails(it, { model.pending.value = null }, model::accept) }
+    SourceConsent(model, requestPermission)
     Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -87,18 +89,38 @@ internal fun AutoCaptureScreen(
             }
             Text(stringResource(R.string.auto_capture), style = MaterialTheme.typography.titleLarge)
         }
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+        config.CaptureCards(status, model, mappings, { dialog = it }, model::requestAlertPermission)
+    }
+}
+
+@Composable
+private fun AutoCaptureConfig.CaptureCards(
+    status: CaptureStatus?,
+    model: AutoCaptureViewModel,
+    mappings: () -> Unit,
+    show: (CaptureOption) -> Unit,
+    request: () -> Unit
+) {
+    val config = this
+    val failed by model.failed.collectAsStateWithLifecycle()
+    LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
+        item(key = "master") {
             SettingsCard {
-                CaptureSwitch(
-                    CaptureOption.MASTER,
-                    config.masterEnabled,
-                    summary = stringResource(status.summary(config)),
-                    change = model::master
-                )
+                WithDetails(CaptureOption.MASTER, show) {
+                    SettingSwitchRow(
+                        R.string.capture_master,
+                        config.masterEnabled,
+                        true,
+                        stringResource(status.summary(config)),
+                        model::master
+                    )
+                }
             }
             if (failed) Warning(R.string.capture_failed)
-            ListenerCard(config, status, model, ::reconnect)
-            SmsCard(config, status, model)
+        }
+        item(key = "listener") { ListenerCard(config, status, model, show) }
+        item(key = "sms") { SmsCard(config, status, model, show) }
+        item(key = "mappings") {
             SectionTitle(R.string.mapping_group)
             SettingsCard {
                 SettingRow(
@@ -107,13 +129,9 @@ internal fun AutoCaptureScreen(
                     action = mappings
                 )
             }
-            AlertCard(config, status, model) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
-            StatusCard(status, config)
         }
+        item(key = "alert") { AlertCard(config, status, model, show, request) }
+        item(key = "status") { StatusCard(status, config) }
     }
 }
 
@@ -130,23 +148,50 @@ private fun reconnecting(waiting: Boolean, attempt: Int): Boolean {
 }
 
 @Composable
-private fun SourceConsent(model: AutoCaptureViewModel, requestSms: () -> Unit) {
+private fun SourceConsent(model: AutoCaptureViewModel, requestPermission: (String) -> Unit) {
     val context = LocalContext.current
-    val pending by model.pending.collectAsStateWithLifecycle()
-    pending?.let { CaptureDetails(it, { model.pending.value = null }, model::accept) }
-    LaunchedEffect(model) {
-        model.permissions.collect { option ->
-            val status = CaptureStatusChecker.read(context)
-            when (option) {
-                CaptureOption.LISTENER -> if (!status.access) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val stage by lifecycle.currentStateAsState()
+    val pendingPermissions by model.pendingPermissions.collectAsStateWithLifecycle()
+    val activePermission by model.activePermission.collectAsStateWithLifecycle()
+    val current = pendingPermissions.firstOrNull()
+        .takeIf { activePermission == null }
+        .takeIf { stage == Lifecycle.State.RESUMED }
+    LaunchedEffect(current, activePermission) {
+        if (current == null) return@LaunchedEffect
+        val status = withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) }
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        val request = when (current) {
+            CaptureOption.LISTENER -> {
+                if (!status.access) {
                     context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                 } else {
-                    CaptureKeepAlive.reconnect(context, onEnable = true)
+                    withContext(Dispatchers.IO) {
+                        CaptureKeepAlive.reconnect(context, onEnable = true)
+                    }
                 }
+                null
+            }
 
-                CaptureOption.SMS -> if (!status.sms) requestSms()
+            CaptureOption.SMS -> if (status.sms) null else Manifest.permission.RECEIVE_SMS
 
-                else -> Unit
+            CaptureOption.ALERT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !status.post
+            ) {
+                Manifest.permission.POST_NOTIFICATIONS
+            } else {
+                null
+            }
+
+            else -> null
+        }
+        if (request == null) {
+            model.consumePermission(current)
+        } else if (model.beginPermissionLaunch(current)) {
+            try {
+                requestPermission(request)
+            } catch (_: ActivityNotFoundException) {
+                model.finishActivePermission()
             }
         }
     }
@@ -155,47 +200,48 @@ private fun SourceConsent(model: AutoCaptureViewModel, requestSms: () -> Unit) {
 @Composable
 private fun ListenerCard(
     config: AutoCaptureConfig,
-    status: CaptureStatus,
+    status: CaptureStatus?,
     model: AutoCaptureViewModel,
-    reconnect: () -> Unit
+    show: (CaptureOption) -> Unit
 ) {
     val context = LocalContext.current
     val enabled = config.masterEnabled && config.notificationListenerEnabled
     SectionTitle(R.string.capture_sources)
     SettingsCard {
         CaptureSwitch(
+            show,
             CaptureOption.LISTENER,
             config.notificationListenerEnabled,
             config.masterEnabled
         ) {
             model.request(CaptureOption.LISTENER, it)
         }
-        if (status.reconnecting) {
+        if (status?.reconnecting == true) {
             Text(stringResource(R.string.capture_reconnecting), Modifier.padding(16.dp, 8.dp))
-        } else if (enabled && !status.listener) {
-            if (status.access) {
-                Warning(R.string.capture_disconnected)
-                TextButton(onClick = reconnect, modifier = Modifier.fillMaxWidth()) {
+        }
+        status.listenerWarning(config)?.let { message ->
+            Warning(message)
+            if (status?.access == true) {
+                TextButton(onClick = model::retryReconnect, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.capture_retry))
                 }
-            } else {
-                Warning(R.string.capture_no_access)
             }
             TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
                 context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             }) { Text(stringResource(R.string.capture_open)) }
         }
         SettingDivider()
-        CaptureSwitch(CaptureOption.WECHAT, config.wechatNotificationEnabled, enabled) {
+        CaptureSwitch(show, CaptureOption.WECHAT, config.wechatNotificationEnabled, enabled) {
             model.toggle(CaptureOption.WECHAT, it)
         }
-        CaptureSwitch(CaptureOption.ALIPAY, config.alipayNotificationEnabled, enabled) {
+        CaptureSwitch(show, CaptureOption.ALIPAY, config.alipayNotificationEnabled, enabled) {
             model.toggle(CaptureOption.ALIPAY, it)
         }
-        CaptureSwitch(CaptureOption.BANK_APP, config.bankAppNotificationEnabled, enabled) {
+        CaptureSwitch(show, CaptureOption.BANK_APP, config.bankAppNotificationEnabled, enabled) {
             model.toggle(CaptureOption.BANK_APP, it)
         }
         CaptureSwitch(
+            show,
             CaptureOption.BANK_SMS_NOTIFICATION,
             config.bankSmsNotificationEnabled,
             enabled
@@ -203,46 +249,54 @@ private fun ListenerCard(
             model.toggle(CaptureOption.BANK_SMS_NOTIFICATION, it)
         }
         SettingDivider()
-        CaptureSwitch(CaptureOption.KEEP_ALIVE, config.keepAliveEnabled, enabled) {
+        CaptureSwitch(show, CaptureOption.KEEP_ALIVE, config.keepAliveEnabled, enabled) {
             model.toggle(CaptureOption.KEEP_ALIVE, it)
         }
     }
 }
 
 @Composable
-private fun SmsCard(config: AutoCaptureConfig, status: CaptureStatus, model: AutoCaptureViewModel) {
+private fun SmsCard(
+    config: AutoCaptureConfig,
+    status: CaptureStatus?,
+    model: AutoCaptureViewModel,
+    show: (CaptureOption) -> Unit
+) {
     val context = LocalContext.current
     SectionTitle(R.string.capture_sms_group)
     SettingsCard {
-        CaptureSwitch(CaptureOption.SMS, config.bankSmsEnabled, config.masterEnabled) {
+        CaptureSwitch(show, CaptureOption.SMS, config.bankSmsEnabled, config.masterEnabled) {
             model.request(CaptureOption.SMS, it)
         }
-        if (config.masterEnabled && config.bankSmsEnabled && !status.sms) {
+        if (config.masterEnabled && config.bankSmsEnabled && status?.sms == false) {
             Warning(R.string.capture_no_sms) {
                 context.settings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             }
         }
-        if (config.masterEnabled && config.missingBanks) Warning(R.string.capture_no_banks)
+        if (status != null && config.masterEnabled && config.missingBanks) {
+            Warning(R.string.capture_no_banks)
+        }
         SettingDivider()
-        BankSources(config, model)
+        BankSources(config, show)
     }
 }
 
 @Composable
 private fun AlertCard(
     config: AutoCaptureConfig,
-    status: CaptureStatus,
+    status: CaptureStatus?,
     model: AutoCaptureViewModel,
+    show: (CaptureOption) -> Unit,
     request: () -> Unit
 ) {
     val context = LocalContext.current
     SectionTitle(R.string.capture_alert_group)
     SettingsCard {
-        CaptureSwitch(CaptureOption.ALERT, config.captureAlertEnabled, config.masterEnabled) {
+        CaptureSwitch(show, CaptureOption.ALERT, config.captureAlertEnabled, config.masterEnabled) {
             model.toggle(CaptureOption.ALERT, it)
-            if (it && !status.post) request()
+            if (it) request()
         }
-        if (config.masterEnabled && config.captureAlertEnabled && !status.alerts) {
+        if (config.masterEnabled && config.captureAlertEnabled && status?.alerts == false) {
             Warning(R.string.capture_silent) {
                 context.settings(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
             }
@@ -259,20 +313,6 @@ private fun Context.settings(action: String) {
         startActivity(intent)
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(this, R.string.capture_manual, Toast.LENGTH_SHORT).show()
-    }
-}
-
-@Composable
-private fun Warning(message: Int, settings: (() -> Unit)? = null) {
-    Text(
-        stringResource(message),
-        Modifier.padding(16.dp, 8.dp),
-        color = MaterialTheme.colorScheme.error
-    )
-    if (settings != null) {
-        TextButton(onClick = settings, modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.capture_open))
-        }
     }
 }
 
@@ -298,23 +338,25 @@ private fun Context.requestBatteryExemption() {
 }
 
 @Composable
-private fun StatusCard(status: CaptureStatus, config: AutoCaptureConfig) {
+private fun StatusCard(status: CaptureStatus?, config: AutoCaptureConfig) {
     val context = LocalContext.current
     SectionTitle(R.string.capture_check)
     SettingsCard {
         Column(Modifier.padding(16.dp)) {
             val checks = listOf(
-                R.string.capture_access to status.access,
-                R.string.capture_connection to status.connected,
-                R.string.capture_sms_permission to status.sms,
-                R.string.capture_post to status.post,
-                R.string.capture_system to status.notifications,
-                R.string.capture_channel to status.channel,
-                R.string.capture_battery to status.ignoringBattery
+                R.string.capture_access to status?.access,
+                R.string.capture_connection to status?.connected,
+                R.string.capture_sms_permission to status?.sms,
+                R.string.capture_post to status?.post,
+                R.string.capture_system to status?.notifications,
+                R.string.capture_channel to status?.channel,
+                R.string.capture_battery to status?.ignoringBattery
             )
             checks.forEach { (label, ok) ->
                 val value = when {
-                    ok -> R.string.capture_ok
+                    status == null -> R.string.capture_checking
+
+                    ok == true -> R.string.capture_ok
 
                     label == R.string.capture_connection && status.reconnecting ->
                         R.string.capture_reconnecting
@@ -330,7 +372,7 @@ private fun StatusCard(status: CaptureStatus, config: AutoCaptureConfig) {
                 )
             }
         }
-        if (config.shouldKeepAlive && !status.ignoringBattery) {
+        if (config.shouldKeepAlive && status?.ignoringBattery == false) {
             Text(
                 stringResource(R.string.capture_battery_hint),
                 Modifier.padding(horizontal = 16.dp)

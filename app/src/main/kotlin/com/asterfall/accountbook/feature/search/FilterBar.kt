@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.feature.search
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -51,9 +53,30 @@ import java.time.LocalDate
 private enum class Panel { DATES, CATEGORIES }
 private enum class Endpoint { START, END }
 
+internal fun hasActiveFilter(filter: ExpenseFilter): Boolean = filter != ExpenseFilter()
+
 @Composable
-internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchViewModel) {
+internal fun FilterHost(
+    filter: ExpenseFilter,
+    today: LocalDate,
+    model: SearchViewModel,
+    content: @Composable (@Composable () -> Unit) -> Unit
+) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
+    content { FilterBar(filter, model) { panel = it } }
+    panel?.let { active ->
+        val close = { panel = null }
+        AccountBookBottomSheet(close) {
+            when (active) {
+                Panel.DATES -> Dates(filter, today, close, model::dates)
+                Panel.CATEGORIES -> Categories(filter, model, close)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterBar(filter: ExpenseFilter, model: SearchViewModel, open: (Panel) -> Unit) {
     val focus = LocalFocusManager.current
     val all = stringResource(R.string.all_values)
     val dates = if (filter.startDate == null && filter.endDate == null) {
@@ -67,28 +90,35 @@ internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchVie
         stringResource(R.string.filter_count, filter.categoryIds.size)
     }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp, 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        FilterChip(dates, filter.startDate != null || filter.endDate != null) {
-            focus.clearFocus()
-            panel = Panel.DATES
-        }
-        FilterChip(categories, filter.categoryIds.isNotEmpty()) {
-            focus.clearFocus()
-            model.loadOptions()
-            panel = Panel.CATEGORIES
-        }
-        SearchButton(R.string.filter_reset, model::reset)
-    }
-    panel?.let { active ->
-        val close = { panel = null }
-        AccountBookBottomSheet(close) {
-            when (active) {
-                Panel.DATES -> Dates(filter, today, close, model::dates)
-                Panel.CATEGORIES -> Categories(filter, model, close)
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilterChip(dates, filter.startDate != null || filter.endDate != null) {
+                focus.clearFocus()
+                open(Panel.DATES)
             }
+            FilterChip(categories, filter.categoryIds.isNotEmpty()) {
+                focus.clearFocus()
+                model.loadOptions()
+                open(Panel.CATEGORIES)
+            }
+        }
+        val active = hasActiveFilter(filter)
+        TextButton(
+            onClick = model::reset,
+            enabled = active,
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = MaterialTheme.colorScheme.secondary
+            )
+        ) {
+            Text(
+                stringResource(R.string.filter_reset),
+                fontWeight = if (active) FontWeight.SemiBold else null
+            )
         }
     }
 }
@@ -96,18 +126,32 @@ internal fun FilterBar(filter: ExpenseFilter, today: LocalDate, model: SearchVie
 @Composable
 private fun FilterChip(text: String, active: Boolean, click: () -> Unit) {
     val warm = LocalAccountBookColors.current
-    val color = if (active) warm.highlight else warm.mutedSurface
+    val color = MaterialTheme.colorScheme
     TextButton(
         onClick = click,
         modifier = Modifier.semantics { selected = active },
         colors = ButtonDefaults.textButtonColors(
-            containerColor = color,
-            contentColor = MaterialTheme.colorScheme.onSurface
+            containerColor = if (active) warm.highlight else warm.card,
+            contentColor = if (active) color.onSecondaryContainer else color.onSurface
         ),
+        border = BorderStroke(1.dp, if (active) color.primary else warm.divider),
         contentPadding = PaddingValues(10.dp, 6.dp)
     ) {
-        if (active) Icon(painterResource(R.drawable.ic_action_check), null, Modifier.size(16.dp))
-        Text(text, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
+        if (active) {
+            Icon(
+                painterResource(R.drawable.ic_action_check),
+                null,
+                Modifier.size(16.dp),
+                color.secondary
+            )
+        }
+        Text(
+            text,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            softWrap = false,
+            fontWeight = if (active) FontWeight.SemiBold else null
+        )
     }
 }
 

@@ -34,7 +34,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -142,18 +141,13 @@ private fun EntryForm(
         }
     }
     BackHandler { back() }
-    EntryLayout(
-        state,
+    state.EntryLayout(
         model::collapse,
+        snackbar,
         header = {
             EntryBar(state, { onExit(null) }, { dialog = EntryDialog.DELETE }, model::type)
         },
-        grid = {
-            Box {
-                EntryCategories(state, model::category, manage)
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
-            }
-        }
+        grid = { EntryCategories(state, model::category, manage, it) }
     ) {
         input.InputPanel(state, model, route, requester) { dialog = EntryDialog.DATE }
         TrackEntryInput(input, !state.panelOpen || dialog != null || state.locked)

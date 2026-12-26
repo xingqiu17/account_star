@@ -20,7 +20,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,9 +44,13 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
+import kotlin.math.roundToInt
 
 private const val DISMISS_DISTANCE_DP = 56f
 private const val DISMISS_SPEED_DP_PER_SECOND = 900f
+
+internal fun panelExitDistance(height: Int, distance: Float): Int =
+    (height - distance.roundToInt()).coerceAtLeast(0)
 
 internal fun shouldDismissEntryPanel(distanceDp: Float, velocityDpPerSecond: Float): Boolean =
     distanceDp >= DISMISS_DISTANCE_DP || velocityDpPerSecond >= DISMISS_SPEED_DP_PER_SECOND
@@ -69,10 +72,10 @@ internal fun rememberPanelDrag(
 }
 
 @Composable
-internal fun PanelHandle(drag: PanelDrag?, collapse: () -> Unit) {
+internal fun PanelHandle(drag: PanelDrag?, compact: Boolean, collapse: () -> Unit) {
     val warm = LocalAccountBookColors.current
     val label = stringResource(R.string.collapse_entry_panel)
-    HorizontalDivider(thickness = 1.dp, color = warm.divider)
+    if (compact) HorizontalDivider(thickness = 1.dp, color = warm.divider)
     Box(
         Modifier.fillMaxWidth().height(18.dp)
             .semantics { contentDescription = label }
@@ -89,13 +92,13 @@ internal fun PanelHandle(drag: PanelDrag?, collapse: () -> Unit) {
 }
 
 @Composable
-internal fun Modifier.panelOffset(drag: PanelDrag): Modifier = key(drag.closing) {
+internal fun Modifier.panelOffset(drag: PanelDrag, motionDisabled: Boolean): Modifier {
     val offset by animateFloatAsState(
         targetValue = drag.distance,
-        animationSpec = if (drag.distance == 0f) spring() else snap(),
+        animationSpec = if (motionDisabled || drag.dragging) snap() else spring(),
         label = "entryPanelPull"
     )
-    graphicsLayer { translationY = offset.coerceAtLeast(0f) }
+    return graphicsLayer { translationY = offset.coerceAtLeast(0f) }
 }
 
 internal fun Modifier.trackPanelTouch(drag: PanelDrag?, compact: Boolean): Modifier {
@@ -131,7 +134,7 @@ internal fun Modifier.trackPanelTouch(drag: PanelDrag?, compact: Boolean): Modif
 }
 
 internal class PanelDrag(
-    private val scroll: ScrollState,
+    val scroll: ScrollState,
     private val density: Float,
     private val collapse: () -> Unit
 ) : NestedScrollConnection {
@@ -139,22 +142,23 @@ internal class PanelDrag(
         private set
     var closing by mutableStateOf(false)
         private set
-    private var touching = false
+    var dragging by mutableStateOf(false)
+        private set
     private var releaseVelocity = 0f
 
     fun begin() {
         if (closing) return
         releaseVelocity = 0f
-        touching = true
+        dragging = true
     }
 
     fun release(velocity: Float) {
-        touching = false
+        dragging = false
         releaseVelocity = velocity
     }
 
     fun move(delta: Float): Float {
-        if (!touching) return 0f
+        if (!dragging) return 0f
         val before = distance
         distance = (before + delta).coerceAtLeast(0f)
         return distance - before
@@ -177,13 +181,13 @@ internal class PanelDrag(
     }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        if (closing || touching || distance == 0f) return Velocity.Zero
+        if (closing || dragging || distance == 0f) return Velocity.Zero
         finish()
         return Velocity(0f, available.y)
     }
 
     fun finish() {
-        if (closing || touching || distance == 0f) return
+        if (closing || dragging || distance == 0f) return
         if (shouldDismissEntryPanel(distance / density, releaseVelocity / density)) {
             closing = true
             collapse()
@@ -193,11 +197,12 @@ internal class PanelDrag(
     }
 
     fun cancel() {
-        touching = false
+        dragging = false
         if (!closing) distance = 0f
     }
 
     fun reopen() {
+        dragging = false
         closing = false
         distance = 0f
     }

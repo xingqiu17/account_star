@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,12 +46,15 @@ internal fun categoryGridColumns(availableWidthDp: Float, fontScale: Float): Int
     (availableWidthDp / (CELL_WIDTH_DP * fontScale.coerceAtLeast(1f))).toInt()
         .coerceIn(MIN_COLUMNS, MAX_COLUMNS)
 
+// 保留原有网格与拖动浮层参数，新增留白后共 6 项（含尾部内容槽）。
+@Suppress("LongParameterList")
 @Composable
 internal fun CategoryGrid(
     modifier: Modifier = Modifier,
     state: LazyGridState = rememberLazyGridState(),
     gridModifier: Modifier = Modifier,
     overlay: @Composable () -> Unit = {},
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     content: LazyGridScope.() -> Unit
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -59,6 +63,7 @@ internal fun CategoryGrid(
             GridCells.Fixed(columns),
             modifier = gridModifier,
             state = state,
+            contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             content = content

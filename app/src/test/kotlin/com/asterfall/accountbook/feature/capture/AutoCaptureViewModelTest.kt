@@ -4,6 +4,7 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.rule.BankCatalog
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,118 @@ class AutoCaptureViewModelTest {
     private fun enable(option: CaptureOption) {
         model.request(option, true)
         model.accept()
+    }
+
+    @Test
+    fun permissionSurvivesUntilMatchingConsumption() {
+        model.master(true)
+        for (option in listOf(CaptureOption.LISTENER, CaptureOption.SMS)) {
+            enable(option)
+            assertEquals(listOf(option), model.pendingPermissions.value)
+            model.consumePermission(CaptureOption.ALERT)
+            assertEquals(listOf(option), model.pendingPermissions.value)
+            model.consumePermission(option)
+            assertTrue(model.pendingPermissions.value.isEmpty())
+        }
+        model.toggle(CaptureOption.ALERT, true)
+        model.requestAlertPermission()
+        assertEquals(listOf(CaptureOption.ALERT), model.pendingPermissions.value)
+        model.toggle(CaptureOption.ALERT, false)
+        assertTrue(model.pendingPermissions.value.isEmpty())
+    }
+
+    @Test
+    fun runtimePermissionsWaitForCallbackAcrossRecreation() {
+        model.master(true)
+        enable(CaptureOption.SMS)
+        model.requestAlertPermission()
+        assertFalse(model.beginPermissionLaunch(CaptureOption.ALERT))
+        assertTrue(model.beginPermissionLaunch(CaptureOption.SMS))
+        assertEquals(CaptureOption.SMS, model.activePermission.value)
+        assertFalse(model.beginPermissionLaunch(CaptureOption.SMS))
+        assertFalse(model.beginPermissionLaunch(CaptureOption.ALERT))
+        assertEquals(listOf(CaptureOption.SMS, CaptureOption.ALERT), model.pendingPermissions.value)
+        model.finishActivePermission()
+        assertEquals(null, model.activePermission.value)
+        assertEquals(listOf(CaptureOption.ALERT), model.pendingPermissions.value)
+        assertTrue(model.beginPermissionLaunch(CaptureOption.ALERT))
+        assertEquals(CaptureOption.ALERT, model.activePermission.value)
+        model.finishActivePermission()
+        assertTrue(model.pendingPermissions.value.isEmpty())
+        assertEquals(null, model.activePermission.value)
+    }
+
+    @Test
+    fun queuedPermissionsAreUniqueAndConsumedInOrder() {
+        model.master(true)
+        enable(CaptureOption.SMS)
+        model.requestAlertPermission()
+        model.requestAlertPermission()
+        val queue = model.pendingPermissions
+        assertEquals(listOf(CaptureOption.SMS, CaptureOption.ALERT), queue.value)
+        model.consumePermission(queue.value.first())
+        assertEquals(listOf(CaptureOption.ALERT), queue.value)
+        model.consumePermission(queue.value.first())
+        assertTrue(queue.value.isEmpty())
+    }
+
+    @Test
+    fun disablingAnOptionRemovesOnlyItsOwnRequest() {
+        model.master(true)
+        enable(CaptureOption.LISTENER)
+        enable(CaptureOption.SMS)
+        model.toggle(CaptureOption.ALERT, true)
+        model.requestAlertPermission()
+        model.request(CaptureOption.SMS, false)
+        val queue = model.pendingPermissions
+        assertEquals(listOf(CaptureOption.LISTENER, CaptureOption.ALERT), queue.value)
+        model.toggle(CaptureOption.ALERT, false)
+        assertEquals(listOf(CaptureOption.LISTENER), queue.value)
+    }
+
+    @Test
+    fun checkingIsNeutralUntilStatusArrives() {
+        assertEquals(R.string.capture_paused, model.status.value.summary(config))
+        val enabled = config.copy(masterEnabled = true, notificationListenerEnabled = true)
+        val status = model.status.value
+        assertEquals(R.string.capture_checking_status, status.summary(enabled))
+        assertEquals(null, status.listenerWarning(enabled))
+        assertEquals(R.string.capture_no_access, denied.listenerWarning(enabled))
+    }
+
+    @Test
+    fun refreshKeepsCachedStatusAndOnlyReconnectsOnRequest() {
+        var next = CompletableDeferred<CaptureStatus>()
+        var calls = 0
+        model = AutoCaptureViewModel(Settings(), {}, { next.await() }, { calls++ })
+        model.refreshStatus(reconnect = true)
+        assertEquals(null, model.status.value)
+        next.complete(denied)
+        next = CompletableDeferred()
+        model.refreshStatus(reconnect = false)
+        assertEquals(denied, model.status.value)
+        val granted = denied.copy(post = true)
+        next.complete(granted)
+        assertEquals(granted, model.status.value)
+        assertEquals(1, calls)
+        assertEquals(1, model.attempt.value)
+        model.retryReconnect()
+        assertEquals(2, calls)
+        assertEquals(2, model.attempt.value)
+    }
+
+    @Test
+    fun lateReadCannotOverwriteNewGrant() {
+        val old = CompletableDeferred<CaptureStatus>()
+        val granted = denied.copy(access = true)
+        var reads = 0
+        model =
+            AutoCaptureViewModel(Settings(), {}, { if (reads++ == 0) old.await() else granted }, {})
+        model.refreshStatus(reconnect = true)
+        model.refreshStatus(reconnect = false)
+        assertEquals(granted, model.status.value)
+        old.complete(denied)
+        assertEquals(granted, model.status.value)
     }
 
     @Test

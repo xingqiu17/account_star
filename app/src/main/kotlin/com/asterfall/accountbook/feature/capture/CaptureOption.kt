@@ -2,20 +2,20 @@ package com.asterfall.accountbook.feature.capture
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.feature.settings.SettingSwitchRow
 import com.asterfall.accountbook.ui.component.AccountBookDialog
@@ -72,24 +72,41 @@ internal enum class CaptureOption(
 
 @Composable
 internal fun CaptureSwitch(
+    show: (CaptureOption) -> Unit,
     option: CaptureOption,
     checked: Boolean,
     enabled: Boolean = true,
-    summary: String = stringResource(option.summary),
     change: (Boolean) -> Unit
 ) {
-    WithDetails(option) {
-        SettingSwitchRow(option.title, checked, enabled, summary, change)
+    WithDetails(option, show) {
+        SettingSwitchRow(option.title, checked, enabled, stringResource(option.summary), change)
     }
 }
 
 @Composable
-internal fun WithDetails(option: CaptureOption, content: @Composable () -> Unit) {
+internal fun Warning(message: Int, settings: (() -> Unit)? = null) {
+    Text(
+        stringResource(message),
+        Modifier.padding(16.dp, 8.dp),
+        color = MaterialTheme.colorScheme.error
+    )
+    if (settings != null) {
+        TextButton(onClick = settings, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(R.string.capture_open))
+        }
+    }
+}
+
+@Composable
+internal fun WithDetails(
+    option: CaptureOption,
+    show: (CaptureOption) -> Unit,
+    content: @Composable () -> Unit
+) {
     if (option.benefit == null) return content()
-    var showing by rememberSaveable { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { content() }
-        IconButton(onClick = { showing = true }) {
+        IconButton(onClick = { show(option) }) {
             Icon(
                 painterResource(R.drawable.ic_action_info),
                 stringResource(R.string.capture_info, stringResource(option.title)),
@@ -97,7 +114,6 @@ internal fun WithDetails(option: CaptureOption, content: @Composable () -> Unit)
             )
         }
     }
-    if (showing) CaptureDetails(option, { showing = false })
 }
 
 @Composable

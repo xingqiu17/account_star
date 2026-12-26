@@ -33,27 +33,29 @@ import com.asterfall.accountbook.ui.component.AccountBookDialog
 import com.asterfall.accountbook.ui.component.DialogAction
 
 @Composable
-internal fun BankSources(config: AutoCaptureConfig, model: AutoCaptureViewModel) {
-    var banks by rememberSaveable { mutableStateOf(false) }
-    var senders by rememberSaveable { mutableStateOf(false) }
-    val enabled = config.masterEnabled && config.bankSmsEnabled
-    WithDetails(CaptureOption.BANKS) {
-        SettingRow(
-            R.string.capture_banks,
-            stringResource(R.string.capture_bank_count, config.selectedBankCodes.size),
-            enabled
-        ) { banks = true }
-    }
-    val canEdit = config.masterEnabled && config.hasSmsSource
-    WithDetails(CaptureOption.CUSTOM) {
-        SettingRow(
-            R.string.capture_custom,
-            stringResource(R.string.capture_custom_count, config.customSmsSenders.size),
-            canEdit
-        ) { senders = true }
-    }
-    if (enabled && banks) {
-        AccountBookBottomSheet({ banks = false }, stringResource(R.string.capture_banks)) {
+internal fun BankSources(config: AutoCaptureConfig, show: (CaptureOption) -> Unit) {
+    SettingRow(
+        R.string.capture_banks,
+        stringResource(R.string.capture_bank_count, config.selectedBankCodes.size),
+        config.masterEnabled && config.bankSmsEnabled
+    ) { show(CaptureOption.BANKS) }
+    SettingRow(
+        R.string.capture_custom,
+        stringResource(R.string.capture_custom_count, config.customSmsSenders.size),
+        config.masterEnabled && config.hasSmsSource
+    ) { show(CaptureOption.CUSTOM) }
+}
+
+@Composable
+internal fun BankDialog(
+    option: CaptureOption,
+    config: AutoCaptureConfig,
+    model: AutoCaptureViewModel,
+    close: () -> Unit
+) {
+    if (!config.masterEnabled) return
+    if (config.bankSmsEnabled && option == CaptureOption.BANKS) {
+        AccountBookBottomSheet(close, stringResource(R.string.capture_banks)) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 BankCatalog.presets.forEach { bank ->
                     val selected = bank.code in config.selectedBankCodes
@@ -72,7 +74,9 @@ internal fun BankSources(config: AutoCaptureConfig, model: AutoCaptureViewModel)
             }
         }
     }
-    if (canEdit && senders) SenderDialog(config.customSmsSenders, model) { senders = false }
+    if (config.hasSmsSource && option == CaptureOption.CUSTOM) {
+        SenderDialog(config.customSmsSenders, model, close)
+    }
 }
 
 @Composable

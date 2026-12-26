@@ -5,6 +5,8 @@ import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.ExpenseSummary
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
+import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
@@ -18,6 +20,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -55,6 +58,42 @@ class SearchViewModelTest {
     @After
     fun finish() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun failedAggregatesRetryIndependentlyWithoutReplacingFeed() {
+        var summaries = 0
+        var days = 0
+        val failing = object : StatisticsRepository by stats {
+            override fun observeExpenseSummary(handle: LedgerHandle, filter: ExpenseFilter) = flow {
+                check(++summaries > 1)
+                emit(ExpenseSummary(1, 200))
+            }
+
+            override fun observeSearchDailyTotals(handle: LedgerHandle, filter: ExpenseFilter) =
+                flow {
+                    check(++days > 1)
+                    emit(mapOf(today to 200L))
+                }
+        }
+        val search = SearchExpensesUseCase(transactions, failing, calendar)
+        val subject = SearchViewModel(search, categories)
+        subject.attach(ExpenseSession, initial)
+        scheduler.runCurrent()
+        val feed = requireNotNull(subject.feed.value)
+        assertSame(Load.Failed, feed.summary.value)
+        assertSame(Load.Failed, feed.daily.value)
+        feed.retrySummary()
+        scheduler.runCurrent()
+        assertSame(feed, subject.feed.value)
+        assertEquals(Load.Data(ExpenseSummary(1, 200)), feed.summary.value)
+        assertSame(Load.Failed, feed.daily.value)
+        assertEquals(1, days)
+        feed.retryDaily()
+        scheduler.runCurrent()
+        assertSame(feed, subject.feed.value)
+        assertEquals(Load.Data(mapOf(today to 200L)), feed.daily.value)
+        assertEquals(2, summaries)
     }
 
     @Test

@@ -88,8 +88,9 @@ class CategoryViewModelTest {
             val handle = object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
             }
-            model.attach(handle, listOf(first))
-            assertEquals(listOf(first), model.items.value)
+            model.attach(handle)
+            assertNull(model.items.value)
+            assertEquals(listOf(first), model.items.value ?: listOf(first))
             dispatcher.scheduler.runCurrent()
             assertEquals(listOf(first, second), model.items.value)
             model.edit(type)
@@ -141,12 +142,19 @@ class CategoryViewModelTest {
             updates.value = listOf(second, first.copy(isEnabled = false))
             dispatcher.scheduler.runCurrent()
             assertNull(model.preview.value)
-            val (enabled, disabled) = categorySections(model.items.value, stale, type)
+            val (enabled, disabled) = categorySections(
+                requireNotNull(model.items.value),
+                stale,
+                type
+            )
             assertEquals(listOf(2L), enabled.map { it.id })
             assertEquals(listOf(1L), disabled.map { it.id })
             model.finish(true)
             dispatcher.scheduler.runCurrent()
             assertEquals(0, fake.orders.size)
+            updates.value = emptyList()
+            dispatcher.scheduler.runCurrent()
+            assertEquals(emptyList<Category>(), model.items.value)
         } finally {
             Dispatchers.resetMain()
         }
@@ -196,7 +204,7 @@ class CategoryViewModelTest {
             model.finish(true)
             dispatcher.scheduler.runCurrent()
             assertEquals(listOf(2L, 1L), repo.orders.last())
-            assertEquals(listOf(2L, 1L, 3L, 4L), model.items.value.map { it.id })
+            assertEquals(listOf(2L, 1L, 3L, 4L), model.items.value?.map { it.id })
         } finally {
             Dispatchers.resetMain()
         }

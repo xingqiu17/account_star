@@ -10,23 +10,91 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import javax.inject.Inject
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+internal class CapturePermissionQueue {
+    private val pending = MutableStateFlow<List<CaptureOption>>(emptyList())
+    private val active = MutableStateFlow<CaptureOption?>(null)
+    val pendingPermissions = pending.asStateFlow()
+    val activePermission = active.asStateFlow()
+
+    @Synchronized
+    fun enqueuePermission(option: CaptureOption) {
+        pending.update { if (option in it) it else it + option }
+    }
+
+    @Synchronized
+    fun consumePermission(option: CaptureOption) {
+        pending.update { if (it.firstOrNull() == option) it.drop(1) else it - option }
+    }
+
+    @Synchronized
+    fun beginPermissionLaunch(option: CaptureOption): Boolean =
+        pending.value.firstOrNull() == option && active.compareAndSet(null, option)
+
+    @Synchronized
+    fun finishActivePermission() {
+        val option = active.value ?: return
+        // 先移除已完成的队首，再允许启动下一次系统授权。
+        consumePermission(option)
+        active.value = null
+    }
+}
+
+internal fun AutoCaptureViewModel.beginPermissionLaunch(option: CaptureOption): Boolean =
+    permissions.beginPermissionLaunch(option)
+
+internal fun AutoCaptureViewModel.finishActivePermission() = permissions.finishActivePermission()
+
+internal fun AutoCaptureViewModel.retryReconnect() = refreshStatus(reconnect = true)
+
+internal fun AutoCaptureViewModel.master(value: Boolean) = toggle(CaptureOption.MASTER, value)
 
 @HiltViewModel
 internal class AutoCaptureViewModel(
     private val settings: AutoCaptureSettingsRepository,
-    private val sync: (AutoCaptureConfig) -> Unit
+    private val sync: (AutoCaptureConfig) -> Unit,
+    private val readStatus: suspend () -> CaptureStatus,
+    private val reconnectListener: suspend () -> Unit
 ) : ViewModel() {
+    constructor(settings: AutoCaptureSettingsRepository, sync: (AutoCaptureConfig) -> Unit) :
+        this(settings, sync, { error("Status reader required") }, {})
+
     @Inject
     constructor(settings: AutoCaptureSettingsRepository, @ApplicationContext context: Context) :
-        this(settings, { CaptureKeepAlive.sync(context, it) })
+        this(
+            settings,
+            { CaptureKeepAlive.sync(context, it) },
+            { withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) } },
+            { withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context) } }
+        )
+
+    private var refreshToken = 0L
+    private val latest = MutableStateFlow<CaptureStatus?>(null)
+    private val attempts = MutableStateFlow(0)
+    val status = latest.asStateFlow()
+    val attempt = attempts.asStateFlow()
+
+    fun refreshStatus(reconnect: Boolean) {
+        val token = ++refreshToken
+        if (reconnect) {
+            attempts.value++
+            viewModelScope.launch { reconnectListener() }
+        }
+        viewModelScope.launch {
+            val result = readStatus()
+            if (token == refreshToken) latest.value = result
+        }
+    }
 
     val config = settings.observeConfig().stateIn(
         viewModelScope,
@@ -36,8 +104,17 @@ internal class AutoCaptureViewModel(
     val failed = MutableStateFlow(false)
     private val writes = Mutex()
     val pending = MutableStateFlow<CaptureOption?>(null)
-    private val grants = Channel<CaptureOption>(Channel.BUFFERED)
-    val permissions = grants.receiveAsFlow()
+    val permissions = CapturePermissionQueue()
+    val pendingPermissions = permissions.pendingPermissions
+    val activePermission = permissions.activePermission
+
+    fun requestAlertPermission() {
+        permissions.enqueuePermission(CaptureOption.ALERT)
+    }
+
+    fun consumePermission(option: CaptureOption) {
+        permissions.consumePermission(option)
+    }
 
     private fun update(
         syncKeepAlive: Boolean = false,
@@ -56,7 +133,6 @@ internal class AutoCaptureViewModel(
         }
     }
 
-    fun master(value: Boolean) = update(syncKeepAlive = true) { setMasterEnabled(value) }
     fun request(option: CaptureOption, value: Boolean) {
         if (value) {
             pending.value = option
@@ -80,11 +156,14 @@ internal class AutoCaptureViewModel(
                 CaptureOption.SMS -> setBankSmsEnabled(value)
                 else -> error("Not a capture source")
             }
-            if (value) grants.send(option)
+            if (value) permissions.enqueuePermission(option) else consumePermission(option)
         }
 
-    fun toggle(option: CaptureOption, value: Boolean) = update(option == CaptureOption.KEEP_ALIVE) {
+    fun toggle(option: CaptureOption, value: Boolean) = update(
+        syncKeepAlive = option == CaptureOption.KEEP_ALIVE || option == CaptureOption.MASTER
+    ) {
         when (option) {
+            CaptureOption.MASTER -> setMasterEnabled(value)
             CaptureOption.KEEP_ALIVE -> setKeepAliveEnabled(value)
             CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
             CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
@@ -93,6 +172,7 @@ internal class AutoCaptureViewModel(
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }
+        if (option == CaptureOption.ALERT && !value) consumePermission(option)
     }
 
     fun bank(code: String, checked: Boolean) {

@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +53,7 @@ import com.asterfall.accountbook.ui.component.CategoryChoice
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.component.TypeSwitch
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 
 private val TransactionType.label get() =
     if (this == TransactionType.EXPENSE) R.string.expense else R.string.income
@@ -66,7 +68,10 @@ internal fun CategoryScreen(
 ) {
     val model: CategoryViewModel = hiltViewModel()
     val loaded by model.items.collectAsStateWithLifecycle()
-    val items = loaded.ifEmpty { warm }
+    val items = loaded ?: warm
+    val motionDisabled = rememberMotionDisabled()
+    var gridReady by remember { mutableStateOf(motionDisabled) }
+    if (!gridReady) LaunchedEffect(Unit) { withFrameNanos { gridReady = true } }
     val preview by model.preview.collectAsStateWithLifecycle()
     val orderError by model.orderError.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -78,16 +83,18 @@ internal fun CategoryScreen(
     }
     val editor by model.editor.collectAsStateWithLifecycle()
     val error by model.fault.collectAsStateWithLifecycle()
-    LaunchedEffect(handle) { model.attach(handle, warm) }
+    LaunchedEffect(handle) { model.attach(handle) }
     LaunchedEffect(error) { error?.let(fault) }
     var type by rememberSaveable { mutableStateOf(initial) }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         CategoryBar(type, back, { type = it }) { model.edit(type) }
-        key(type) {
-            val (enabled, disabled) = remember(items, preview, type) {
-                categorySections(items, preview, type)
+        if (gridReady || motionDisabled) {
+            key(type) {
+                val (enabled, disabled) = remember(items, preview, type) {
+                    categorySections(items, preview, type)
+                }
+                SortableCategories(type, enabled, disabled, model, motionDisabled)
             }
-            SortableCategories(type, enabled, disabled, model, Modifier.weight(1f))
         }
     }
     editor?.let { key(it.item?.id) { EditorSheet(it, model) } }

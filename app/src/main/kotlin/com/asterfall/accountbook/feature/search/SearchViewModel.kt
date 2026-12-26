@@ -15,17 +15,23 @@ import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.domain.usecase.ledger.ExpenseSearch
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
 import com.asterfall.accountbook.feature.ledger.Load
-import com.asterfall.accountbook.feature.ledger.load
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.launch
 
@@ -33,8 +39,26 @@ private const val DEBOUNCE_MS = 300L
 
 internal class SearchFeed(search: ExpenseSearch, scope: CoroutineScope) {
     val pages = search.pages.cachedIn(scope)
-    val summary = search.summary.load(scope)
-    val daily = search.daily.load(scope)
+    private val summaryAttempts = MutableStateFlow(0)
+    private val dailyAttempts = MutableStateFlow(0)
+    val summary = search.summary.retryable(summaryAttempts, scope)
+    val daily = search.daily.retryable(dailyAttempts, scope)
+
+    fun retrySummary() {
+        summaryAttempts.value++
+    }
+
+    fun retryDaily() {
+        dailyAttempts.value++
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> Flow<T>.retryable(attempts: Flow<Int>, scope: CoroutineScope) =
+        attempts.flatMapLatest {
+            this@retryable.map<T, Load<T>> { Load.Data(it) }
+                .onStart { emit(Load.Loading) }
+                .catch { emit(Load.Failed) }
+        }.stateIn(scope, SharingStarted.Eagerly, Load.Loading)
 }
 
 @HiltViewModel
@@ -96,8 +120,6 @@ internal class SearchViewModel @Inject constructor(
     fun select(ids: Set<Long>) = apply(filter.value.copy(categoryIds = ids.toSet()))
 
     fun reset() = apply(ExpenseFilter())
-
-    fun retry() = apply(filter.value)
 
     private fun apply(input: ExpenseFilter) {
         debounce?.cancel()

@@ -15,7 +15,7 @@
     <string name="date_order">日期须在 2000 年 1 月 1 日至今天之间，开始不能晚于结束</string>
     <string name="disabled_category">%1$s（已停用）</string>
     <string name="selected_count">已选 %1$d 项</string>
-    <string name="expense_summary">共 %1$d 笔 · 支出 %2$s 元</string>
+    <string name="expense_amount">支出 %1$s 元</string>
     <string name="expense_day">%1$s　支出 %2$s 元</string>
     <string name="no_matches">没有匹配的支出</string>
     <string name="category_share">类别占比</string>
