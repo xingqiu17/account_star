@@ -1,6 +1,6 @@
 # 记账星 · 预设类别图标
 
-本项目使用 Codex 为记账星直接编写的原创 VectorDrawable 路径，无外部图标包、字体或第三方素材。授权范围沿用项目本身，未引入额外第三方许可或署名要求。仅供当前本地工程使用。图标采用 24 × 24 视口、1.7 线宽、圆端点，明暗配色见 `values[-night]/category_colors.xml`。
+本项目使用原创 VectorDrawable 路径，无外部图标包、字体或第三方素材。授权范围沿用项目本身，未引入额外第三方许可或署名要求，仅供记账星项目使用。图标采用 24 × 24 视口、1.7 线宽、圆端点，明暗配色见 `values[-night]/category_colors.xml`。
 
 清单来源为 [R08 和预设类别](../REQUIRMENTS.md)，初始化顺序由 `PresetCategories` 管理。稳定键映射到 `app/src/main/res/drawable/ic_category_<键>.xml`。已保存的键不可重命名或复用，资源 ID 不写库。两种礼金用箭头分别表示送出与收到。
 
@@ -45,3 +45,11 @@
 | 3 | 收入 | 理财 | `investment` | 趋势箭头 |
 | 4 | 收入 | 礼金 | `gift_in` | 礼金收到 |
 | 5 | 收入 | 其他 | `other_income` | 省略号 |
+
+## 系统隐藏图标（v1.1.0 起）
+
+以下图标仅供系统隐藏「未定义」类别（支出与收入各 1 条，`isPreset = true, isEnabled = false`）使用，用于承接自动记账或表格导入时未匹配分类的账目；在记账新建网格、类别管理页与图标选择器中隐藏且禁止用户手动选用或重名。
+
+| 类型 | 名称 | 稳定键 | 资源文件 | 图形 |
+| --- | --- | --- | --- | --- |
+| 支出 / 收入（系统隐藏） | 未定义 | `undefined` | `app/src/main/res/drawable/ic_category_undefined.xml` | 圆角方形问号 |

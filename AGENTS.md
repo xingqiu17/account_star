@@ -7,7 +7,7 @@
 - 业务范围与验收场景：[REQUIRMENTS.md](REQUIRMENTS.md)（保留现有文件名）。
 - 分层、领域规则、主库、备份、导航与故障保护：[ARCHITECTURE.md](ARCHITECTURE.md)。
 - 界面与交互规范：[docs/UI_DESIGN.md](docs/UI_DESIGN.md)。
-- 产品介绍与用户手册：[README.md](README.md)、[docs/USER_GUIDE.md](docs/USER_GUIDE.md)；依赖版本见 [gradle/libs.versions.toml](gradle/libs.versions.toml)。
+- 产品介绍、发布说明与用户手册：[README.md](README.md)、[RELEASE_NOTES.md](RELEASE_NOTES.md)、[CHANGELOG.md](CHANGELOG.md)、[docs/USER_GUIDE.md](docs/USER_GUIDE.md)；依赖版本见 [gradle/libs.versions.toml](gradle/libs.versions.toml)。
 - 已确认需求发生冲突时指出具体条款，先确认业务变更。
 
 ## 实施边界
@@ -16,7 +16,7 @@
 - 装配集中到 `app`。页面和 ViewModel 不得直接访问 DAO、数据库对象或文件读写实现。关键业务规则集中维护。
 - Kotlin 使用英文标识符，关键业务注释和界面文案用中文。文案放在资源文件。遵守 `.editorconfig` 和版本目录，禁止动态依赖版本。
 - 禁止引入联网权限、分析 SDK、真实账目样例、密钥或未经脱敏的诊断日志。禁止自动清库、破坏性迁移及通过卸载处理升级失败。
-- 不触碰独立的 AndroidTest 测试工程及用户其他项目。仅本地 Git，不推送、不分发。
+- 不触碰独立的 AndroidTest 测试工程及用户其他项目。AI 代理仅操作本地 Git，不推送、不代为分发安装包。
 
 ## 本机环境、构建与离线复检
 
@@ -31,7 +31,7 @@ $env:ANDROID_USER_HOME = 'D:\workspace\gradle-account-book\android-user'
 .\gradlew.bat --offline --no-daemon :app:assembleRelease --rerun-tasks
 ```
 
-`Verify-Offline.ps1` 支持 `-Scope Domain | Data | App | All`。`All` 离线执行 `verifyM0 --continue --rerun-tasks`，覆盖三模块 JVM 单测、`ktlintCheck`、`detekt`、`lintDebug`、Debug APK 及两份 androidTest APK 编译（不安装、不执行设备测试）。
+`Verify-Offline.ps1` 支持 `-Scope Domain | Presets | Data | App | All`。`All` 离线执行 `verifyM0 --continue --rerun-tasks`，覆盖三模块 JVM 单测、`ktlintCheck`、`detekt`、`lintDebug`、Debug APK 及两份 androidTest APK 编译（不安装、不执行设备测试）。
 
 - **构建变体**：
   - `debug`：`app/build/outputs/apk/debug/app-debug.apk`（ID `com.asterfall.accountbook.debug`）
