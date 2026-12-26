@@ -1,8 +1,8 @@
 package com.asterfall.accountbook.navigation
 
-import android.content.ContentResolver
 import android.os.Bundle
-import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -27,7 +27,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -58,6 +57,7 @@ import com.asterfall.accountbook.feature.backup.RecoveryViewModel
 import com.asterfall.accountbook.feature.capture.AutoCaptureScreen
 import com.asterfall.accountbook.feature.capture.AutoCaptureViewModel
 import com.asterfall.accountbook.feature.capture.CaptureMappingScreen
+import com.asterfall.accountbook.feature.capture.finishActivePermission
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -68,6 +68,7 @@ import com.asterfall.accountbook.feature.search.SearchScreen
 import com.asterfall.accountbook.feature.settings.CaptureLink
 import com.asterfall.accountbook.feature.settings.CategoryScreen
 import com.asterfall.accountbook.feature.settings.SettingsScreen
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -112,34 +113,35 @@ private fun MainRoutes(
     actions: PendingActions
 ) {
     val capture: AutoCaptureViewModel = hiltViewModel()
+    val permission = rememberLauncherForActivityResult(RequestPermission()) {
+        capture.finishActivePermission()
+        capture.refreshStatus(reconnect = false)
+    }
     val protection: ProtectionViewModel = hiltViewModel()
     LaunchedEffect(handle) { protection.activate(handle) }
     val nav = rememberNavController()
-    val resolver = LocalContext.current.contentResolver
+    val motionDisabled by rememberUpdatedState(rememberMotionDisabled())
     val today by model.today.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
     val theme by rememberUpdatedState(mode)
-    fun manage(type: TransactionType) {
+    fun manage(type: TransactionType = TransactionType.EXPENSE) =
         nav.navigate("categories/${type.name}") { launchSingleTop = true }
-    }
     NavHost(
         nav,
         startDestination = "ledger",
-        enterTransition = { resolver.enterPage(targetState.destination.route) },
-        exitTransition = { resolver.exitPage() },
-        popEnterTransition = { resolver.enterPage() },
-        popExitTransition = { resolver.exitPage(initialState.destination.route) }
+        enterTransition = { enterPage(targetState.destination.route, motionDisabled) },
+        exitTransition = { exitPage(targetState.destination.route, motionDisabled, slide = false) },
+        popEnterTransition = { enterPage(initialState.destination.route, motionDisabled, false) },
+        popExitTransition = { exitPage(initialState.destination.route, motionDisabled) }
     ) {
         composable("ledger") {
             feed?.let { current ->
                 LedgerScreen(model, current, today, nav.actions(handle, protection)) {
-                    nav.Settings(theme, applyTheme, capture, protection) {
-                        manage(TransactionType.EXPENSE)
-                    }
+                    nav.Settings(theme, applyTheme, capture, protection) { manage() }
                 }
             }
         }
-        captureRoutes(nav, capture, handle, model)
+        captureRoutes(nav, capture, handle, model, permission::launch)
         composable("copies") { source -> CopyScreen(protection) { nav.popFrom(source) } }
         composable(SEARCH_ROUTE) { destination ->
             val initial = requireNotNull(destination.arguments).expenseFilter()
@@ -147,19 +149,17 @@ private fun MainRoutes(
                 if (nav.currentDestination?.route == SEARCH_ROUTE) nav.navigate("entry/$id")
             }
         }
-        composable("categories/{type}") { destination ->
-            val name = requireNotNull(destination.arguments?.getString("type"))
-            val type = TransactionType.valueOf(name)
+        composable("categories/{type}") { source ->
+            val type = TransactionType.valueOf(requireNotNull(source.arguments?.getString("type")))
             val warm by model.enabledCategories.collectAsStateWithLifecycle()
             CategoryScreen(handle, type, warm.orEmpty(), { model.fault(handle, it) }) {
-                nav.popFrom(destination)
+                nav.popFrom(source)
             }
         }
         val entry: @Composable (NavBackStackEntry, EntryMode) -> Unit = { source, action ->
             val warm by model.enabledCategories.collectAsStateWithLifecycle()
-            val month = feed?.month ?: YearMonth.from(today)
-            val route = EntryRoute(handle, today, month, action, warm)
-            EntryScreen(route, { model.fault(handle, it) }, { saved ->
+            val page = EntryRoute(handle, today, feed?.month ?: YearMonth.from(today), action, warm)
+            EntryScreen(page, { model.fault(handle, it) }, { saved ->
                 if (nav.popFrom(source) && nav.currentDestination?.route == "ledger") {
                     saved?.let(model::saved)
                 }
@@ -177,10 +177,11 @@ private fun NavGraphBuilder.captureRoutes(
     nav: NavHostController,
     capture: AutoCaptureViewModel,
     handle: LedgerHandle,
-    model: LedgerViewModel
+    model: LedgerViewModel,
+    requestPermission: (String) -> Unit
 ) {
     composable("auto_capture") { source ->
-        AutoCaptureScreen(capture, { nav.popFrom(source) }) {
+        AutoCaptureScreen(capture, requestPermission, { nav.popFrom(source) }) {
             nav.navigate("capture_mappings") { launchSingleTop = true }
         }
     }
@@ -218,23 +219,36 @@ private fun Bundle.expenseFilter() = ExpenseFilter(
 private const val TRANSITION_MS = 180
 private const val SLIDE_DIVISOR = 12
 
-private val ContentResolver.motionDisabled
-    get() = Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+private const val SETTINGS_TRANSITION_MS = 200
+private val settingsRoutes =
+    setOf("categories/{type}", "auto_capture", "capture_mappings", "copies")
 
-private fun ContentResolver.enterPage(route: String? = null): EnterTransition = when {
+private fun enterPage(
+    route: String?,
+    motionDisabled: Boolean,
+    slide: Boolean = true
+): EnterTransition = when {
     motionDisabled -> EnterTransition.None
 
-    route == "entry" || route == "entry/{id}" ->
+    route in settingsRoutes -> fadeIn(tween(SETTINGS_TRANSITION_MS))
+
+    slide && (route == "entry" || route == "entry/{id}") ->
         fadeIn(tween(TRANSITION_MS)) +
             slideInVertically(tween(TRANSITION_MS)) { it / SLIDE_DIVISOR }
 
     else -> fadeIn(tween(TRANSITION_MS))
 }
 
-private fun ContentResolver.exitPage(route: String? = null): ExitTransition = when {
+private fun exitPage(
+    route: String?,
+    motionDisabled: Boolean,
+    slide: Boolean = true
+): ExitTransition = when {
     motionDisabled -> ExitTransition.None
 
-    route == "entry" || route == "entry/{id}" ->
+    route in settingsRoutes -> fadeOut(tween(SETTINGS_TRANSITION_MS))
+
+    slide && (route == "entry" || route == "entry/{id}") ->
         fadeOut(tween(TRANSITION_MS)) +
             slideOutVertically(tween(TRANSITION_MS)) { it / SLIDE_DIVISOR }
 

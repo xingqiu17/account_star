@@ -93,6 +93,8 @@
     <string name="capture_undo">撤销</string>
     <string name="capture_undone">已撤销自动入账</string>
     <string name="capture_edited">账目已编辑，未撤销</string>
+    <string name="capture_checking_status">正在检查状态…</string>
+    <string name="capture_checking">检查中…</string>
     <string name="capture_check">状态自检与后台运行</string>
     <string name="capture_access">通知使用权</string>
     <string name="capture_connection">监听服务连接</string>

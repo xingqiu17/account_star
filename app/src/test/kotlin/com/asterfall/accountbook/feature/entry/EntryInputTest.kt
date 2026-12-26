@@ -12,6 +12,14 @@ import org.junit.Test
 
 class EntryInputTest {
     @Test
+    fun panelExitOnlySlidesRemainingPixels() {
+        assertEquals(320, panelExitDistance(320, 0f))
+        assertEquals(263, panelExitDistance(320, 56.6f))
+        assertEquals(0, panelExitDistance(320, 320f))
+        assertEquals(0, panelExitDistance(320, 400f))
+    }
+
+    @Test
     fun dismissesAtDistanceBoundaryEvenWithoutDownwardVelocity() {
         assertFalse(shouldDismissEntryPanel(55.9f, 0f))
         assertTrue(shouldDismissEntryPanel(56f, 0f))
@@ -82,8 +90,10 @@ class EntryInputTest {
         var collapsed = 0
         val drag = PanelDrag(ScrollState(0), 1f) { collapsed++ }
         drag.begin()
+        assertTrue(drag.dragging)
         drag.move(56f)
         drag.release(0f)
+        assertFalse(drag.dragging)
         drag.finish()
         assertTrue(drag.closing)
         assertEquals(56f, drag.distance)
@@ -94,6 +104,7 @@ class EntryInputTest {
         assertEquals(1, collapsed)
         assertEquals(56f, drag.distance)
         drag.reopen()
+        assertFalse(drag.dragging)
         assertFalse(drag.closing)
         assertEquals(0f, drag.distance)
     }

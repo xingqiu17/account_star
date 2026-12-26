@@ -2,7 +2,6 @@ package com.asterfall.accountbook.feature.ledger
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -12,18 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -45,7 +38,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.boundsInWindow
@@ -54,8 +46,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -354,62 +344,6 @@ private fun MonthBar(
         MonthPicker(month, current, onDismiss = { show = false }) {
             show = false
             select(it)
-        }
-    }
-}
-
-@Composable
-private fun LedgerBottomBar(page: Int, switch: (Int) -> Unit, actions: MainActions) {
-    val warm = LocalAccountBookColors.current
-    val color = MaterialTheme.colorScheme
-    val destinations = remember {
-        listOf(
-            R.string.ledger to R.drawable.ic_action_ledger,
-            R.string.chart to R.drawable.ic_action_chart,
-            R.string.add_entry to R.drawable.ic_action_plus,
-            R.string.search to R.drawable.ic_action_search,
-            R.string.settings to R.drawable.ic_action_settings
-        )
-    }
-    Column(Modifier.background(warm.card).navigationBarsPadding()) {
-        HorizontalDivider(thickness = 1.dp, color = warm.divider)
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            destinations.forEach { (id, icon) ->
-                val title = stringResource(id)
-                val painter = painterResource(icon)
-                if (id == R.string.add_entry) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        val shape = RoundedCornerShape(16.dp)
-                        IconButton(
-                            onClick = { actions.entry(null) },
-                            modifier = Modifier.size(60.dp, 52.dp).background(color.primary, shape)
-                        ) {
-                            Icon(painter, title, Modifier.size(32.dp), tint = color.onPrimary)
-                        }
-                    }
-                } else {
-                    val active = id == page
-                    val ink = if (active) color.onSurface else color.onSurfaceVariant
-                    Column(
-                        Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
-                            .clickable {
-                                if (id == R.string.search) {
-                                    actions.search(ExpenseFilter())
-                                } else {
-                                    switch(id)
-                                }
-                            }.semantics(mergeDescendants = true) { selected = active },
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(painter, null, tint = ink)
-                        Text(title, fontSize = 12.sp, color = ink)
-                    }
-                }
-            }
         }
     }
 }

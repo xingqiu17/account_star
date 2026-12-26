@@ -6,6 +6,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
@@ -139,12 +140,12 @@ private fun DragOverlay(drag: CategoryDrag, item: Category, count: Int) {
 }
 
 @Composable
-internal fun SortableCategories(
+internal fun ColumnScope.SortableCategories(
     type: TransactionType,
     enabled: List<Category>,
     disabled: List<Category>,
     model: CategoryViewModel,
-    modifier: Modifier
+    motionDisabled: Boolean
 ) {
     val grid = rememberLazyGridState()
     val drag = remember(grid, model) { CategoryDrag(grid, model) }
@@ -153,7 +154,7 @@ internal fun SortableCategories(
     }
     val enabledCount by rememberUpdatedState(enabled.size)
     CategoryGrid(
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.weight(1f).fillMaxSize(),
         state = grid,
         gridModifier = Modifier.dragCategories(type, drag) { enabledCount },
         overlay = { drag.active?.let { DragOverlay(drag, it, enabled.size) } }
@@ -162,12 +163,17 @@ internal fun SortableCategories(
             SectionTitle(R.string.enabled_categories)
         }
         items(enabled, key = { it.id }, contentType = { "enabled" }) { item ->
-            val tile = if (drag.active?.id == item.id) {
-                Modifier.alpha(0f)
+            val dragging = drag.active?.id == item.id
+            if (motionDisabled && !dragging) {
+                CategoryGridTile(item) { model.edit(type, item) }
             } else {
-                Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                val tile = if (dragging) {
+                    Modifier.alpha(0f)
+                } else {
+                    Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)
+                }
+                Box(tile) { CategoryGridTile(item) { model.edit(type, item) } }
             }
-            Box(tile) { CategoryGridTile(item) { model.edit(type, item) } }
         }
         item(span = { GridItemSpan(maxLineSpan) }, contentType = "title") {
             SectionTitle(R.string.disabled_categories)

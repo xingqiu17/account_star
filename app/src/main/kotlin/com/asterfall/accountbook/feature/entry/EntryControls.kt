@@ -1,8 +1,9 @@
 package com.asterfall.accountbook.feature.entry
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -13,14 +14,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,14 +39,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +60,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -59,6 +74,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.asterfall.accountbook.R
@@ -69,6 +85,7 @@ import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
 import com.asterfall.accountbook.ui.component.CategoryGrid
 import com.asterfall.accountbook.ui.component.CategoryGridTile
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
@@ -77,70 +94,112 @@ import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 private const val COMPACT_ENTRY_HEIGHT_DP = 280f
+private const val MAX_GRID_RESERVE = 0.45f
 
 internal fun isCompactEntryViewport(availableHeightDp: Float, panelOpen: Boolean): Boolean =
     panelOpen && availableHeightDp < COMPACT_ENTRY_HEIGHT_DP
 
 @Composable
-internal fun EntryLayout(
-    state: EntryUiState,
+internal fun EntryUiState.EntryLayout(
     collapse: () -> Unit,
+    snackbar: SnackbarHostState,
     header: @Composable () -> Unit,
-    grid: @Composable () -> Unit,
+    grid: @Composable (PaddingValues) -> Unit,
     panel: @Composable () -> Unit
 ) {
     BoxWithConstraints(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .statusBarsPadding().navigationBarsPadding().imePadding()
     ) {
-        val panelOpen = state.panelOpen
         val compact = isCompactEntryViewport(maxHeight.value, panelOpen)
-        val page = if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier
+        val pageScroll = rememberScrollState()
+        val page = if (compact) Modifier.verticalScroll(pageScroll) else Modifier
+        val motionDisabled = rememberMotionDisabled()
+        var height by remember { mutableIntStateOf(0) }
+        val bottom = with(LocalDensity.current) { height.toDp() }
+        val enabled = panelOpen && !locked
+        val scroll = key(panelOpen || height > 0) { rememberScrollState() }
+        val drag = rememberPanelDrag(enabled, scroll, collapse)
         Column(Modifier.fillMaxSize().then(page)) {
             header()
-            BoxWithConstraints(if (compact) Modifier else Modifier.weight(1f)) {
-                val row = 60.dp + with(LocalDensity.current) { 18.sp.toDp() }
-                val limit = if (compact) {
-                    Modifier
-                } else {
-                    Modifier.heightIn(max = maxHeight - minOf(row, maxHeight * 0.45f))
-                }
-                Column(Modifier.fillMaxWidth()) {
-                    // 整页滚动时网格仍须有界，输入面板不再单独滚动。
-                    Box(if (compact) Modifier.height(row) else Modifier.weight(1f)) { grid() }
-                    AnimatedVisibility(
+            // 跨断点只改变测量和摆放，避免名称输入框换父节点时失焦。
+            val body = if (compact) Modifier else Modifier.weight(1f)
+            Layout(
+                modifier = body.fillMaxWidth(),
+                measurePolicy = remember(compact) { EntryBodyPolicy(compact) },
+                content = {
+                    Box { grid(PaddingValues(bottom = if (compact) 0.dp else bottom)) }
+                    val enter = slideInVertically { it }
+                    val exit = slideOutVertically { panelExitDistance(it, drag.distance) }
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = panelOpen,
-                        modifier = limit,
-                        enter = expandVertically(expandFrom = Alignment.Top),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top)
+                        modifier = Modifier.onSizeChanged { height = it.height },
+                        enter = if (motionDisabled) EnterTransition.None else enter,
+                        exit = if (motionDisabled) ExitTransition.None else exit
                     ) {
-                        EntryPanelSurface(compact, panelOpen && !state.locked, collapse, panel)
+                        // 退场完成后才释放网格留白，避免滚动位置提前跳变。
+                        DisposableEffect(Unit) { onDispose { height = 0 } }
+                        drag.EntryPanelSurface(compact, enabled, motionDisabled, collapse, panel)
                     }
                 }
-            }
+            )
+        }
+        val anchor = if (compact) Alignment.TopCenter else Alignment.BottomCenter
+        val inset = if (compact) 0.dp else bottom
+        SnackbarHost(snackbar, Modifier.align(anchor).padding(bottom = inset))
+    }
+}
+
+private class EntryBodyPolicy(private val compact: Boolean) : MeasurePolicy {
+    override fun MeasureScope.measure(
+        measurables: List<Measurable>,
+        constraints: Constraints
+    ): MeasureResult {
+        val row = (60.dp + 18.sp.toDp()).roundToPx()
+        val gridBounds = if (compact) {
+            constraints.copy(minHeight = row, maxHeight = row)
+        } else {
+            constraints
+        }
+        val grid = measurables[0].measure(gridBounds)
+        val limit = if (compact) {
+            Constraints.Infinity
+        } else {
+            val reserve = (constraints.maxHeight * MAX_GRID_RESERVE).toInt()
+            constraints.maxHeight - minOf(row, reserve)
+        }
+        val panelBounds = constraints.copy(minHeight = 0, maxHeight = limit)
+        val panel = measurables.getOrNull(1)?.measure(panelBounds)
+        val height = if (compact) row + (panel?.height ?: 0) else constraints.maxHeight
+        return layout(constraints.maxWidth, height) {
+            grid.placeRelative(0, 0)
+            panel?.placeRelative(0, height - panel.height)
         }
     }
 }
 
 @Composable
-private fun EntryPanelSurface(
+private fun PanelDrag.EntryPanelSurface(
     compact: Boolean,
     enabled: Boolean,
+    motionDisabled: Boolean,
     collapse: () -> Unit,
     panel: @Composable () -> Unit
 ) {
-    val scroll = rememberScrollState()
-    val drag = rememberPanelDrag(enabled, scroll, collapse)
-    val active = drag.takeIf { enabled && !it.closing }
+    val warm = LocalAccountBookColors.current
+    val active = takeIf { enabled && !it.closing }
     Box(Modifier.trackPanelTouch(active, compact)) {
         Surface(
-            modifier = Modifier.panelOffset(drag),
-            color = LocalAccountBookColors.current.card,
+            modifier = Modifier.panelOffset(this@EntryPanelSurface, motionDisabled),
+            color = warm.card,
+            shadowElevation = if (compact) 0.dp else 8.dp,
+            border = if (compact) null else BorderStroke(1.dp, warm.divider),
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             val content = if (compact) Modifier else Modifier.verticalScroll(scroll)
             Column(content) {
-                PanelHandle(active, collapse)
+                PanelHandle(active, compact, collapse)
                 panel()
             }
         }
@@ -151,14 +210,15 @@ private fun EntryPanelSurface(
 internal fun EntryCategories(
     state: EntryUiState,
     select: (Long) -> Unit,
-    manage: (TransactionType) -> Unit
+    manage: (TransactionType) -> Unit,
+    contentPadding: PaddingValues
 ) {
     val type = state.draft.type
     val selectedId = state.draft.categoryId
     val enabled = remember(state.categories, type) { state.categories?.filter { it.type == type } }
     val categories = remember(enabled, selectedId, state.original) { state.gridOptions(enabled) }
     key(type) {
-        CategoryGrid(Modifier.fillMaxSize()) {
+        CategoryGrid(Modifier.fillMaxSize(), contentPadding = contentPadding) {
             if (categories == null) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(stringResource(R.string.loading))
