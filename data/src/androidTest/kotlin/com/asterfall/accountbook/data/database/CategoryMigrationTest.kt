@@ -1,9 +1,11 @@
 package com.asterfall.accountbook.data.database
 
+import android.database.sqlite.SQLiteConstraintException
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
 
@@ -25,7 +27,10 @@ class CategoryMigrationTest {
             db.execSQL("INSERT INTO categories VALUES(7,'INCOME','丁','丁','salary',0,1)")
             db.execSQL("INSERT INTO transactions VALUES(9,3,'测试','测试',123,'2026-01-01',1,1)")
         }
-        helper.runMigrationsAndValidate(name, 2, true, MIGRATION_1_2).use { db ->
+        helper.runMigrationsAndValidate(name, 3, true, MIGRATION_1_2, MIGRATION_2_3).use { db ->
+            verifySchemaObjects(db)
+            db.verifySequences()
+            db.query("SELECT * FROM capture_mappings").use { assertFalse(it.moveToFirst()) }
             fun values(sql: String) = db.query(sql).use { rows ->
                 buildList { while (rows.moveToNext()) add(rows.getInt(0)) }
             }
@@ -36,6 +41,33 @@ class CategoryMigrationTest {
             val query = "SELECT category_id FROM transactions WHERE id=9 AND amount_fen=123"
             assertEquals(listOf(3), values(query))
             db.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+        }
+    }
+
+    @Test
+    fun migratesV2PreservingOrderAndEnforcingMappingConstraints() {
+        val name = "mapping-migration-test.db"
+        helper.createDatabase(name, 2).use { db ->
+            db.execSQL("INSERT INTO categories VALUES(7,'EXPENSE','甲','甲','meal',0,1,42)")
+            verifySchemaObjects(db)
+        }
+        helper.runMigrationsAndValidate(name, 3, true, MIGRATION_2_3).use { db ->
+            verifySchemaObjects(db)
+            db.setForeignKeyConstraintsEnabled(true)
+            db.query("SELECT sort_order FROM categories WHERE id=7").use {
+                check(it.moveToFirst())
+                assertEquals(42, it.getInt(0))
+            }
+            val insert = "INSERT INTO capture_mappings VALUES(NULL,'EXPENSE','A','a',NULL,7)"
+            db.execSQL(insert)
+            db.execSQL("INSERT INTO capture_mappings VALUES(NULL,'INCOME','a','a','乙',NULL)")
+            assertThrows(SQLiteConstraintException::class.java) { db.execSQL(insert) }
+            assertThrows(SQLiteConstraintException::class.java) {
+                db.execSQL("DELETE FROM categories WHERE id=7")
+            }
+            db.verifySequences()
+            db.execSQL("UPDATE sqlite_sequence SET seq=1 WHERE name='capture_mappings'")
+            assertThrows(IllegalStateException::class.java) { db.verifySequences() }
         }
     }
 }

@@ -19,10 +19,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 
+private val smsNotification = booleanPreferencesKey("bank_sms_notification")
 private val banks = stringSetPreferencesKey("banks")
 private val smsSenders = stringSetPreferencesKey("senders")
 
 private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSources {
+    override suspend fun setBankSmsNotificationEnabled(enabled: Boolean) {
+        store.edit { it[smsNotification] = enabled }
+    }
+
     override suspend fun setSelectedBankCodes(codes: Set<String>) {
         store.edit { it[banks] = codes }
     }
@@ -66,6 +71,7 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
             alipayNotificationEnabled = it[alipay] == true,
             bankAppNotificationEnabled = it[bankApp] == true,
             bankSmsEnabled = it[sms] == true,
+            bankSmsNotificationEnabled = it[smsNotification] == true,
             selectedBankCodes = it[banks].orEmpty(),
             customSmsSenders = it[smsSenders].orEmpty(),
             captureAlertEnabled = it[alert] == true

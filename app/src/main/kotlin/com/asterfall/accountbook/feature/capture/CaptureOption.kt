@@ -57,6 +57,12 @@ internal enum class CaptureOption(
         R.string.capture_bank_app_use,
         R.string.capture_bank_app_risk
     ),
+    BANK_SMS_NOTIFICATION(
+        R.string.capture_sms_notification,
+        R.string.capture_sms_notification_hint,
+        R.string.capture_sms_notification_use,
+        R.string.capture_sms_notification_risk
+    ),
     KEEP_ALIVE(
         R.string.capture_keep_alive,
         R.string.capture_keep_alive_hint,

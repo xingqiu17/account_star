@@ -4,9 +4,13 @@ import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureMapping
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
+import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
+import com.asterfall.accountbook.domain.rule.CaptureMappingRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import java.time.Clock
 import java.time.Instant
@@ -31,8 +35,7 @@ private class MemoryHistory : CaptureHistory {
     }
 
     override fun pending(epoch: String) = records.values.filter {
-        it.epoch == epoch &&
-            (it.state == CaptureState.PENDING_INSERT || it.state == CaptureState.PENDING_UNDO)
+        it.epoch == epoch && it.state != CaptureState.COMMITTED && it.state != CaptureState.UNDONE
     }
 
     override fun exact(epoch: String, entry: ParsedCapture, now: Long) = fingerprints.any {
@@ -57,20 +60,13 @@ private class MemoryHistory : CaptureHistory {
         it.epoch == epoch && it.state == CaptureState.COMMITTED
     }
 
-    override fun save(record: CaptureRecord, entry: ParsedCapture?) {
+    override fun save(record: CaptureRecord, fingerprint: CaptureFingerprint?) {
         records[record.eventId] = record
-        if (entry != null) {
-            val missing = fingerprints.none {
-                it.first == entry.exactFingerprint && it.second == record.eventId
-            }
-            if (missing) {
-                fingerprints += Triple(
-                    entry.exactFingerprint,
-                    record.eventId,
-                    entry.timestampMillis
-                )
-            }
+        if (fingerprint == null) return
+        val missing = fingerprints.none {
+            it.first == fingerprint.value && it.second == record.eventId
         }
+        if (missing) fingerprints += Triple(fingerprint.value, record.eventId, fingerprint.at)
     }
 
     override fun discard(record: CaptureRecord) {
@@ -96,43 +92,54 @@ private class MemoryLedger : CaptureLedger {
     var writes = 0L
     var syncCalls = 0
     var failAfterInsert = false
+    var failBeforeUpgrade = false
+    var failAfterUpgrade = false
+    var mapping: CaptureMapping? = null
+    var category = Category(2, TransactionType.EXPENSE, "测试类别", "food", false, true)
 
-    override suspend fun epoch() = currentEpoch
-    override suspend fun <T> local(action: CaptureHistory.() -> T) = history.action()
+    private fun resolve(entry: ParsedCapture) =
+        CaptureMappingRules.resolve(entry, mapping, category, 1)
 
-    override suspend fun findExisting(record: CaptureRecord) = rows.values.firstOrNull {
-        it.createdAt == record.createdAt &&
-            it.amountFen == record.candidate.amountFen &&
-            it.transactionDate == record.date &&
-            it.normalizedName == record.candidate.normalizedName
+    var migrationsAfterRead = 0
+    var migrateAfterInsert = false
+
+    private fun migrate() {
+        currentEpoch += "x"
+        history.records.replaceAll { _, record -> record.copy(epoch = currentEpoch) }
     }
 
-    override suspend fun exists(transactionId: Long) = transactionId in rows
+    override suspend fun epoch() = currentEpoch.also {
+        if (migrationsAfterRead > 0) {
+            migrationsAfterRead--
+            migrate()
+        }
+    }
 
-    override suspend fun insert(record: CaptureRecord, entry: ParsedCapture): CaptureRecord {
+    override suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T): T {
+        checkEpoch(currentEpoch, expectedEpoch)
+        return history.action()
+    }
+
+    override suspend fun findExisting(record: CaptureRecord) = rows.values.firstOrNull {
+        record.copy(transactionId = it.id).matches(it)
+    }
+
+    override suspend fun findTransaction(transactionId: Long) = rows[transactionId]
+
+    override suspend fun insert(epoch: String, entry: ParsedCapture, now: Long): CaptureRecord {
+        checkEpoch(currentEpoch, epoch)
+        val target = resolve(entry)
+        val record = entry.pendingRecord(epoch, now, target.name, target.categoryId)
+        history.save(record, entry.fingerprint())
         yield()
         val id = ++writes
-        val saved = TransactionEntity(
-            id,
-            1,
-            entry.name,
-            entry.normalizedName,
-            entry.amountFen,
-            entry.transactionDate.toString(),
-            record.createdAt,
-            record.createdAt
-        )
-        rows[id] = saved
+        rows[id] = record.transaction().copy(id = id)
+        if (migrateAfterInsert) migrate()
         if (failAfterInsert) {
             failAfterInsert = false
             error("crash after primary commit")
         }
-        return record.copy(
-            transactionId = id,
-            savedCategoryId = 1,
-            savedUpdatedAt = record.createdAt,
-            state = CaptureState.COMMITTED
-        )
+        return record.committed().copy(transactionId = id)
     }
 
     override suspend fun upgrade(
@@ -140,25 +147,20 @@ private class MemoryLedger : CaptureLedger {
         entry: ParsedCapture,
         now: Long
     ): CaptureRecord? {
+        checkEpoch(currentEpoch, record.epoch)
         val original = rows[record.transactionId]?.takeIf(record::matches) ?: return null
-        rows[original.id] = original.copy(
-            name = entry.name,
-            normalizedName = entry.normalizedName,
-            updatedAt = now + 1
-        )
-        return record.copy(
-            candidate = record.candidate.copy(
-                normalizedName = entry.normalizedName,
-                hasMerchantName = true,
-                isThirdPartyProxy = false
-            ),
-            savedName = entry.name,
-            savedUpdatedAt = now + 1,
-            state = CaptureState.COMMITTED
-        )
+        val target = resolve(entry)
+        val pending = record.prepareUpgrade(entry, now, target.name, target.categoryId)
+        history.save(pending)
+        check(!failBeforeUpgrade)
+        val upgraded = pending.upgraded()
+        rows[original.id] = upgraded.transaction()
+        check(!failAfterUpgrade)
+        return upgraded
     }
 
     override suspend fun remove(record: CaptureRecord): UndoCaptureResult {
+        checkEpoch(currentEpoch, record.epoch)
         val original = rows[record.transactionId] ?: return UndoCaptureResult.AlreadyRemoved
         return if (record.matches(original)) {
             rows.remove(original.id)
@@ -186,6 +188,7 @@ class RoomAutoCaptureRepositoryTest {
         bankAppNotificationEnabled = true
     )
     private val repository = RoomAutoCaptureRepository({ config }, calendar) { ledger }
+    private val mapping = CaptureMapping(1, TransactionType.EXPENSE, "测试店", "测试店", "Shop", 2)
     private val sms = RawCaptureSignal(
         CaptureChannel.BANK_SMS,
         "95555",
@@ -210,6 +213,41 @@ class RoomAutoCaptureRepositoryTest {
         clock.millis() + 30000,
         "cmb-notif-1"
     )
+
+    @Test
+    fun epochAdvanceBeforePrunePreservesMigratedRecordForUpgradeAndUndo() = runBlocking {
+        val first = repository.ingest(sms) as AutoCaptureOutcome.Saved
+        ledger.migrationsAfterRead = 1
+        val upgraded = repository.ingest(payment) as AutoCaptureOutcome.Saved
+        assertTrue(upgraded.upgradedExisting)
+        assertEquals(first.captureEventId, upgraded.captureEventId)
+        assertEquals(1L, ledger.writes)
+        assertEquals(ledger.currentEpoch, ledger.history.records.values.single().epoch)
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(payment))
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(first.captureEventId))
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(sms))
+    }
+
+    @Test
+    fun epochAdvanceAfterCommitReconcilesPendingInsertWithoutSecondWrite() = runBlocking {
+        ledger.migrateAfterInsert = true
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(payment))
+        val record = ledger.history.records.values.single()
+        assertEquals(ledger.currentEpoch, record.epoch)
+        assertEquals(CaptureState.COMMITTED, record.state)
+        assertEquals(1L, ledger.writes)
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(record.eventId))
+    }
+
+    @Test
+    fun repeatedEpochChangesFailWithoutPruningOrWriting() = runBlocking {
+        val first = repository.ingest(payment) as AutoCaptureOutcome.Saved
+        ledger.migrationsAfterRead = 4
+        assertTrue(repository.ingest(payment) is AutoCaptureOutcome.Failed)
+        assertEquals(1, ledger.migrationsAfterRead)
+        assertEquals(1L, ledger.writes)
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(first.captureEventId))
+    }
 
     @Test
     fun upgradeAtMinuteBoundaryKeepsFingerprintsAndUndoBlocksRefreshedNotification() = runBlocking {
@@ -291,26 +329,86 @@ class RoomAutoCaptureRepositoryTest {
 
     @Test
     fun twoPhaseReconcileRecoversCrashedPrimaryCommitWithoutDuplicate() = runBlocking {
+        ledger.mapping = mapping
         ledger.failAfterInsert = true
-        val crashed = repository.ingest(payment)
-        assertTrue(crashed is AutoCaptureOutcome.Failed)
-        assertEquals(1, ledger.rows.size)
-        // 模拟进程中断时残留 PENDING_INSERT，重新投递同一信号应自动恢复并防重。
-        val pending = payment.copy(timestampMillis = payment.timestampMillis + 1000)
-        val pendingRecord = requireNotNull(
-            com.asterfall.accountbook.domain.rule.CaptureMessageParser(calendar).parse(payment)
-        ).pendingRecord(ledger.currentEpoch, clock.millis())
-        ledger.history.records.clear()
-        ledger.history.fingerprints.clear()
-        ledger.history.save(
-            pendingRecord,
-            requireNotNull(
-                com.asterfall.accountbook.domain.rule.CaptureMessageParser(calendar).parse(payment)
-            )
-        )
-        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(pending))
+        assertTrue(repository.ingest(payment) is AutoCaptureOutcome.Failed)
+        val pending = ledger.history.records.values.single()
+        assertEquals(CaptureState.PENDING_INSERT, pending.state)
+        assertEquals("Shop", pending.savedName)
+        assertEquals(2L, pending.savedCategoryId)
+        assertEquals("shop", ledger.rows.values.single().normalizedName)
+        ledger.mapping = null
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(payment))
         assertEquals(1L, ledger.writes)
-        assertEquals(CaptureState.COMMITTED, ledger.history.records[pendingRecord.eventId]?.state)
+        val recovered = ledger.history.records.values.single()
+        assertEquals(CaptureState.COMMITTED, recovered.state)
+        assertEquals("测试店", recovered.candidate.normalizedName)
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(pending.eventId))
+    }
+
+    @Test
+    fun editedPendingInsertIsNotClaimed() = runBlocking {
+        ledger.failAfterInsert = true
+        assertTrue(repository.ingest(payment) is AutoCaptureOutcome.Failed)
+        val pending = ledger.history.records.values.single()
+        val row = ledger.rows.values.single()
+        ledger.rows[row.id] = row.copy(updatedAt = row.updatedAt + 1)
+        assertEquals(UndoCaptureResult.AlreadyRemoved, repository.undoCaptured(pending.eventId))
+        assertTrue(ledger.history.fingerprints.isEmpty())
+        assertEquals(1, ledger.rows.size)
+    }
+
+    @Test
+    fun mappedUpgradeRecoversTargetAndFingerprintAfterCommit() = runBlocking {
+        ledger.mapping = mapping
+        val first = repository.ingest(sms) as AutoCaptureOutcome.Saved
+        ledger.failAfterUpgrade = true
+        assertTrue(repository.ingest(payment) is AutoCaptureOutcome.Failed)
+        val pending = ledger.history.records.values.single()
+        assertEquals(CaptureState.PENDING_UPGRADE, pending.state)
+        assertEquals(1L, pending.savedCategoryId)
+        assertEquals(2L, pending.pendingUpgrade?.categoryId)
+        ledger.mapping = null
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(payment))
+        val recovered = ledger.history.records.values.single()
+        assertEquals(CaptureState.COMMITTED, recovered.state)
+        assertNull(recovered.pendingUpgrade)
+        assertEquals("Shop", recovered.savedName)
+        assertEquals("测试店", recovered.candidate.normalizedName)
+        assertEquals("95555", recovered.candidate.senderKey)
+        assertTrue(CaptureChannel.WECHAT_NOTIFICATION in recovered.candidate.mergedChannels)
+        assertTrue(payment.stableEventKey in recovered.candidate.eventKeys)
+        assertEquals(2, ledger.history.fingerprints.size)
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(first.captureEventId))
+    }
+
+    @Test
+    fun uncommittedUpgradeRestoresOriginalAndAllowsRetry() = runBlocking {
+        ledger.mapping = mapping
+        val first = repository.ingest(sms) as AutoCaptureOutcome.Saved
+        val original = ledger.history.records.values.single()
+        ledger.failBeforeUpgrade = true
+        assertTrue(repository.ingest(payment) is AutoCaptureOutcome.Failed)
+        repository.resolveEditableTransaction(first.captureEventId, first.editToken)
+        assertEquals(original, ledger.history.records.values.single())
+        assertEquals(1, ledger.history.fingerprints.size)
+        ledger.failBeforeUpgrade = false
+        val upgraded = repository.ingest(payment) as AutoCaptureOutcome.Saved
+        assertEquals("Shop", upgraded.name)
+        assertEquals(2L, ledger.rows.values.single().categoryId)
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(first.captureEventId))
+    }
+
+    @Test
+    fun disabledMappingRetainsNameAndCategoryEditBlocksUndo() = runBlocking {
+        ledger.mapping = mapping
+        ledger.category = ledger.category.copy(isEnabled = false)
+        val saved = repository.ingest(payment) as AutoCaptureOutcome.Saved
+        assertEquals("Shop", saved.name)
+        val row = ledger.rows.values.single()
+        assertEquals(1L, row.categoryId)
+        ledger.rows[row.id] = row.copy(categoryId = 2)
+        assertEquals(UndoCaptureResult.AlreadyEdited, repository.undoCaptured(saved.captureEventId))
     }
 
     @Test
@@ -348,6 +446,52 @@ class RoomAutoCaptureRepositoryTest {
         assertTrue(repository.ingest(sms.copy(sourceKey = "12345")) is AutoCaptureOutcome.Saved)
         config = config.copy(masterEnabled = false)
         assertEquals(ignored, repository.ingest(sms.copy(sourceKey = "12345")))
+    }
+
+    @Test
+    fun smsNotificationChecksTitleAndSwitchesIndependentlyOfDirectSms() = runBlocking {
+        val notice = sms.copy(
+            channel = CaptureChannel.BANK_SMS_NOTIFICATION,
+            sourceKey = "sms.app",
+            title = "招商银行",
+            stableEventKey = "message-1"
+        )
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(notice))
+        config = config.copy(
+            bankSmsEnabled = false,
+            selectedBankCodes = emptySet(),
+            bankSmsNotificationEnabled = true
+        )
+        val conflict = notice.copy(body = "【工商银行】${notice.body}")
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(conflict))
+        assertTrue(repository.ingest(notice) is AutoCaptureOutcome.Saved)
+        val candidate = ledger.history.records.values.single().candidate
+        assertEquals("CMB", candidate.bankCode)
+        assertEquals("95555", candidate.senderKey)
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(sms))
+        config = config.copy(notificationListenerEnabled = false)
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(notice))
+    }
+
+    @Test
+    fun normalizedCustomSenderMergesBothSmsChannelsWithoutEnablingOtherBanks() = runBlocking {
+        config = config.copy(
+            bankSmsNotificationEnabled = true,
+            customSmsSenders = setOf("+86 123-45")
+        )
+        val other = sms.copy(sourceKey = "+86 955-88", bankCode = "CMB")
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(other))
+        assertTrue(repository.ingest(sms.copy(sourceKey = "12 345")) is AutoCaptureOutcome.Saved)
+        val notice = sms.copy(
+            channel = CaptureChannel.BANK_SMS_NOTIFICATION,
+            title = "12345",
+            stableEventKey = "message-2"
+        )
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(notice))
+        val candidate = ledger.history.records.values.single().candidate
+        assertNull(candidate.bankCode)
+        assertEquals("12345", candidate.senderKey)
+        assertEquals(2, candidate.mergedChannels.size)
     }
 
     @Test

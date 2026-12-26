@@ -7,7 +7,7 @@
     <string name="excel_format">Excel 表格（.xlsx）</string>
     <string name="spreadsheet_format">Excel / CSV 表格（.xlsx / .csv）</string>
     <string name="backup_export">导出账本备份</string>
-    <string name="backup_export_hint">保存完整账目与类别，用于换机或整本恢复</string>
+    <string name="backup_export_hint">保存全部账目、类别和自动记账映射，用于换机或整本恢复</string>
     <string name="backup_import">导入账本备份</string>
     <string name="backup_import_hint">整本替换当前账本，不合并</string>
     <string name="backup_restore">恢复到导入前状态</string>
@@ -37,7 +37,8 @@
     <string name="spreadsheet_imported">已新增收入 %1$d 笔、支出 %2$d 笔。</string>
     <string name="spreadsheet_invalid">无法识别表格。请选择有效的 .xlsx 或 .csv 文件，并检查表头是否包含日期和金额。</string>
     <string name="backup_risk">文件未加密，拿到文件的人可以读取账目。</string>
-    <string name="backup_scope">保存当前账本的全部账目和类别，不包含设置。手动备份不会随记账更新。</string>
+    <string name="backup_scope">保存当前账本的全部账目、类别和自动记账映射，不包含设置。手动备份不会随记账更新。</string>
+    <string name="backup_mappings">自动记账映射 %1$d 条</string>
     <string name="backup_counts">收入 %1$d 笔\n支出 %2$d 笔\n类别 %3$d 个</string>
     <string name="backup_time">保存时间：%1$s（北京时间）</string>
     <string name="backup_revision">来源版本：%1$d</string>

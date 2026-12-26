@@ -399,7 +399,7 @@ class BookTransfersTest {
         }
         val before = sequences()
         for (category in listOf(true, false)) {
-            val source = object : BookSource {
+            val source = object : BookSource by snapshot {
                 override fun categories(accept: (CategoryEntity) -> Unit) {
                     snapshot.categories {
                         accept(if (category && it.id == 2L) it.copy(id = Long.MAX_VALUE) else it)
@@ -420,6 +420,61 @@ class BookTransfersTest {
             assertEquals(before, sequences())
         }
         assertEquals(2L, transactions.add(handle, entry).success())
+    }
+
+    private suspend fun seedMappings(handle: LedgerHandle) {
+        manager.write(handle.session) { db ->
+            db.execSQL(
+                """INSERT INTO capture_mappings
+                    (id,type,source_name,normalized_source_name,target_name,target_category_id)
+                    VALUES (7,'EXPENSE',' Shop ','shop',NULL,1),
+                           (9,'INCOME','Shop','shop','测试名称',NULL)"""
+            )
+        }
+    }
+
+    private fun checkMappings(handle: LedgerHandle) {
+        val db = handle.session.connection
+        assertEquals(2L, db.counts().mappings)
+        db.query("SELECT seq FROM sqlite_sequence WHERE name='capture_mappings'").use {
+            assertTrue(it.moveToFirst())
+            assertEquals(9L, it.getLong(0))
+        }
+        db.query(
+            """SELECT source_name,normalized_source_name,target_name,target_category_id
+                FROM capture_mappings ORDER BY id"""
+        ).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(" Shop ", it.getString(0))
+            assertEquals("shop", it.getString(1))
+            assertTrue(it.isNull(2))
+            assertEquals(1L, it.getLong(3))
+            assertTrue(it.moveToNext())
+            assertEquals("测试名称", it.getString(2))
+            assertTrue(it.isNull(3))
+        }
+    }
+
+    @Test
+    fun mappingsSurviveAutomaticCopyAndRecoveryPointWithSequenceReset() = fixture { handle ->
+        transfers.export(handle, "empty").success()
+        seedMappings(handle)
+        copies.configure("tree").success()
+        withTimeout(10_000) { copies.status.first { it.state == CopyState.CURRENT } }
+        val uri = requireNotNull(records.read().latest).uri
+        val preview = transfers.preview(handle, uri).success()
+        assertEquals(2L, preview.source.counts.mappings)
+        assertEquals(2L, preview.current.mappings)
+        transfers.discard(preview)
+        copies.configure(null).success()
+        val empty = replaceFrom(handle, "empty")
+        assertEquals(0L, empty.session.connection.counts().mappings)
+        val sql = "SELECT seq FROM sqlite_sequence WHERE name='capture_mappings'"
+        empty.session.connection.query(sql).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0L, it.getLong(0))
+        }
+        checkMappings(replaceFrom(empty, null))
     }
 
     @Test
@@ -443,7 +498,7 @@ class BookTransfersTest {
         transactions.add(handle, entry).success()
         val db = handle.session.connection
         val snapshot = DatabaseSnapshot(db, currentCoroutineContext())
-        val source = object : BookSource {
+        val source = object : BookSource by snapshot {
             override fun categories(accept: (CategoryEntity) -> Unit) {
                 snapshot.categories { accept(if (it.id == 1L) it.copy(id = MAX_RECORD_ID) else it) }
             }
@@ -533,6 +588,7 @@ class BookTransfersTest {
     @Test
     fun isolatedRecoveryPreservesEveryFileAndRejectsOldHandleAndTicket() = fixture { old ->
         val oldId = old.session.id
+        seedMappings(old)
         manager.write(old.session) { db ->
             db.execSQL("DELETE FROM categories WHERE id=2")
             db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=3")
@@ -549,6 +605,7 @@ class BookTransfersTest {
         val recovery = IsolatedRecovery(manager, files, copies)
         val preview = recovery.preview("source").success()
         assertEquals(40L, preview.source.counts.categories)
+        assertEquals(2L, preview.source.counts.mappings)
         recovery.recover(preview).success()
         assertEquals(null, manager.captureStore.find("$oldId|", event))
         val saved = File(store.local, "quarantine").listFiles()!!.single()
@@ -559,6 +616,7 @@ class BookTransfersTest {
         assertEquals(OpenPlan.Existing(current.id, false), store.inspect())
         assertEquals(BookVersion(current.id, 0, ""), current.connection.versionInfo())
         assertEquals(40L, current.connection.counts().categories)
+        checkMappings(handle)
         current.connection.query("SELECT is_enabled FROM categories WHERE id=3").use {
             assertTrue(it.moveToFirst() && it.getInt(0) == 0)
         }

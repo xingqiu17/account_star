@@ -13,7 +13,8 @@ enum class CaptureChannel(
     WECHAT_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
     ALIPAY_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY),
     BANK_APP_NOTIFICATION(CaptureSourceRole.BANK),
-    BANK_SMS(CaptureSourceRole.BANK)
+    BANK_SMS(CaptureSourceRole.BANK),
+    BANK_SMS_NOTIFICATION(CaptureSourceRole.BANK)
 }
 
 data class AutoCaptureConfig(
@@ -26,8 +27,10 @@ data class AutoCaptureConfig(
     val selectedBankCodes: Set<String> = emptySet(),
     val customSmsSenders: Set<String> = emptySet(),
     val captureAlertEnabled: Boolean = false,
-    val keepAliveEnabled: Boolean = false
+    val keepAliveEnabled: Boolean = false,
+    val bankSmsNotificationEnabled: Boolean = false
 ) {
+    val hasSmsSource get() = bankSmsEnabled || bankSmsNotificationEnabled
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
 }
 
@@ -66,7 +69,8 @@ data class ParsedCapture(
     val bankCode: String?,
     val exactFingerprint: String,
     val timestampMillis: Long,
-    val stableEventKey: String? = null
+    val stableEventKey: String? = null,
+    val senderKey: String? = null
 )
 
 data class DedupCandidate(
@@ -81,7 +85,8 @@ data class DedupCandidate(
     val isThirdPartyProxy: Boolean,
     val proxyTarget: ProxyTarget,
     val mergedChannels: Set<CaptureChannel> = setOf(channel),
-    val eventKeys: Set<String> = emptySet()
+    val eventKeys: Set<String> = emptySet(),
+    val senderKey: String? = null
 )
 
 sealed interface DedupDecision {

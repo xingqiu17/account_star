@@ -76,6 +76,19 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
     }
 
     @Test
+    fun smsNotificationPersistsIndependentlyOfDirectSms() = runBlocking {
+        settings {
+            assertEquals(false, currentConfig().hasSmsSource)
+            setBankSmsNotificationEnabled(true)
+        }
+        settings {
+            assertEquals(AutoCaptureConfig(bankSmsNotificationEnabled = true), currentConfig())
+            assertEquals(true, currentConfig().hasSmsSource)
+            assertEquals(true, AutoCaptureConfig(bankSmsEnabled = true).hasSmsSource)
+        }
+    }
+
+    @Test
     fun masterDoesNotImplicitlyEnableAnyChannel() = runBlocking {
         settings {
             setMasterEnabled(true)

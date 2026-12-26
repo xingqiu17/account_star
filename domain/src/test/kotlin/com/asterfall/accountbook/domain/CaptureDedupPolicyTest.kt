@@ -41,7 +41,7 @@ class CaptureDedupPolicyTest {
 
     private fun ParsedCapture.candidate(id: String = "event") = DedupCandidate(
         id, timestampMillis, type, amountFen, channel, bankCode, normalizedName,
-        hasMerchantName, isThirdPartyProxy, proxyTarget
+        hasMerchantName, isThirdPartyProxy, proxyTarget, senderKey = senderKey
     )
 
     private fun decide(current: ParsedCapture, previous: ParsedCapture) =
@@ -90,6 +90,34 @@ class CaptureDedupPolicyTest {
         assertEquals(InsertNew, decide(app.copy(bankCode = null), bank.copy(bankCode = null)))
         assertEquals(InsertNew, decide(app, app))
         assertEquals(InsertNew, decide(app.copy(hasMerchantName = true), bank))
+    }
+
+    @Test
+    fun smsPairUpgradesInEitherOrderOnlyWithMatchingIdentity() {
+        val notification = bank.copy(channel = CaptureChannel.BANK_SMS_NOTIFICATION)
+        val named = notification.copy(hasMerchantName = true, normalizedName = "shop")
+        assertEquals(UpgradeMerchant(bank.candidate()), decide(named, bank))
+        assertEquals(MergeSkip(named.candidate()), decide(bank, named))
+        assertEquals(
+            UpgradeMerchant(notification.candidate()),
+            decide(bank.copy(hasMerchantName = true), notification)
+        )
+        assertEquals(InsertNew, decide(named, bank.copy(bankCode = "ABC")))
+        assertEquals(InsertNew, decide(named, bank.copy(hasMerchantName = true)))
+        assertEquals(InsertNew, decide(named, named.copy(channel = CaptureChannel.BANK_SMS)))
+    }
+
+    @Test
+    fun customSmsPairRequiresTwoUnknownBanksAndSameNonemptySender() {
+        val direct = bank.copy(bankCode = null, senderKey = "12345")
+        val notification = direct.copy(channel = CaptureChannel.BANK_SMS_NOTIFICATION)
+        assertEquals(MergeSkip(direct.candidate()), decide(notification, direct))
+        assertEquals(InsertNew, decide(notification, direct.copy(senderKey = "12346")))
+        assertEquals(InsertNew, decide(notification, direct.copy(bankCode = "CMB")))
+        assertEquals(
+            InsertNew,
+            decide(notification.copy(senderKey = null), direct.copy(senderKey = null))
+        )
     }
 
     @Test

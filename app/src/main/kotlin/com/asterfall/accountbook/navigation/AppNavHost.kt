@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -56,6 +57,7 @@ import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.backup.RecoveryViewModel
 import com.asterfall.accountbook.feature.capture.AutoCaptureScreen
 import com.asterfall.accountbook.feature.capture.AutoCaptureViewModel
+import com.asterfall.accountbook.feature.capture.CaptureMappingScreen
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -137,9 +139,7 @@ private fun MainRoutes(
                 }
             }
         }
-        composable("auto_capture") { source ->
-            AutoCaptureScreen(capture) { nav.popFrom(source) }
-        }
+        captureRoutes(nav, capture, handle, model)
         composable("copies") { source -> CopyScreen(protection) { nav.popFrom(source) } }
         composable(SEARCH_ROUTE) { destination ->
             val initial = requireNotNull(destination.arguments).expenseFilter()
@@ -171,6 +171,22 @@ private fun MainRoutes(
     PendingDialogs(nav, protection, actions)
 }
 
+private fun NavGraphBuilder.captureRoutes(
+    nav: NavHostController,
+    capture: AutoCaptureViewModel,
+    handle: LedgerHandle,
+    model: LedgerViewModel
+) {
+    composable("auto_capture") { source ->
+        AutoCaptureScreen(capture, { nav.popFrom(source) }) {
+            nav.navigate("capture_mappings") { launchSingleTop = true }
+        }
+    }
+    composable("capture_mappings") { source ->
+        CaptureMappingScreen(handle, { model.fault(handle, it) }) { nav.popFrom(source) }
+    }
+}
+
 @Composable
 private fun NavHostController.Settings(
     theme: ThemeMode,
@@ -200,11 +216,11 @@ private fun Bundle.expenseFilter() = ExpenseFilter(
 private const val TRANSITION_MS = 180
 private const val SLIDE_DIVISOR = 12
 
-private fun ContentResolver.motionDisabled() =
-    Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+private val ContentResolver.motionDisabled
+    get() = Settings.Global.getFloat(this, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
 
 private fun ContentResolver.enterPage(route: String? = null): EnterTransition = when {
-    motionDisabled() -> EnterTransition.None
+    motionDisabled -> EnterTransition.None
 
     route == "entry" || route == "entry/{id}" ->
         fadeIn(tween(TRANSITION_MS)) +
@@ -214,7 +230,7 @@ private fun ContentResolver.enterPage(route: String? = null): EnterTransition = 
 }
 
 private fun ContentResolver.exitPage(route: String? = null): ExitTransition = when {
-    motionDisabled() -> ExitTransition.None
+    motionDisabled -> ExitTransition.None
 
     route == "entry" || route == "entry/{id}" ->
         fadeOut(tween(TRANSITION_MS)) +

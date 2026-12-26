@@ -44,11 +44,12 @@ internal fun BankSources(config: AutoCaptureConfig, model: AutoCaptureViewModel)
             enabled
         ) { banks = true }
     }
+    val canEdit = config.masterEnabled && config.hasSmsSource
     WithDetails(CaptureOption.CUSTOM) {
         SettingRow(
             R.string.capture_custom,
             stringResource(R.string.capture_custom_count, config.customSmsSenders.size),
-            enabled
+            canEdit
         ) { senders = true }
     }
     if (enabled && banks) {
@@ -71,13 +72,14 @@ internal fun BankSources(config: AutoCaptureConfig, model: AutoCaptureViewModel)
             }
         }
     }
-    if (enabled && senders) SenderDialog(config.customSmsSenders, model) { senders = false }
+    if (canEdit && senders) SenderDialog(config.customSmsSenders, model) { senders = false }
 }
 
 @Composable
 private fun SenderDialog(numbers: Set<String>, model: AutoCaptureViewModel, close: () -> Unit) {
     var number by rememberSaveable { mutableStateOf("") }
-    val invalid = number.isNotEmpty() && !BankCatalog.isValidCustomSender(number)
+    val normalized = BankCatalog.normalizeSender(number)
+    val invalid = number.isNotEmpty() && !BankCatalog.isValidCustomSender(normalized)
     AccountBookDialog(
         dismiss = close,
         title = stringResource(R.string.capture_custom),
@@ -94,9 +96,9 @@ private fun SenderDialog(numbers: Set<String>, model: AutoCaptureViewModel, clos
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
         )
         TextButton(
-            enabled = number.isNotEmpty() && !invalid && number !in numbers,
+            enabled = number.isNotEmpty() && !invalid && normalized !in numbers,
             onClick = {
-                model.sender(number, true)
+                model.sender(normalized, true)
                 number = ""
             }
         ) { Text(stringResource(R.string.capture_add)) }

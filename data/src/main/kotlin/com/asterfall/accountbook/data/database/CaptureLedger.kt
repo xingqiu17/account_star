@@ -2,14 +2,39 @@ package com.asterfall.accountbook.data.database
 
 import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.rule.CaptureMappingRules
+import com.asterfall.accountbook.domain.rule.NameRules
 import com.asterfall.accountbook.domain.rule.SystemCategories
 import java.util.UUID
 
-internal enum class CaptureState { PENDING_INSERT, COMMITTED, PENDING_UNDO, UNDONE }
+internal enum class CaptureState {
+    PENDING_INSERT,
+    PENDING_UPGRADE,
+    COMMITTED,
+    PENDING_UNDO,
+    UNDONE
+}
+
+internal data class CaptureFingerprint(val value: String, val at: Long)
+
+internal fun ParsedCapture.fingerprint() = CaptureFingerprint(exactFingerprint, timestampMillis)
+
+internal data class PendingUpgrade(
+    val name: String,
+    val categoryId: Long,
+    val updatedAt: Long,
+    val normalizedSource: String,
+    val channel: CaptureChannel,
+    val bankCode: String?,
+    val senderKey: String?,
+    val eventKey: String?,
+    val fingerprint: CaptureFingerprint
+)
 
 internal data class CaptureRecord(
     val candidate: DedupCandidate,
@@ -21,25 +46,66 @@ internal data class CaptureRecord(
     val date: String,
     val createdAt: Long,
     val editToken: String,
-    val state: CaptureState = CaptureState.COMMITTED
+    val state: CaptureState = CaptureState.COMMITTED,
+    val pendingUpgrade: PendingUpgrade? = null
 ) {
     val eventId get() = candidate.captureEventId
 
     fun matches(row: TransactionEntity) = row.id == transactionId &&
+        row.createdAt == createdAt && row.transactionDate == date &&
         row.updatedAt == savedUpdatedAt && row.amountFen == candidate.amountFen &&
         row.name == savedName && row.categoryId == savedCategoryId
+
+    fun committed() = copy(state = CaptureState.COMMITTED, pendingUpgrade = null)
+
+    fun upgraded(): CaptureRecord {
+        val target = requireNotNull(pendingUpgrade)
+        val merged = candidate.merged(
+            target.channel,
+            target.bankCode,
+            target.senderKey,
+            target.eventKey
+        )
+        return committed().copy(
+            candidate = merged.copy(
+                normalizedName = target.normalizedSource,
+                hasMerchantName = true,
+                isThirdPartyProxy = false
+            ),
+            savedName = target.name,
+            savedCategoryId = target.categoryId,
+            savedUpdatedAt = target.updatedAt
+        )
+    }
 }
 
-internal fun ParsedCapture.pendingRecord(epoch: String, createdAt: Long) = CaptureRecord(
+internal fun DedupCandidate.merged(
+    source: CaptureChannel,
+    bank: String?,
+    sender: String?,
+    key: String?
+) = copy(
+    bankCode = bankCode ?: bank,
+    senderKey = senderKey ?: sender,
+    mergedChannels = mergedChannels + source,
+    eventKeys = eventKeys + setOfNotNull(key)
+)
+
+internal fun ParsedCapture.pendingRecord(
+    epoch: String,
+    createdAt: Long,
+    savedName: String,
+    categoryId: Long
+) = CaptureRecord(
     DedupCandidate(
         UUID.randomUUID().toString(), timestampMillis, type, amountFen, channel, bankCode,
         normalizedName, hasMerchantName, isThirdPartyProxy, proxyTarget, setOf(channel),
-        setOfNotNull(stableEventKey)
+        setOfNotNull(stableEventKey), senderKey = senderKey
     ),
     epoch,
     0L,
-    name,
-    0L,
+    savedName,
+    categoryId,
     createdAt,
     transactionDate.toString(),
     createdAt,
@@ -47,12 +113,42 @@ internal fun ParsedCapture.pendingRecord(epoch: String, createdAt: Long) = Captu
     CaptureState.PENDING_INSERT
 )
 
+internal fun CaptureRecord.prepareUpgrade(
+    entry: ParsedCapture,
+    now: Long,
+    name: String,
+    categoryId: Long
+) = copy(
+    state = CaptureState.PENDING_UPGRADE,
+    pendingUpgrade = PendingUpgrade(
+        name, categoryId, maxOf(now, savedUpdatedAt + 1), entry.normalizedName, entry.channel,
+        entry.bankCode, entry.senderKey, entry.stableEventKey, entry.fingerprint()
+    )
+)
+
+internal fun CaptureRecord.transaction() = TransactionEntity(
+    transactionId,
+    savedCategoryId,
+    savedName,
+    NameRules.normalize(savedName),
+    candidate.amountFen,
+    date,
+    createdAt,
+    savedUpdatedAt
+)
+
+internal class EpochChanged : RuntimeException()
+
+internal fun checkEpoch(current: String, expected: String) {
+    if (current != expected) throw EpochChanged()
+}
+
 internal interface CaptureLedger {
     suspend fun epoch(): String
-    suspend fun <T> local(action: CaptureHistory.() -> T): T
+    suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T): T
     suspend fun findExisting(record: CaptureRecord): TransactionEntity?
-    suspend fun exists(transactionId: Long): Boolean
-    suspend fun insert(record: CaptureRecord, entry: ParsedCapture): CaptureRecord
+    suspend fun findTransaction(transactionId: Long): TransactionEntity?
+    suspend fun insert(epoch: String, entry: ParsedCapture, now: Long): CaptureRecord
     suspend fun upgrade(record: CaptureRecord, entry: ParsedCapture, now: Long): CaptureRecord?
     suspend fun remove(record: CaptureRecord): UndoCaptureResult
     suspend fun syncCopy()
@@ -65,106 +161,101 @@ internal class RoomCaptureLedger(
 ) : CaptureLedger {
     private val transactions get() = session.database.transactions()
 
-    override suspend fun epoch() = manager.exclusive(session) {
-        val version = session.connection.versionInfo()
-        "${version.id}|${version.recovery}"
-    }
+    private fun currentEpoch() = session.connection.versionInfo().let { "${it.id}|${it.recovery}" }
 
-    // 换库与本机快照写入共用会话门锁，禁止旧会话在换库清理后补写。
-    override suspend fun <T> local(action: CaptureHistory.() -> T) = manager.exclusive(session) {
-        manager.captureStore.action()
-    }
+    override suspend fun epoch() = manager.exclusive(session) { currentEpoch() }
+
+    // 追加导入也会推进同一会话的恢复键，必须在门锁内核对后才能清理或补写快照。
+    override suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T) =
+        manager.exclusive(session) {
+            checkEpoch(currentEpoch(), expectedEpoch)
+            manager.captureStore.action()
+        }
 
     override suspend fun findExisting(record: CaptureRecord): TransactionEntity? =
         manager.exclusive(session) {
-            val sql = """SELECT t.id,t.category_id,t.name,t.normalized_name,t.amount_fen,
-                t.transaction_date,t.created_at,t.updated_at FROM transactions t
-                JOIN categories c ON c.id=t.category_id
-                WHERE c.type=? AND c.icon_key=? AND t.created_at=? AND t.amount_fen=?
-                AND t.transaction_date=? AND t.normalized_name=? LIMIT 1"""
+            // 仅 v4 及以前的待插入快照没有类别 ID，当时只可能写入未定义类别。
+            val category = if (record.savedCategoryId == 0L) {
+                session.database.categories()
+                    .matching(record.candidate.type, SystemCategories.UNDEFINED_NORMALIZED)?.id
+                    ?: return@exclusive null
+            } else {
+                record.savedCategoryId
+            }
+            val sql = """SELECT t.id FROM transactions t JOIN categories c ON c.id=t.category_id
+                WHERE c.type=? AND t.category_id=? AND t.created_at=? AND t.updated_at=?
+                AND t.amount_fen=? AND t.transaction_date=? AND t.name=? LIMIT 1"""
             val args = arrayOf<Any>(
                 record.candidate.type.name,
-                SystemCategories.UNDEFINED_ICON_KEY,
+                category,
+                record.createdAt,
                 record.createdAt,
                 record.candidate.amountFen,
                 record.date,
-                record.candidate.normalizedName
+                record.savedName
             )
             session.connection.query(sql, args).use { cursor ->
                 if (!cursor.moveToFirst()) return@exclusive null
-                var col = 0
-                TransactionEntity(
-                    cursor.getLong(col++),
-                    cursor.getLong(col++),
-                    cursor.getString(col++),
-                    cursor.getString(col++),
-                    cursor.getLong(col++),
-                    cursor.getString(col++),
-                    cursor.getLong(col++),
-                    cursor.getLong(col)
-                )
+                transactions.find(cursor.getLong(0))?.entry
             }
         }
 
-    override suspend fun exists(transactionId: Long) = manager.exclusive(session) {
-        transactions.find(transactionId) != null
+    override suspend fun findTransaction(transactionId: Long) = manager.exclusive(session) {
+        transactions.find(transactionId)?.entry
     }
 
-    override suspend fun insert(record: CaptureRecord, entry: ParsedCapture) =
+    private fun resolve(entry: ParsedCapture) = with(session.database) {
+        val mapping = if (entry.hasMerchantName) {
+            mappingDao().find(entry.type, entry.normalizedName)?.toDomain()
+        } else {
+            null
+        }
+        val category = mapping?.targetCategoryId?.let { categories().find(it)?.model() }
+        val undefined = categories().matching(entry.type, SystemCategories.UNDEFINED_NORMALIZED)?.id
+            ?: session.insertUndefined(entry.type)
+        CaptureMappingRules.resolve(entry, mapping, category, undefined)
+    }
+
+    // 解析、固化本机快照和写主库共用写锁；主库回滚或提交后中断均留待核对。
+    override suspend fun insert(epoch: String, entry: ParsedCapture, now: Long) =
         manager.write(session) {
-            val category = session.database.categories()
-                .matching(entry.type, SystemCategories.UNDEFINED_NORMALIZED)?.id
-                ?: session.insertUndefined(entry.type)
-            val row = TransactionEntity(
-                0,
-                category,
-                entry.name,
-                entry.normalizedName,
-                entry.amountFen,
-                entry.transactionDate.toString(),
-                record.createdAt,
-                record.createdAt
-            )
+            checkEpoch(currentEpoch(), epoch)
+            val target = resolve(entry)
+            val pending = entry.pendingRecord(epoch, now, target.name, target.categoryId)
+            manager.captureStore.save(pending, entry.fingerprint())
+            val row = pending.transaction()
             val key = session.transactionIds.insert(session) {
                 transactions.insert(row.copy(id = it))
             }
             session.advance()
-            record.copy(
-                transactionId = key,
-                savedCategoryId = category,
-                savedUpdatedAt = record.createdAt,
-                state = CaptureState.COMMITTED
-            )
+            pending.committed().copy(transactionId = key)
         }
 
     override suspend fun upgrade(record: CaptureRecord, entry: ParsedCapture, now: Long) =
         manager.write(session) { db ->
+            checkEpoch(currentEpoch(), record.epoch)
             val row = transactions.find(record.transactionId)?.entry ?: return@write null
             if (!record.matches(row)) return@write null
-            val updated = maxOf(now, row.updatedAt + 1)
-            val sql = "UPDATE transactions SET name=?,normalized_name=?,updated_at=? WHERE id=?"
+            val target = resolve(entry)
+            val pending = record.prepareUpgrade(entry, now, target.name, target.categoryId)
+            manager.captureStore.save(pending)
+            val updated = pending.upgraded()
+            val sql = "UPDATE transactions SET name=?,normalized_name=?,category_id=?," +
+                "updated_at=? WHERE id=?"
             db.compileStatement(sql).use {
                 var slot = 1
-                it.bindString(slot++, entry.name)
-                it.bindString(slot++, entry.normalizedName)
-                it.bindLong(slot++, updated)
+                it.bindString(slot++, updated.savedName)
+                it.bindString(slot++, NameRules.normalize(updated.savedName))
+                it.bindLong(slot++, updated.savedCategoryId)
+                it.bindLong(slot++, updated.savedUpdatedAt)
                 it.bindLong(slot, row.id)
                 session.advance(it.executeUpdateDelete())
             }
-            record.copy(
-                candidate = record.candidate.copy(
-                    normalizedName = entry.normalizedName,
-                    hasMerchantName = true,
-                    isThirdPartyProxy = false,
-                    mergedChannels = record.candidate.mergedChannels + entry.channel
-                ),
-                savedName = entry.name,
-                savedUpdatedAt = updated,
-                state = CaptureState.COMMITTED
-            )
+            updated
         }
 
     override suspend fun remove(record: CaptureRecord) = manager.write(session) {
+        checkEpoch(currentEpoch(), record.epoch)
         val row = transactions.find(record.transactionId)?.entry
         when {
             row == null -> UndoCaptureResult.AlreadyRemoved

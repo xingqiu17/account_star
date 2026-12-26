@@ -35,7 +35,7 @@ class BankCatalogTest {
         assertEquals("CCB", BankCatalog.matchSms("1061234", "【建行龙卡】")?.code)
         assertNull(BankCatalog.matchSms("1061234", "【工银融e联】【招行信用卡】"))
         assertEquals("CMB", BankCatalog.matchPackage("com.cmbchina.ccd.pluto.cmbActivity")?.code)
-        listOf("106812", "1069a", "1065", " 95588").forEach {
+        listOf("106812", "1069a", "1065", "x95588").forEach {
             assertNull(BankCatalog.matchSms(it, "【工商银行】"))
         }
         listOf("工商银行", "【工商银行活动】", "【工商银行】【招商银行】").forEach {
@@ -44,9 +44,63 @@ class BankCatalogTest {
     }
 
     @Test
+    fun notificationAcceptsSmartTitlesAndSignaturesButRejectsConflicts() {
+        BankCatalog.presets.forEach { bank ->
+            val number = bank.smsPrefixes.single()
+            val title = " +86 ${number.take(2)}-${number.drop(2)} "
+            assertEquals(bank, BankCatalog.matchSms(title, ""))
+            val match = BankCatalog.matchSmsNotification(title, "", emptySet())
+            assertEquals(number, match?.senderKey)
+            assertEquals(bank.code, match?.bankCode)
+            assertEquals(match, BankCatalog.matchSmsNotification(bank.shortName, "", emptySet()))
+            val body = "【${bank.displayName}】支出"
+            assertEquals(match, BankCatalog.matchSmsNotification("短信", body, emptySet()))
+            assertNull(BankCatalog.matchSms("短信", body))
+        }
+        listOf("95588", "工行", "短信").forEach {
+            assertNull(BankCatalog.matchSmsNotification(it, "【招行】【工行】", emptySet()))
+        }
+        assertNull(BankCatalog.matchSmsNotification("+86 955-88", "【招行】", emptySet()))
+    }
+
+    @Test
+    fun mixedNotificationTitlesRequireConsistentBankIdentity() {
+        val expected = BankCatalog.matchSmsNotification("95555", "", emptySet())
+        for (title in listOf("95555 招商银行", "95555 (招商银行)", "+86 955-55（招行）")) {
+            assertEquals(expected, BankCatalog.matchSmsNotification(title, "支出", emptySet()))
+            assertNull(BankCatalog.matchSmsNotification(title, "【工行】支出", emptySet()))
+        }
+        assertNull(BankCatalog.matchSmsNotification("95555 工商银行", "", emptySet()))
+        assertNull(BankCatalog.matchSmsNotification("95555x", "", emptySet()))
+    }
+
+    @Test
+    fun nameFirstTitlesRejectConflictingNumbersAndSignatures() {
+        val expected = BankCatalog.matchSmsNotification("95555", "", emptySet())
+        for (title in listOf("招商银行（95555）", "招商银行 95555", "招行 (+86 955-55)")) {
+            assertEquals(expected, BankCatalog.matchSmsNotification(title, "支出12元", emptySet()))
+            assertNull(BankCatalog.matchSmsNotification(title, "【工商银行】支出12元", emptySet()))
+        }
+        for (title in listOf("工商银行（95555）", "工商银行 招商银行", "95555 95588")) {
+            assertNull(BankCatalog.matchSmsNotification(title, "【招商银行】", emptySet()))
+        }
+    }
+
+    @Test
+    fun customNotificationRequiresExactNormalizedNumber() {
+        val custom = setOf("+86 123-45")
+        val match = BankCatalog.matchSmsNotification("123 45", "", custom)
+        assertEquals("12345", match?.senderKey)
+        assertNull(match?.bankCode)
+        assertNull(BankCatalog.matchSmsNotification("123456", "", custom))
+        assertNull(BankCatalog.matchSmsNotification("12345", "", emptySet()))
+        assertFalse(BankCatalog.isValidCustomSender(custom.single()))
+    }
+
+    @Test
     fun customSendersAreThreeToTwentyAsciiDigits() {
         listOf("001", "0".repeat(20)).forEach { assertTrue(BankCatalog.isValidCustomSender(it)) }
-        listOf("12", "1".repeat(21), "１２３", "+123", "123 ").forEach {
+        listOf("12", "1".repeat(21), "１２３", "+123", " 123", "123 ", "12-3", "1 23").forEach {
             assertFalse(BankCatalog.isValidCustomSender(it))
         }
     }

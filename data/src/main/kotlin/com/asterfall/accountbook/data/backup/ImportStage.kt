@@ -3,6 +3,7 @@ package com.asterfall.accountbook.data.backup
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteStatement
 import com.asterfall.accountbook.data.database.Rejected
+import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.data.database.verifySequences
@@ -22,6 +23,9 @@ private const val INSERT_CATEGORY = """INSERT INTO categories
 private const val INSERT_ENTRY = """INSERT INTO transactions
     (id,category_id,name,normalized_name,amount_fen,transaction_date,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?)"""
+private const val INSERT_MAPPING = """INSERT INTO capture_mappings
+    (id,type,source_name,normalized_source_name,target_name,target_category_id)
+    VALUES(?,?,?,?,?,?)"""
 private const val SWITCH = """UPDATE ledger_metadata SET recovery_key=?, revision=revision+1
     WHERE id=1 AND ledger_id=? AND revision=? AND revision < 9223372036854775807"""
 
@@ -36,6 +40,7 @@ internal class ImportStage(private val file: File, private val source: BackupInf
 
     fun load(db: SupportSQLiteDatabase, job: Job) {
         val counts = source.counts
+        db.execSQL("DELETE FROM capture_mappings")
         db.execSQL("DELETE FROM transactions")
         db.execSQL("DELETE FROM categories")
         DataInputStream(file.inputStream().buffered()).use { input ->
@@ -51,14 +56,24 @@ internal class ImportStage(private val file: File, private val source: BackupInf
                     statement.transaction(input)
                 }
             }
+            db.compileStatement(INSERT_MAPPING).use { statement ->
+                repeat(counts.mappings.toInt()) {
+                    job.ensureActive()
+                    statement.mapping(input)
+                }
+            }
             check(input.read() == -1)
         }
         // DELETE 不回退 AUTOINCREMENT。仅整本替换时在同一事务内按新内容重建序列。
-        db.execSQL("DELETE FROM sqlite_sequence WHERE name IN ('categories','transactions')")
+        db.execSQL(
+            """DELETE FROM sqlite_sequence
+                WHERE name IN ('categories','transactions','capture_mappings')"""
+        )
         db.execSQL(
             """INSERT INTO sqlite_sequence(name,seq)
                 SELECT 'categories',COALESCE(MAX(id),0) FROM categories
-                UNION ALL SELECT 'transactions',COALESCE(MAX(id),0) FROM transactions"""
+                UNION ALL SELECT 'transactions',COALESCE(MAX(id),0) FROM transactions
+                UNION ALL SELECT 'capture_mappings',COALESCE(MAX(id),0) FROM capture_mappings"""
         )
         db.verifySequences()
         verify(db)
@@ -120,6 +135,17 @@ private class StageWriter(private val output: DataOutputStream, private val tota
         writeInt(row.sortOrder)
     }
 
+    override fun mapping(row: CaptureMappingEntity) {
+        output.writeLong(row.id)
+        output.writeUTF(row.type.name)
+        output.writeUTF(row.sourceName)
+        output.writeUTF(row.normalizedSourceName)
+        output.writeBoolean(row.targetName != null)
+        row.targetName?.let(output::writeUTF)
+        output.writeBoolean(row.targetCategoryId != null)
+        row.targetCategoryId?.let(output::writeLong)
+    }
+
     override fun transaction(row: TransactionEntity) = with(output) {
         totals.add(row)
         writeLong(row.id)
@@ -143,6 +169,18 @@ private fun SupportSQLiteStatement.category(input: DataInputStream) {
     bindLong(index++, if (input.readBoolean()) 1 else 0)
     bindLong(index++, if (input.readBoolean()) 1 else 0)
     bindLong(index, input.readInt().toLong())
+    check(executeInsert() >= 0)
+}
+
+private fun SupportSQLiteStatement.mapping(input: DataInputStream) {
+    var index = 1
+    bindLong(index++, input.readLong())
+    bindString(index++, input.readUTF())
+    bindString(index++, input.readUTF())
+    bindString(index++, input.readUTF())
+    if (input.readBoolean()) bindString(index, input.readUTF()) else bindNull(index)
+    index++
+    if (input.readBoolean()) bindLong(index, input.readLong()) else bindNull(index)
     check(executeInsert() >= 0)
 }
 

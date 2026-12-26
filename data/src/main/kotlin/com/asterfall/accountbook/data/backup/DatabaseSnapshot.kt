@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.data.backup
 
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -21,11 +22,13 @@ internal fun SupportSQLiteDatabase.versionInfo(): BookVersion =
 
 internal fun SupportSQLiteDatabase.counts(): BookCounts {
     val sql = """SELECT COUNT(CASE WHEN c.type='INCOME' THEN 1 END),
-        COUNT(CASE WHEN c.type='EXPENSE' THEN 1 END), (SELECT COUNT(*) FROM categories)
+        COUNT(CASE WHEN c.type='EXPENSE' THEN 1 END), (SELECT COUNT(*) FROM categories),
+        (SELECT COUNT(*) FROM capture_mappings)
         FROM transactions t JOIN categories c ON c.id=t.category_id"""
     return query(sql).use {
         check(it.moveToFirst())
-        BookCounts(it.getLong(0), it.getLong(1), it.getLong(2))
+        var index = 0
+        BookCounts(it.getLong(index++), it.getLong(index++), it.getLong(index++), it.getLong(index))
     }
 }
 
@@ -61,6 +64,29 @@ internal class DatabaseSnapshot(
                     cursor.getInt(preset) == 1,
                     cursor.getInt(enabled) == 1,
                     cursor.getInt(order)
+                )
+                accept(row)
+            }
+        }
+    }
+
+    override fun mappings(accept: (CaptureMappingEntity) -> Unit) {
+        db.query("SELECT * FROM capture_mappings ORDER BY id").use { cursor ->
+            val id = cursor.getColumnIndexOrThrow("id")
+            val type = cursor.getColumnIndexOrThrow("type")
+            val source = cursor.getColumnIndexOrThrow("source_name")
+            val normalized = cursor.getColumnIndexOrThrow("normalized_source_name")
+            val target = cursor.getColumnIndexOrThrow("target_name")
+            val category = cursor.getColumnIndexOrThrow("target_category_id")
+            while (cursor.moveToNext()) {
+                context.ensureActive()
+                val row = CaptureMappingEntity(
+                    cursor.getLong(id),
+                    TransactionType.valueOf(cursor.getString(type)),
+                    cursor.getString(source),
+                    cursor.getString(normalized),
+                    if (cursor.isNull(target)) null else cursor.getString(target),
+                    if (cursor.isNull(category)) null else cursor.getLong(category)
                 )
                 accept(row)
             }

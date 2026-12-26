@@ -35,6 +35,7 @@ internal class LedgerSession(
 ) {
     val transactionIds = RecordIds("transactions")
     val categoryIds = RecordIds("categories")
+    val mappingIds = RecordIds("capture_mappings")
     val replacement = MutableStateFlow<RoomHandle?>(null)
     val connection get() = database.openHelper.readableDatabase
 }
@@ -257,7 +258,8 @@ internal fun SQLiteException.problem(default: LedgerProblem = LedgerProblem.UNAV
 
 private fun verifySeed(db: SupportSQLiteDatabase) {
     val sql = "SELECT revision FROM ledger_metadata WHERE id=1 AND recovery_key='' " +
-        "AND NOT EXISTS(SELECT 1 FROM transactions)"
+        "AND NOT EXISTS(SELECT 1 FROM transactions) " +
+        "AND NOT EXISTS(SELECT 1 FROM capture_mappings)"
     db.query(sql).use {
         if (!it.moveToFirst() || it.getLong(0) != 0L) throw LedgerFault(LedgerProblem.INCOMPLETE)
     }

@@ -2,6 +2,8 @@ package com.asterfall.accountbook.domain.rule
 
 import com.asterfall.accountbook.domain.model.BankPreset
 
+data class SmsNotificationMatch(val bankCode: String?, val senderKey: String?)
+
 object BankCatalog {
     private val cardPackages = mapOf(
         "ICBC" to "com.icbc.elife",
@@ -43,13 +45,41 @@ object BankCatalog {
 
     private val senderPattern = Regex("[0-9]{3,20}")
     private val gatewayPattern = Regex("106[0-9]{4,}")
+    private val titleParts = Regex("[+0-9-]+|[^+0-9()（）\\s-]+")
+
+    fun normalizeSender(sender: String) =
+        sender.filterNot { it.isWhitespace() || it == '-' }.removePrefix("+86")
 
     fun isValidCustomSender(sender: String) = senderPattern.matches(sender)
+
+    fun matchSmsNotification(
+        title: String,
+        body: String,
+        customSenders: Set<String>
+    ): SmsNotificationMatch? {
+        val (numbers, labels) = titleParts.findAll(title).map { it.value }
+            .partition { it.first() in "0123456789+-" }
+        val number = normalizeSender(numbers.joinToString("")).takeIf(::isValidCustomSender)
+        val numbered = presets.find { number in it.smsPrefixes }
+        val mixed = labels.isNotEmpty() && numbers.isNotEmpty()
+        val invalidTitle = mixed &&
+            (numbered == null || labels.singleOrNull() !in numbered.smsSignatures)
+        val senders = numbers.map(::normalizeSender)
+        val banks = presets.filter { bank ->
+            bank == numbered || senders.any { it in bank.smsPrefixes } ||
+                labels.any { it in bank.smsSignatures } || bank.hasSignature(body)
+        }
+        val bank = banks.singleOrNull()
+        val custom = number != null && customSenders.any { normalizeSender(it) == number }
+        val recognized = bank != null || (banks.isEmpty() && custom)
+        if (invalidTitle || !recognized) return null
+        return SmsNotificationMatch(bank?.code, number ?: bank?.smsPrefixes?.singleOrNull())
+    }
 
     fun matchPackage(packageName: String) = presets.find { packageName in it.packageNames }
 
     fun matchSms(sender: String, body: String): BankPreset? {
-        val normalized = sender.removePrefix("+86")
+        val normalized = normalizeSender(sender)
         return presets.find { normalized in it.smsPrefixes }
             ?: presets.singleOrNull { bank ->
                 senderPattern.matches(normalized) &&

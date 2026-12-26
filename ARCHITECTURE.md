@@ -449,18 +449,19 @@ R10、R11、R13 的导出、自动副本和导入功能可离线使用。Q46 与
 
 **系统恢复与启动**　M1 保留 `allowBackup="true"`，为云备份和设备迁移分别配置 `dataExtractionRules`。本机状态与通用偏好分开存放，使用不参与备份的私有目录或明确排除规则。主库和定位活动库所需的持久记录须能配对恢复，打开后校验库内 `ledger_id` 与定位记录一致，缺失或错配时停止写入。不把库标识当成副本进度一并排除。发现不完整或矛盾的库状态时按 Q71 处理。仅恢复点文件缺失或不匹配时禁用该恢复点，不清空可读主库。目录未重新验证前暂停发布，不沿用旧成功时间。
 
-### 2. 文件格式 v2（兼容读取 v1）
+### 2. 文件格式 v3（兼容读取 v1、v2）
 
-每份文件只有三项，均位于 ZIP 根目录。两份业务数据使用 JSON 数组，清单记录实际序列化结果。手动备份、自动副本、内部恢复点复用相同格式。以下键名为首版实现约定。
+v3 文件包含四项（v1/v2 为前三项），均位于 ZIP 根目录。业务数据使用 JSON 数组，清单记录实际序列化结果。手动备份、自动副本、内部恢复点复用相同格式。
 
 | 文件 | 内容及字段 |
 | --- | --- |
-| `manifest.json` | `format` 固定为 `accountbook`，`formatVersion` 导出为 2，读取仅接受 1 或 2，`exportedAt` 为 UTC 时间文本，`sourceRevision` 为快照版本。另含 `incomeCount`、`expenseCount`、`categoryCount` 和 `checksums` |
-| `categories.json` | 每项含 `id`、`type`、`name`、`iconKey`、`isPreset`、`isEnabled`。v1 仅含上述六项，按 Room v1 升级规则回填；v2 必须另含非负 Int `sortOrder`，导入原样保留。完整保留已改名的预设类别、自定义类别及停用项 |
+| `manifest.json` | `format` 固定为 `accountbook`，`formatVersion` 导出为 3，读取接受 1、2 或 3，`exportedAt` 为 UTC 时间文本，`sourceRevision` 为快照版本。另含 `incomeCount`、`expenseCount`、`categoryCount`、v3 新增 `mappingCount` 和 `checksums` |
+| `categories.json` | 每项含 `id`、`type`、`name`、`iconKey`、`isPreset`、`isEnabled`。v1 仅含上述六项，按 Room v1 升级规则回填；v2/v3 必须另含非负 Int `sortOrder`，导入原样保留。完整保留已改名的预设类别、自定义类别及停用项 |
 | `transactions.json` | 每项含 `id`、`categoryId`、`name`、`amountFen`、`transactionDate`、`createdAt`、`updatedAt`。收支方向从所属类别推导 |
+| `capture_mappings.json` | 仅 v3 包含，对应 Room v3 `capture_mappings` 表。每项含 `id`、`type`、`sourceName`、`targetName`（可为 `null`）、`targetCategoryId`（可为 `null`，非空时校验外键、收支类型一致且非系统隐藏类别）。导入 v1/v2 时清空当前映射表 |
 
-- **类型**　ID、分值、版本、笔数与毫秒时间戳用精确整数读写，禁止浮点中转。交易日期沿用 ISO 自然日，布尔值使用 JSON 的 true 和 false。保留名称原文，按 Q17 重建标准化值。
-- **校验范围**　`checksums` 以两个数据文件的完整文件名为键，值为各自解压后原始字节的 SHA-256 小写十六进制串。读取时按原始字节校验，不能重新排版 JSON 后再计算。清单另做结构与交叉校验。摘要用于发现损坏，无法证明来源或阻止有意篡改。
+- **类型**　ID、分值、版本、笔数与毫秒时间戳用精确整数读写，禁止浮点中转。交易日期沿用 ISO 自然日，布尔值使用 JSON 的 true 和 false，v3 映射可选字段支持严格 JSON `null`。保留名称原文，按 Q17 重建标准化值。
+- **校验范围**　`checksums` 以各数据文件的完整文件名为键（v3 含三份数据文件，v1/v2 含两份），值为各自解压后原始字节的 SHA-256 小写十六进制串。读取时按原始字节校验，不能重新排版 JSON 后再计算。清单另做结构与交叉校验。摘要用于发现损坏，无法证明来源或阻止有意篡改。
 - **不迁移的数据**　不导出本机恢复点指针、目录 URI、授权、自动副本进度、主题、当前月份、检索条件、缓存、日志或派生统计。导入保留本机有效配置，`sourceRevision` 只描述来源，不能覆盖本机版本。
 - **读取限制**　先识别容器和格式标识，按版本选择解析器。只读取约定的条目，拒绝重复条目、额外路径、结构异常及不支持的版本。流式读取并限制压缩包、解压数据和解析资源，超限时终止并说明原因。具体资源阈值由性能测试确定，Q6 的十万笔为测试规模。
 - **业务校验**　检查主键唯一性、金额与名称边界、日期格式、类别类型、图标键、标准化重名和引用完整性。允许历史记录指向文件中的停用类别。按实际关联重新计算收支笔数和类别数，与清单核对后才显示预览。未知格式不执行猜测性导入。

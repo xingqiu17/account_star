@@ -8,7 +8,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.flow.StateFlow
 
-data class BookCounts(val income: Long, val expense: Long, val categories: Long)
+data class BookCounts(
+    val income: Long,
+    val expense: Long,
+    val categories: Long,
+    val mappings: Long = 0L
+)
 
 data class BackupInfo(val exportedAt: Instant, val sourceRevision: Long, val counts: BookCounts)
 

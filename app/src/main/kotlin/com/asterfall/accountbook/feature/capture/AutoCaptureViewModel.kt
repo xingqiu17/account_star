@@ -89,6 +89,7 @@ internal class AutoCaptureViewModel(
             CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
             CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
             CaptureOption.BANK_APP -> setBankAppNotificationEnabled(value)
+            CaptureOption.BANK_SMS_NOTIFICATION -> setBankSmsNotificationEnabled(value)
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }
