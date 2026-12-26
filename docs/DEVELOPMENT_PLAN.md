@@ -1,6 +1,8 @@
 # 记账星 · 开发计划
 
-**当前：1.4.3（versionCode 13）**。根治类别管理首帧打开卡顿（拆分无 `JOIN` 的轻量 `CategoryDao.observeAll()` 与按需 `transactionCount(categoryId)`，进页复用 `LedgerViewModel` 预热类别，关闭 `Modifier.animateItem` 默认淡入淡出仅保留拖动重排位移动画，固定视口、缓存分区并在并发变动时自动废弃拖动预览与浮层防重复 key）；精简自动记账 `ⓘ` 弹窗至 6 项核心/涉隐私项（统一「功能说明」+「隐私与注意」结构，移除漏记等软件问题说明与开启确认重复离线段）；设置页底部新增纯本地版本号展示；`app/build.gradle.kts` 接入可选本地 `keystore.properties` 正式签名读取。主库维持 Room v3、`.accountbook` v3 与 0 `INTERNET` 权限。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
+**当前：1.4.4（versionCode 14）**。修复记账/编辑页下拉金额栏或把手时不实时露出下方类别的问题（改用单一稳定自定义 `Layout` 承载铺底类别网格与 `8dp` 阴影浮层面板，退场扣除已拖距离、退场中途重展开无跳变、跨 `280dp` 断点不丢名称输入焦点、`SnackbarHost` 独立避让）；重构底栏（`LedgerBottomBar.kt`）为居中自适应暖色胶囊选中/按压/焦点反馈与圆角裁剪「＋」按钮并补齐横屏挖孔安全区；升级搜索页为暖黄渐变页头、分层筛选胶囊、固定右侧「重置」、带暖金竖条的层级化汇总卡、三路独立重试及极短屏结果可达降级；消除类别管理与自动记账打开瞬闪（自动记账异步 IO 单飞行状态刷新、FIFO 串行权限队列、`MainRoutes` 级权限 Launcher、`LazyColumn` 与弹窗外提；类别管理首帧顶栏先行、次帧挂网格；零 IPC `MotionDurationScale` 与设置子页 `200ms` 统一淡入）。主库维持 Room v3、`.accountbook` v3 与 0 `INTERNET` 权限。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
+
+**1.4.3（versionCode 13）**。根治类别管理首帧打开卡顿（拆分无 `JOIN` 的轻量 `CategoryDao.observeAll()` 与按需 `transactionCount(categoryId)`，进页复用 `LedgerViewModel` 预热类别，关闭 `Modifier.animateItem` 默认淡入淡出仅保留拖动重排位移动画，固定视口、缓存分区并在并发变动时自动废弃拖动预览与浮层防重复 key）；精简自动记账 `ⓘ` 弹窗至 6 项核心/涉隐私项（统一「功能说明」+「隐私与注意」结构，移除漏记等软件问题说明与开启确认重复离线段）；设置页底部新增纯本地版本号展示；`app/build.gradle.kts` 接入可选本地 `keystore.properties` 正式签名读取。主库维持 Room v3、`.accountbook` v3 与 0 `INTERNET` 权限。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
 
 **1.4.2（versionCode 12）**。优化首页长按删除弹窗至触点上方生成；修复通知栏监听冷启/进页静默重连与 2 秒连接缓冲态；通知栏新增独立「银行短信通知」子开关（无需短信权限，支持 17 家预设银行与共用自定义短号、消息级稳定键及 60 秒跨源防重，设置页 `ⓘ` 说明扩展至 11 项、保持 7 项状态自检）；新增「自动记账映射」按精确户名自动映射名称与类别。主库 Room 无损升级至 v3（保留 `1.json`、`2.json` 并导出 `3.json`），`.accountbook` 升至 v3（兼容读取 v1/v2），本机防重库升至 v5（`sender_key` + 插入/升级两阶段恢复 + `epoch` 门锁校验）。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
 
