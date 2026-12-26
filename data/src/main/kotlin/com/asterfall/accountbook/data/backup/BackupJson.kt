@@ -10,9 +10,9 @@ private const val FIRST_PRINTABLE = 32
 private const val LONG_LENGTH = 20
 private val integer = Regex("-?(0|[1-9][0-9]*)")
 
-internal typealias Fields = Map<String, Any>
+internal typealias Fields = Map<String, Any?>
 
-// v1 只有扁平对象数组和一层 checksums，拒绝通用 JSON 中的其他嵌套与数字形式。
+// 仅允许扁平对象数组和一层 checksums，拒绝通用 JSON 中的其他嵌套与数字形式。
 internal class BackupJson(private val input: Reader) {
     private var next = input.read()
 
@@ -49,7 +49,7 @@ internal class BackupJson(private val input: Reader) {
 
     fun fields(manifest: Boolean = false): Fields {
         expect('{')
-        val values = mutableMapOf<String, Any>()
+        val values = mutableMapOf<String, Any?>()
         while (token() != '}'.code) {
             if (values.isNotEmpty()) expect(',')
             val key = string()
@@ -65,7 +65,12 @@ internal class BackupJson(private val input: Reader) {
         return values
     }
 
-    private fun scalar(): Any = when (token().toChar()) {
+    private fun scalar(): Any? = when (token().toChar()) {
+        'n' -> {
+            "null".forEach { require(pop() == it) }
+            null
+        }
+
         '"' -> string()
 
         't', 'f' -> {
@@ -125,6 +130,11 @@ internal class BackupJson(private val input: Reader) {
 }
 
 internal inline fun <reified T> Fields.field(key: String) = requireNotNull(get(key) as? T)
+
+internal inline fun <reified T : Any> Fields.nullableField(key: String): T? {
+    require(containsKey(key))
+    return get(key)?.let { requireNotNull(it as? T) }
+}
 
 // 所有业务名称都已经 NameRules 校验，不含控制字符。
 internal fun String.quoted() = "\"" + replace("\\", "\\\\").replace("\"", "\\\"") + "\""

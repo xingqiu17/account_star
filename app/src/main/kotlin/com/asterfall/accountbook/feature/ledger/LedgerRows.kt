@@ -268,19 +268,39 @@ private fun DailyAmount(label: Int, fen: Long) {
     )
 }
 
-internal class DeleteAnchor(val remove: (Long) -> Unit) : PopupPositionProvider {
+internal class DeleteAnchor(
+    private val margin: Int,
+    private val gap: Int,
+    val remove: (Long) -> Unit
+) {
     var viewport = Rect.Zero
 
-    override fun calculatePosition(
-        anchorBounds: IntRect,
-        windowSize: IntSize,
-        layoutDirection: LayoutDirection,
-        popupContentSize: IntSize
-    ): IntOffset {
-        val top = viewport.top.toInt()
-        val bottom = (viewport.bottom.toInt() - popupContentSize.height).coerceAtLeast(top)
-        val y = anchorBounds.center.y - popupContentSize.height / 2
-        return IntOffset(anchorBounds.right - popupContentSize.width, y.coerceIn(top, bottom))
+    fun provider(touch: IntOffset?) = object : PopupPositionProvider {
+        override fun calculatePosition(
+            anchorBounds: IntRect,
+            windowSize: IntSize,
+            layoutDirection: LayoutDirection,
+            popupContentSize: IntSize
+        ): IntOffset {
+            val left = viewport.left.toInt() + margin
+            val right = viewport.right.toInt() - margin - popupContentSize.width
+            val x = (touch?.x ?: anchorBounds.center.x) - popupContentSize.width / 2
+            val top = viewport.top.toInt()
+            val bottom = viewport.bottom.toInt()
+            val height = popupContentSize.height
+            val above = (touch?.y ?: anchorBounds.top) - gap
+            val below = (touch?.y ?: anchorBounds.bottom) + gap
+            val y = when {
+                above - top >= height -> above - height
+                bottom - below >= height -> below
+                above - top >= bottom - below -> above - height
+                else -> below
+            }
+            return IntOffset(
+                x.coerceIn(left, right.coerceAtLeast(left)),
+                y.coerceIn(top, (bottom - height).coerceAtLeast(top))
+            )
+        }
     }
 }
 

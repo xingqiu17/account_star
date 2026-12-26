@@ -7,6 +7,8 @@ import com.asterfall.accountbook.data.storage.LedgerProblem
 import com.asterfall.accountbook.data.storage.requireLedger
 import com.asterfall.accountbook.domain.rule.NameRules
 
+private const val MAPPING_SCHEMA_VERSION = 3
+
 internal enum class BootstrapMode { FRESH, EXISTING, RECOVERY }
 
 internal class LedgerInitializer(private val ledgerId: String, private val mode: BootstrapMode) :
@@ -52,7 +54,7 @@ internal fun verifySchemaObjects(db: SupportSQLiteDatabase, version: Int = db.ve
             AND type='INTEGER' AND "notnull"=1 AND dflt_value='0'"""
         db.query(sql).use { requireLedger(it.moveToFirst(), LedgerProblem.CORRUPT) }
     }
-    val required = setOf(
+    val required = mutableSetOf(
         "table:room_master_table",
         "table:ledger_metadata",
         "table:categories",
@@ -62,6 +64,11 @@ internal fun verifySchemaObjects(db: SupportSQLiteDatabase, version: Int = db.ve
         "index:idx_transactions_category_date",
         "index:idx_transactions_category_name_date"
     )
+    if (version >= MAPPING_SCHEMA_VERSION) {
+        required += "table:capture_mappings"
+        required += "index:uq_capture_mappings_type_source"
+        required += "index:idx_capture_mappings_category"
+    }
     db.query("SELECT type || ':' || name FROM sqlite_master").use { rows ->
         val objects = buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
         requireLedger(objects.containsAll(required), LedgerProblem.CORRUPT)

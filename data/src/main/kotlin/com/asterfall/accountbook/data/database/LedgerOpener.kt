@@ -27,7 +27,7 @@ internal class LedgerOpener(private val context: Context, private val store: Act
         val create = mode != BootstrapMode.EXISTING
         val room = Room.databaseBuilder(context, LedgerDatabase::class.java, file.name)
             .openHelperFactory(SafeOpenHelperFactory(file, create, guard, id))
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .addCallback(LedgerInitializer(id, mode))
             .build()
         var opened = false
@@ -92,6 +92,7 @@ internal class LedgerOpener(private val context: Context, private val store: Act
 internal fun SupportSQLiteDatabase.verifySequences() {
     verifySequence("categories")
     verifySequence("transactions")
+    verifySequence("capture_mappings")
 }
 
 private fun SupportSQLiteDatabase.verifySequence(table: String) {

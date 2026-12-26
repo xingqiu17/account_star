@@ -21,6 +21,7 @@ interface AutoCaptureSettingsRepository : BankSmsSources {
 }
 
 interface BankSmsSources {
+    suspend fun setBankSmsNotificationEnabled(enabled: Boolean)
     suspend fun setSelectedBankCodes(codes: Set<String>)
     suspend fun setCustomSmsSenders(senders: Set<String>)
 }

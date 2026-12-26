@@ -1,13 +1,16 @@
 package com.asterfall.accountbook.data.backup
 
+import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.CaptureMappingDraft
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BookCounts
 import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.rule.CaptureMappingRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.NameRules
 import com.asterfall.accountbook.domain.rule.SystemCategories
@@ -30,8 +33,10 @@ internal const val MAX_TRANSACTIONS_BYTES = 180 * MIB
 private val limits = mapOf(
     MANIFEST to 16384L,
     CATEGORIES to 16 * MIB,
-    TRANSACTIONS to MAX_TRANSACTIONS_BYTES
+    TRANSACTIONS to MAX_TRANSACTIONS_BYTES,
+    MAPPINGS to MAX_TOTAL
 )
+private val mappingKeys = setOf("id", "type", "sourceName", "targetName", "targetCategoryId")
 private val categoryKeys = setOf("id", "type", "name", "iconKey", "isPreset", "isEnabled")
 private val transactionKeys = setOf(
     "id",
@@ -46,25 +51,32 @@ private val transactionKeys = setOf(
 internal interface BookSink {
     fun category(row: CategoryEntity)
     fun transaction(row: TransactionEntity)
+    fun mapping(row: CaptureMappingEntity)
 }
 
 internal fun readArchive(file: File, today: LocalDate, sink: BookSink? = null): BackupInfo {
     bounded(file.length() <= MAX_ARCHIVE)
     return ZipFile(file).use { zip ->
-        require(zip.size() == limits.size)
+        require(zip.size() in (limits.size - 1)..limits.size)
         val entries = zip.entries().asSequence().toList()
-        require(entries.map { it.name }.toSet() == limits.keys)
+        val names = entries.map { it.name }.toSet()
+        require(names.size == zip.size() && MANIFEST in names && limits.keys.containsAll(names))
         entries.forEach { bounded(it.size in 0..limits.getValue(it.name)) }
         bounded(entries.sumOf { it.size } <= MAX_TOTAL)
         val manifest = zip.parse(MANIFEST, null) { it.fields(manifest = true) }
         val info = manifest.info()
         val hashes = manifest.field<Fields>("checksums")
-        require(hashes.keys == setOf(CATEGORIES, TRANSACTIONS))
-        val validator = RecordValidator(today, sink, manifest["formatVersion"] == 1L)
+        val version = manifest.field<Long>("formatVersion")
+        val expected = if (version == FORMAT_VERSION) limits.keys else limits.keys - MAPPINGS
+        require(names == expected && hashes.keys == expected - MANIFEST)
+        val validator = RecordValidator(today, sink, version == 1L)
         zip.parse(CATEGORIES, hashes.field<String>(CATEGORIES)) { it.array(validator::category) }
         validator.finishCategories()
         zip.parse(TRANSACTIONS, hashes.field<String>(TRANSACTIONS)) {
             it.array(validator::transaction)
+        }
+        if (MAPPINGS in expected) {
+            zip.parse(MAPPINGS, hashes.field<String>(MAPPINGS)) { it.array(validator::mapping) }
         }
         require(validator.counts() == info.counts)
         info
@@ -113,6 +125,9 @@ private class RecordValidator(
     private val categories = mutableMapOf<Long, TransactionType>()
     private val names = mutableSetOf<Pair<TransactionType, String>>()
     private val enabled = mutableSetOf<TransactionType>()
+    private val hidden = mutableSetOf<Long>()
+    private val mappingIds = mutableSetOf<Long>()
+    private val sources = mutableSetOf<Pair<TransactionType, String>>()
     private val ids = mutableSetOf<Long>()
     private var income = 0L
 
@@ -134,6 +149,7 @@ private class RecordValidator(
         if (SystemCategories.isSystemHidden(icon)) {
             require(icon == SystemCategories.UNDEFINED_ICON_KEY && preset && !active)
             require(normalized == SystemCategories.UNDEFINED_NORMALIZED)
+            hidden.add(id)
         } else {
             require(normalized != SystemCategories.UNDEFINED_NORMALIZED)
             require(icon in CategoryIconKeys.selectable)
@@ -184,8 +200,34 @@ private class RecordValidator(
         )
     }
 
+    fun mapping(values: Fields) {
+        bounded(mappingIds.size < MAX_ROWS)
+        require(values.keys == mappingKeys)
+        val id = values.field<Long>("id")
+        require(id in 1..MAX_RECORD_ID && mappingIds.add(id))
+        val type = TransactionType.valueOf(values.field("type"))
+        val source = values.field<String>("sourceName")
+        val target = values.nullableField<String>("targetName")
+        val category = values.nullableField<Long>("targetCategoryId")
+        val draft = CaptureMappingDraft(id, type, source, target, category)
+        val result = CaptureMappingRules.validate(draft)
+        require(result is AppResult.Success)
+        val normalized = result.data.normalizedSourceName
+        require(sources.add(type to normalized))
+        // 停用后仍保留映射；系统隐藏类别不能作为显式目标。
+        if (category != null) require(category !in hidden && categories[category] == type)
+        sink?.mapping(
+            CaptureMappingEntity(id, type, source, normalized, result.data.targetName, category)
+        )
+    }
+
     fun counts(): BookCounts {
         require(enabled.containsAll(TransactionType.entries))
-        return BookCounts(income, ids.size - income, categories.size.toLong())
+        return BookCounts(
+            income,
+            ids.size - income,
+            categories.size.toLong(),
+            mappingIds.size.toLong()
+        )
     }
 }

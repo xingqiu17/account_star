@@ -20,7 +20,7 @@
 
 ## 本机环境、构建与离线复检
 
-- **工具链与基线**：Gradle Wrapper `8.13`、AGP `8.13.2`、JBR `21`（`D:\Software\android\jbr`）、Android SDK（`D:\Android\Sdk`）、Kotlin `2.3.20`（Android / JVM / Compose 插件）、KSP `2.3.7`、JVM 目标 `17`；`compileSdk` / `targetSdk 36`，`minSdk 31`。Room 结构已由 v1 无损升级至 [v2](data/schemas)（保留 `1.json` 与 `2.json` 及 `MIGRATION_1_2`），WorkManager 按需初始化（禁用自动 `WorkManagerInitializer`，测试 Runner 禁用真实后台入队）。
+- **工具链与基线**：Gradle Wrapper `8.13`、AGP `8.13.2`、JBR `21`（`D:\Software\android\jbr`）、Android SDK（`D:\Android\Sdk`）、Kotlin `2.3.20`（Android / JVM / Compose 插件）、KSP `2.3.7`、JVM 目标 `17`；`compileSdk` / `targetSdk 36`，`minSdk 31`。Room 结构已由 v1 无损升级至 [v3](data/schemas)（保留 `1.json`、`2.json` 与 `3.json` 及 `MIGRATION_1_2`、`MIGRATION_2_3`），WorkManager 按需初始化（禁用自动 `WorkManagerInitializer`，测试 Runner 禁用真实后台入队）。
 - **缓存隔离**：Android Studio 主缓存位于 `D:\Android\Gradle`，仅由 IDE 联网下载或更新依赖；命令行 / AI 代理使用独立工作缓存 `D:\workspace\gradle-account-book` 与独立 `android-user`，禁止在 IDE 构建期间同时清理同一工程。缺依赖时记录具体坐标，回 IDE 补齐后再单向同步（`.\scripts\Sync-GradleCache.ps1`，不清空目标）。
 - **离线复检命令**（根目录独立 PowerShell 会话）：
 

@@ -17,20 +17,23 @@ internal data class CaptureStatus(
     val post: Boolean,
     val notifications: Boolean,
     val channel: Boolean = true,
-    val ignoringBattery: Boolean = true
+    val ignoringBattery: Boolean = true,
+    val reconnecting: Boolean = false
 ) {
     val alerts get() = post && notifications && channel
     val listener get() = access && connected
 
     fun summary(config: AutoCaptureConfig) = when {
         !config.masterEnabled -> R.string.capture_paused
+        reconnecting -> R.string.capture_reconnecting
         ready(config) -> R.string.capture_ready
         else -> R.string.capture_not_ready
     }
 
     fun ready(config: AutoCaptureConfig): Boolean = with(config) {
         val apps =
-            wechatNotificationEnabled || alipayNotificationEnabled || bankAppNotificationEnabled
+            wechatNotificationEnabled || alipayNotificationEnabled || bankAppNotificationEnabled ||
+                bankSmsNotificationEnabled
         val fromApps = notificationListenerEnabled && listener && apps
         val fromSms = bankSmsEnabled && sms && !missingBanks
         masterEnabled && (fromApps || fromSms)

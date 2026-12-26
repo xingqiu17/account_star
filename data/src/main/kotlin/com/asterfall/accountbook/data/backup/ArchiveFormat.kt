@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.data.backup
 
+import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.repository.BackupInfo
@@ -14,6 +15,8 @@ import java.time.Instant
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+internal const val FORMAT_VERSION = 3L
+internal const val MAPPINGS = "capture_mappings.json"
 internal const val MANIFEST = "manifest.json"
 internal const val CATEGORIES = "categories.json"
 internal const val TRANSACTIONS = "transactions.json"
@@ -33,6 +36,7 @@ internal fun bounded(condition: Boolean) {
 internal interface BookSource {
     fun categories(accept: (CategoryEntity) -> Unit)
     fun transactions(accept: (TransactionEntity) -> Unit)
+    fun mappings(accept: (CaptureMappingEntity) -> Unit)
 }
 
 internal fun MessageDigest.hex() = buildString {
@@ -88,12 +92,19 @@ internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
                 emit(row.backupJson())
             }
         }
+        val mappings = zip.array(MAPPINGS) { emit ->
+            source.mappings { row -> emit(row.backupJson()) }
+        }
         zip.putNextEntry(ZipEntry(MANIFEST))
-        zip.write(info.manifest(categories, transactions).toByteArray())
+        zip.write(info.manifest(categories, transactions, mappings).toByteArray())
         zip.closeEntry()
     }
     bounded(file.length() <= MAX_ARCHIVE)
 }
+
+private fun CaptureMappingEntity.backupJson() = """{"id":$id,"type":"$type",""" +
+    """"sourceName":${sourceName.quoted()},"targetName":${targetName?.quoted()},""" +
+    """"targetCategoryId":$targetCategoryId}"""
 
 internal fun TransactionEntity.backupJson() = """{"id":$id,"categoryId":$categoryId,""" +
     """"name":${name.quoted()},"amountFen":$amountFen,""" +
@@ -117,19 +128,30 @@ private fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit
     return digest.hex()
 }
 
-private fun BackupInfo.manifest(categories: String, transactions: String) = """
-    {"format":"accountbook","formatVersion":2,"exportedAt":"$exportedAt",
+private fun BackupInfo.manifest(categories: String, transactions: String, mappings: String) = """
+    {"format":"accountbook","formatVersion":$FORMAT_VERSION,"exportedAt":"$exportedAt",
     "sourceRevision":$sourceRevision,"incomeCount":${counts.income},
     "expenseCount":${counts.expense},"categoryCount":${counts.categories},
-    "checksums":{"$CATEGORIES":"$categories","$TRANSACTIONS":"$transactions"}}
+    "mappingCount":${counts.mappings},
+    "checksums":{"$CATEGORIES":"$categories","$TRANSACTIONS":"$transactions","$MAPPINGS":"$mappings"}}
 """.trimIndent()
 
 internal fun Fields.info(): BackupInfo {
-    require(keys == MANIFEST_FIELDS && get("format") == "accountbook")
-    require(field<Long>("formatVersion") in 1L..2L)
+    val version = field<Long>("formatVersion")
+    require(version in 1L..FORMAT_VERSION && get("format") == "accountbook")
+    val hasMappings = version == FORMAT_VERSION
+    require(keys == if (hasMappings) MANIFEST_FIELDS + "mappingCount" else MANIFEST_FIELDS)
     val timestamp = field<String>("exportedAt")
     require(timestamp.endsWith('Z'))
-    val counts = BookCounts(field("incomeCount"), field("expenseCount"), field("categoryCount"))
+    val mappings = if (hasMappings) field<Long>("mappingCount") else 0L
+    require(mappings >= 0)
+    bounded(mappings <= MAX_ROWS)
+    val counts = BookCounts(
+        field("incomeCount"),
+        field("expenseCount"),
+        field("categoryCount"),
+        mappings
+    )
     val revision = field<Long>("sourceRevision")
     require(revision >= 0 && counts.income >= 0 && counts.expense >= 0 && counts.categories >= 0)
     bounded(counts.categories <= MAX_CATEGORIES && counts.expense <= MAX_ROWS - counts.income)

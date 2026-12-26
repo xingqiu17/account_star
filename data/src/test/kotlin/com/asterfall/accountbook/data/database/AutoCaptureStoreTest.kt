@@ -8,6 +8,26 @@ import org.junit.Test
 
 class AutoCaptureStoreTest {
     @Test
+    fun v4ToV5OnlyAddsNullableColumnsWithoutReplacingRecordsOrFingerprints() {
+        val statements = mutableListOf<String>()
+        CaptureStoreV5.migrateFromV4 { statements += it }
+        val prefix = "ALTER TABLE capture_records ADD COLUMN "
+        val columns = listOf(
+            "sender_key TEXT", "upgrade_name TEXT", "upgrade_category_id INTEGER",
+            "upgrade_updated_at INTEGER", "upgrade_normalized_source TEXT", "upgrade_channel TEXT",
+            "upgrade_bank_code TEXT", "upgrade_sender_key TEXT", "upgrade_event_key TEXT",
+            "upgrade_fingerprint TEXT", "upgrade_captured_at INTEGER"
+        )
+        assertEquals(columns.map { prefix + it }, statements)
+        val sms = CaptureChannel.BANK_SMS_NOTIFICATION
+        assertEquals(sms, StoredChannels.parse(sms.name))
+        assertEquals(
+            setOf(CaptureChannel.BANK_SMS, sms),
+            StoredChannels.merged("BANK_SMS,$sms", sms)
+        )
+    }
+
+    @Test
     fun legacyChannelsAreSkippedWithoutLosingValidMergedSources() {
         val sms = CaptureChannel.BANK_SMS
         val app = CaptureChannel.BANK_APP_NOTIFICATION

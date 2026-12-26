@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.data.backup
 
+import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -24,6 +25,8 @@ class ArchiveTest {
     private val day = LocalDate.of(2026, 12, 19)
     private val info = BackupInfo(Instant.EPOCH, Long.MAX_VALUE, BookCounts(0, 1, 3))
     private val input = object : BookSource {
+        override fun mappings(accept: (CaptureMappingEntity) -> Unit) = Unit
+
         override fun categories(accept: (CategoryEntity) -> Unit) {
             val expense = CategoryEntity(3, TransactionType.EXPENSE, "餐饮", "餐饮", "meal", true, true)
             accept(expense.copy(sortOrder = 9))
@@ -36,9 +39,13 @@ class ArchiveTest {
         }
     }
 
-    private fun entries(): Map<String, String> {
+    private fun entries(vararg mappings: CaptureMappingEntity): Map<String, String> {
         val file = temp.newFile()
-        writeArchive(file, input, info)
+        val source = object : BookSource by input {
+            override fun mappings(accept: (CaptureMappingEntity) -> Unit) = mappings.forEach(accept)
+        }
+        val counts = info.counts.copy(mappings = mappings.size.toLong())
+        writeArchive(file, source, info.copy(counts = counts))
         return ZipFile(file).use { zip ->
             zip.entries().asSequence().associate { entry ->
                 entry.name to zip.getInputStream(entry).bufferedReader().use { it.readText() }
@@ -68,11 +75,13 @@ class ArchiveTest {
         val rows = good.getValue(CATEGORIES)
         val manifest = good.getValue(MANIFEST)
         fun orders(version: Int, categories: String): Map<Long, Int> {
-            val header = manifest.replace("formatVersion\":2", "formatVersion\":$version")
+            val header = manifest.replace("formatVersion\":3", "formatVersion\":$version")
+                .replace("\"mappingCount\":0,", "")
+                .replace(",\"$MAPPINGS\":\"${hash("[]")}\"", "")
                 .replace(hash(rows), hash(categories))
-            val file = zip(good + mapOf(MANIFEST to header, CATEGORIES to categories))
+            val file = zip(good - MAPPINGS + mapOf(MANIFEST to header, CATEGORIES to categories))
             val result = mutableMapOf<Long, Int>()
-            readArchive(
+            val restored = readArchive(
                 file,
                 day,
                 object : BookSink {
@@ -80,8 +89,12 @@ class ArchiveTest {
                         result[row.id] = row.sortOrder
                     }
                     override fun transaction(row: TransactionEntity) = Unit
+                    override fun mapping(row: CaptureMappingEntity) {
+                        error("旧版无映射")
+                    }
                 }
             )
+            assertEquals(info, restored)
             return result
         }
         val legacy = rows.replace(Regex(",\"sortOrder\":[0-9]+"), "")
@@ -97,6 +110,7 @@ class ArchiveTest {
     fun preservesRawNamesLargeIntegersAndDisabledReferences() {
         val file = zip(entries().toSortedMap())
         val sink = object : BookSink {
+            override fun mapping(row: CaptureMappingEntity) = Unit
             override fun category(row: CategoryEntity) = Unit
             override fun transaction(row: TransactionEntity) {
                 assertEquals(" A\\\"🍜 ", row.name)
@@ -105,6 +119,82 @@ class ArchiveTest {
             }
         }
         assertEquals(info, readArchive(file, day, sink))
+    }
+
+    @Test
+    fun mappingsPreserveRawNamesNullableTargetsAndDisabledReferencesAcrossTypes() {
+        val expense = CaptureMappingEntity(1, TransactionType.EXPENSE, " Shop ", "shop", null, 1)
+        val income = expense.copy(
+            id = MAX_RECORD_ID,
+            type = TransactionType.INCOME,
+            targetName = " A\\\"🍜 ",
+            targetCategoryId = null
+        )
+        val both = CaptureMappingEntity(2, TransactionType.EXPENSE, "B", "b", "别名", 3)
+        val archive = entries(expense, income, both)
+        val mappings = mutableListOf<CaptureMappingEntity>()
+        val sink = object : BookSink {
+            override fun category(row: CategoryEntity) = Unit
+            override fun transaction(row: TransactionEntity) = Unit
+            override fun mapping(row: CaptureMappingEntity) {
+                mappings.add(row)
+            }
+        }
+        val restored = readArchive(zip(archive), day, sink)
+        assertEquals(BookCounts(0, 1, 3, 3), restored.counts)
+        assertEquals(listOf(expense, income, both), mappings)
+        mappings.clear()
+        readArchive(zip(entries(expense.copy(targetName = "  "))), day, sink)
+        assertEquals(expense, mappings.single())
+    }
+
+    @Test
+    fun rejectsInvalidMappingsEvenWithCorrectHashAndCount() {
+        val row = CaptureMappingEntity(1, TransactionType.EXPENSE, "Shop", "shop", null, 1)
+        val good = entries(row)
+        val rows = good.getValue(MAPPINGS)
+        val invalid = listOf(
+            rows.replace("\"id\":1", "\"id\":0"),
+            rows.replace("\"id\":1", "\"id\":${Long.MAX_VALUE}"),
+            rows.replace("\"Shop\"", "null"),
+            rows.replace("Shop", " "),
+            rows.replace("Shop", "a".repeat(101)),
+            rows.replace("Shop", "a\\nb"),
+            rows.replace("EXPENSE", "UNKNOWN"),
+            rows.replace("\"targetName\":null,", ""),
+            rows.replace("null", "null,\"targetName\":null"),
+            rows.replace("null", "nulL"),
+            rows.replace("null", "false"),
+            rows.replace("null", "\"a\\nb\""),
+            rows.replace("null", "\"${"a".repeat(101)}\""),
+            rows.replace(",\"targetCategoryId\":1", ""),
+            rows.replace("Id\":1", "Id\":null"),
+            rows.replace("Id\":1", "Id\":\"1\""),
+            rows.replace("Id\":1", "Id\":2"),
+            rows.replace("Id\":1", "Id\":99")
+        )
+        for (bad in invalid) {
+            val manifest = good.getValue(MANIFEST).replace(hash(rows), hash(bad))
+            val file = zip(good + (MANIFEST to manifest) + (MAPPINGS to bad))
+            assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+        }
+        val duplicate = row.copy(id = 2, sourceName = " sHOP ")
+        val reusedId = row.copy(sourceName = "不同")
+        for (other in listOf(duplicate, reusedId)) {
+            val file = zip(entries(row, other))
+            assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
+        }
+    }
+
+    @Test
+    fun mappingsCannotReferenceHiddenCategories() {
+        val row = CaptureMappingEntity(1, TransactionType.EXPENSE, "Shop", "shop", null, 1)
+        val good = entries(row)
+        val original = good.getValue(CATEGORIES)
+        val hidden = original.replace("停用\",\"iconKey\":\"meal", "未定义\",\"iconKey\":\"undefined")
+        val manifest = good.getValue(MANIFEST).replace(hash(original), hash(hidden))
+        val file = zip(good + (MANIFEST to manifest) + (CATEGORIES to hidden))
+        assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
     }
 
     @Test
@@ -132,7 +222,8 @@ class ArchiveTest {
         val good = entries()
         val changed = good + (TRANSACTIONS to good.getValue(TRANSACTIONS) + " ")
         val path = good - CATEGORIES + ("../categories.json" to good.getValue(CATEGORIES))
-        for (bad in listOf(changed, path, good + ("extra" to ""))) {
+        val corrupt = good + (MAPPINGS to "[ ]")
+        for (bad in listOf(changed, path, good + ("extra" to ""), good - MAPPINGS, corrupt)) {
             assertThrows(IllegalArgumentException::class.java) { readArchive(zip(bad), day) }
         }
         val bomb = good + (MANIFEST to " ".repeat(100_000))
@@ -206,7 +297,8 @@ class ArchiveTest {
     fun boundaryArchiveWithGapInsertsCanBeExportedAndImportedAgain() {
         val categories = mutableListOf<CategoryEntity>()
         val rows = mutableListOf<TransactionEntity>()
-        val book = object : BookSource, BookSink {
+        val book = object : BookSource by input, BookSink {
+            override fun mapping(row: CaptureMappingEntity) = Unit
             override fun categories(accept: (CategoryEntity) -> Unit) = categories.forEach(accept)
             override fun transactions(accept: (TransactionEntity) -> Unit) = rows.forEach(accept)
             override fun category(row: CategoryEntity) {
@@ -255,7 +347,15 @@ class ArchiveTest {
         val manifest = good.getValue(MANIFEST)
         val invalid = listOf(
             manifest.replace("expenseCount\":1", "expenseCount\":2"),
-            manifest.replace("formatVersion\":2", "formatVersion\":3"),
+            manifest.replace("formatVersion\":3", "formatVersion\":4"),
+            manifest.replace("formatVersion\":3", "formatVersion\":2"),
+            manifest.replace("\"mappingCount\":0,", ""),
+            manifest.replace("mappingCount\":0", "mappingCount\":1"),
+            manifest.replace("mappingCount\":0", "mappingCount\":null"),
+            manifest.replace("mappingCount\":0", "mappingCount\":\"0\""),
+            manifest.replace("\"${hash("[]")}\"", "null"),
+            manifest.replace("mappingCount\":0", "mappingCount\":-1"),
+            manifest.replace(",\"$MAPPINGS\":\"${hash("[]")}\"", ""),
             manifest.replace("accountbook", "unknown"),
             manifest.replaceFirst("{", "{\"formatVersion\":1,")
         )

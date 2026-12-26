@@ -91,10 +91,11 @@ internal fun CategoryScreen(
 }
 
 @Composable
-private fun CategoryBar(
+internal fun CategoryBar(
     type: TransactionType,
     back: () -> Unit,
     switch: (TransactionType) -> Unit,
+    addLabel: Int = R.string.new_category,
     add: () -> Unit
 ) {
     Row(
@@ -108,7 +109,7 @@ private fun CategoryBar(
             TypeSwitch(type, select = switch)
         }
         FilledTonalButton(onClick = add, contentPadding = PaddingValues(12.dp, 6.dp)) {
-            Text(stringResource(R.string.new_category))
+            Text(stringResource(addLabel))
         }
     }
 }

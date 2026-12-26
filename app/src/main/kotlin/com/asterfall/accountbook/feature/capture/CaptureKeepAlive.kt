@@ -54,6 +54,13 @@ class CaptureRebindWorker(context: Context, parameters: WorkerParameters) :
 }
 
 internal object CaptureKeepAlive {
+    suspend fun reconnect(context: Context, onEnable: Boolean = false) {
+        val config = context.captureDependencies().settings().currentConfig()
+        // 开启监听时，保活分支由 sync 负责重绑。
+        if (onEnable && config.shouldKeepAlive) return
+        if (config.masterEnabled && config.notificationListenerEnabled) rebindIfGranted(context)
+    }
+
     fun sync(context: Context, config: AutoCaptureConfig, fromBoot: Boolean = false) {
         if (!context.backgroundAllowed) return
         val work = WorkManager.getInstance(context)

@@ -218,7 +218,9 @@ internal fun LedgerList(
     val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    val anchor = remember(feed) { DeleteAnchor(actions.remove) }
+    val anchor = remember(feed, density) {
+        with(density) { DeleteAnchor(8.dp.roundToPx(), 12.dp.roundToPx(), actions.remove) }
+    }
     LazyColumn(
         Modifier.fillMaxSize().onGloballyPositioned { anchor.viewport = it.boundsInWindow() }
             .pullMonth(feed.month, current, listState, pages, select),

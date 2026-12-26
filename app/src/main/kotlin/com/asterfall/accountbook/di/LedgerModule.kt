@@ -4,6 +4,7 @@ import android.content.Context
 import com.asterfall.accountbook.data.backup.LedgerProtection
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
+import com.asterfall.accountbook.data.database.RoomCaptureMappingRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomStatisticsRepository
@@ -12,16 +13,19 @@ import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsReposi
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
+import com.asterfall.accountbook.domain.repository.CaptureMappingRepository
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.SettingsRepository
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.TransactionRepository
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.usecase.ledger.DeleteCaptureMappingUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.DeleteTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveChartsUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ObserveMonthlyLedgerUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.ReorderCategoriesUseCase
+import com.asterfall.accountbook.domain.usecase.ledger.SaveCaptureMappingUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SaveTransactionUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SearchExpensesUseCase
@@ -63,7 +67,7 @@ object ProtectionModule {
 
 @Module
 @InstallIn(SingletonComponent::class)
-object LedgerModule {
+object CaptureModule {
     @Provides
     @Singleton
     fun captureSettings(@ApplicationContext context: Context): AutoCaptureSettingsRepository =
@@ -79,6 +83,21 @@ object LedgerModule {
     ): AutoCaptureRepository =
         RoomAutoCaptureRepository(manager, settings, calendar, protection::syncBackground)
 
+    @Provides
+    fun mappings(manager: LedgerSessionManager): CaptureMappingRepository =
+        RoomCaptureMappingRepository(manager)
+
+    @Provides
+    fun saveMapping(repository: CaptureMappingRepository) = SaveCaptureMappingUseCase(repository)
+
+    @Provides
+    fun deleteMapping(repository: CaptureMappingRepository) =
+        DeleteCaptureMappingUseCase(repository)
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+object LedgerModule {
     @Provides
     fun clock(): Clock = Clock.systemUTC()
 

@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.feature.capture
 
+import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.rule.BankCatalog
@@ -114,6 +115,69 @@ class AutoCaptureViewModelTest {
     }
 
     @Test
+    fun smsNotificationNeedsOnlyListenerAccessAndConnection() {
+        model.master(true)
+        enable(CaptureOption.LISTENER)
+        val granted = denied.copy(access = true, connected = true)
+        assertFalse(config.hasSmsSource)
+        assertFalse(granted.ready(config))
+        model.toggle(CaptureOption.BANK_SMS_NOTIFICATION, true)
+        assertTrue(config.hasSmsSource)
+        assertTrue(granted.ready(config))
+        assertFalse(config.bankSmsEnabled)
+        val waiting = granted.copy(connected = false, reconnecting = true)
+        assertEquals(R.string.capture_reconnecting, waiting.summary(config))
+        assertEquals(R.string.capture_not_ready, waiting.copy(reconnecting = false).summary(config))
+        assertEquals(R.string.capture_ready, granted.summary(config))
+        model.request(CaptureOption.LISTENER, false)
+        assertFalse(granted.ready(config))
+        model.toggle(CaptureOption.BANK_SMS_NOTIFICATION, false)
+        assertFalse(config.hasSmsSource)
+        enable(CaptureOption.SMS)
+        assertTrue(config.hasSmsSource)
+    }
+
+    @Test
+    fun defaultAndKnownSmsPackagesOnly() {
+        assertTrue(isSmsPackage("test.sms", "test.sms"))
+        assertTrue(isSmsPackage("com.android.mms", null))
+        assertTrue(isSmsPackage("com.google.android.apps.messaging", "other"))
+        assertFalse(isSmsPackage("com.android.mms.fake", null))
+    }
+
+    @Test
+    fun messageTimeSeparatesEqualPaymentsAndRejectsHistoryWithoutFallback() {
+        val last = PostedMessage("测试", 100_000)
+        val messages = listOf(last.copy(time = 1), last, PostedMessage(" ", 100_001))
+        fun read(time: Long) = postedMessage(time, messages, listOf("摘要", "正文"), null)
+        assertEquals(last, read(160_000))
+        assertEquals(last.key, read(100_001)?.key)
+        assertFalse(last.key == last.copy(time = 100_001).key)
+        assertFalse(last.key == last.copy(body = "测试二").key)
+        assertEquals(null, read(160_001))
+        assertEquals(null, read(39_999))
+    }
+
+    @Test
+    fun standalonePaymentTitleKeepsEmptyBodyButSmsHistoryCannotFallBack() {
+        val title = "支付成功12.00元"
+        val payment = postedMessage(100_000, emptyList(), listOf(null, ""), null, title)
+        assertEquals(PostedMessage("", 100_000), payment)
+        val history = listOf(PostedMessage("历史", 1))
+        assertEquals(null, postedMessage(100_000, history, listOf(null, title), null))
+    }
+
+    @Test
+    fun bodyFallsBackInOrderSkippingEmptyLines() {
+        fun read(big: String?, text: String?) =
+            postedMessage(123, emptyList(), listOf(big, text), arrayOf("一", "二", " "))
+        assertEquals("长", read("长", "短")?.body)
+        assertEquals("短", read(" ", "短")?.body)
+        assertEquals(PostedMessage("二", 123), read(null, null))
+        assertEquals(null, postedMessage(123, emptyList(), listOf(null, ""), null))
+    }
+
+    @Test
     fun accessConnectionAndNotificationPermissionAreIndependent() {
         model.master(true)
         enable(CaptureOption.LISTENER)
@@ -153,6 +217,10 @@ private class Settings : AutoCaptureSettingsRepository {
 
     override suspend fun setBankAppNotificationEnabled(enabled: Boolean) {
         state.value = state.value.copy(bankAppNotificationEnabled = enabled)
+    }
+
+    override suspend fun setBankSmsNotificationEnabled(enabled: Boolean) {
+        state.value = state.value.copy(bankSmsNotificationEnabled = enabled)
     }
 
     override suspend fun setBankSmsEnabled(enabled: Boolean) {

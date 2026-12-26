@@ -23,6 +23,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+private const val MAX_EPOCH_ATTEMPTS = 3
+
 class RoomAutoCaptureRepository internal constructor(
     private val currentConfig: suspend () -> AutoCaptureConfig,
     private val calendar: LedgerCalendar,
@@ -47,17 +49,19 @@ class RoomAutoCaptureRepository internal constructor(
             val entry = parser.parse(source) ?: return@serialized AutoCaptureOutcome.Ignored
             val ledger = open() ?: return@serialized AutoCaptureOutcome.Ignored
             val now = calendar.nowMillis()
-            val epoch = ledger.epoch()
-            ledger.reconcile(epoch, now)
-            val decision = ledger.local {
-                val matched = exact(epoch, entry, now)
-                val rows = if (matched) emptyList() else candidates(epoch, entry)
-                CaptureDedupPolicy.decide(entry, matched, rows.map { it.candidate })
-            }
-            if (currentConfig().allowed(signal) == null) {
-                AutoCaptureOutcome.Ignored
-            } else {
-                withContext(NonCancellable) { ledger.applyDecision(epoch, decision, entry, now) }
+            ledger.withEpoch(now) { epoch ->
+                val decision = ledger.local(epoch) {
+                    val matched = exact(epoch, entry, now)
+                    val rows = if (matched) emptyList() else candidates(epoch, entry)
+                    CaptureDedupPolicy.decide(entry, matched, rows.map { it.candidate })
+                }
+                if (currentConfig().allowed(signal) == null) {
+                    AutoCaptureOutcome.Ignored
+                } else {
+                    withContext(NonCancellable) {
+                        ledger.applyDecision(epoch, decision, entry, now)
+                    }
+                }
             }
         }
 
@@ -67,12 +71,12 @@ class RoomAutoCaptureRepository internal constructor(
     ): Long? = serialized({ null }) {
         if (captureEventId.isBlank() || editToken.isBlank()) return@serialized null
         val ledger = open() ?: return@serialized null
-        val now = calendar.nowMillis()
-        val epoch = ledger.epoch()
-        ledger.reconcile(epoch, now)
-        val record = ledger.local { find(epoch, captureEventId) } ?: return@serialized null
-        if (record.editToken != editToken) return@serialized null
-        record.transactionId.takeIf { ledger.exists(it) }
+        ledger.withEpoch(calendar.nowMillis()) { epoch ->
+            val record = ledger.local(epoch) { find(epoch, captureEventId) }
+                ?: return@withEpoch null
+            if (record.editToken != editToken) return@withEpoch null
+            ledger.findTransaction(record.transactionId)?.id
+        }
     }
 
     override suspend fun undoCaptured(captureEventId: String): UndoCaptureResult =
@@ -80,35 +84,46 @@ class RoomAutoCaptureRepository internal constructor(
             val ledger =
                 open() ?: return@serialized UndoCaptureResult.Failed(AppError.LEDGER_UNAVAILABLE)
             val now = calendar.nowMillis()
-            val epoch = ledger.epoch()
-            ledger.reconcile(epoch, now)
-            val record = ledger.local { find(epoch, captureEventId) }
-                ?: return@serialized UndoCaptureResult.AlreadyRemoved
-            withContext(NonCancellable) {
-                ledger.local { save(record.copy(state = CaptureState.PENDING_UNDO)) }
-                val result = ledger.remove(record)
-                when (result) {
-                    UndoCaptureResult.Undone -> {
-                        ledger.local { undo(record, now) }
-                        ledger.syncCopy()
-                    }
+            ledger.withEpoch(now) { epoch ->
+                val record = ledger.local(epoch) { find(epoch, captureEventId) }
+                    ?: return@withEpoch UndoCaptureResult.AlreadyRemoved
+                withContext(NonCancellable) {
+                    ledger.local(epoch) { save(record.copy(state = CaptureState.PENDING_UNDO)) }
+                    val result = ledger.remove(record)
+                    when (result) {
+                        UndoCaptureResult.Undone -> {
+                            ledger.local(epoch) { undo(record, now) }
+                            ledger.syncCopy()
+                        }
 
-                    UndoCaptureResult.AlreadyRemoved -> ledger.local { undo(record, now) }
+                        UndoCaptureResult.AlreadyRemoved -> ledger.local(epoch) {
+                            undo(record, now)
+                        }
 
-                    UndoCaptureResult.AlreadyEdited -> {
-                        ledger.local { save(record.copy(state = CaptureState.COMMITTED)) }
+                        UndoCaptureResult.AlreadyEdited, is UndoCaptureResult.Failed -> {
+                            ledger.local(epoch) { save(record.committed()) }
+                        }
                     }
-
-                    is UndoCaptureResult.Failed -> {
-                        ledger.local { save(record.copy(state = CaptureState.COMMITTED)) }
-                    }
+                    result
                 }
-                result
             }
         }
 
+    private suspend fun <T> CaptureLedger.withEpoch(now: Long, action: suspend (String) -> T): T {
+        repeat(MAX_EPOCH_ATTEMPTS) {
+            try {
+                val epoch = epoch()
+                reconcile(epoch, now)
+                return action(epoch)
+            } catch (_: EpochChanged) {
+                // 丢弃旧决策，重新核对迁移后的待提交记录。
+            }
+        }
+        throw Rejected(AppError.TRANSACTION_CONFLICT)
+    }
+
     private suspend fun CaptureLedger.reconcile(epoch: String, now: Long) {
-        val pending = local {
+        val pending = local(epoch) {
             prune(epoch, now)
             pending(epoch)
         }
@@ -123,22 +138,37 @@ class RoomAutoCaptureRepository internal constructor(
                             savedUpdatedAt = found.updatedAt,
                             state = CaptureState.COMMITTED
                         )
-                        local { save(committed) }
+                        local(epoch) { save(committed) }
+                        syncCopy()
                     } else {
-                        local { discard(record) }
+                        local(epoch) { discard(record) }
                     }
                 }
 
+                CaptureState.PENDING_UPGRADE -> recoverUpgrade(record)
+
                 CaptureState.PENDING_UNDO -> {
-                    if (exists(record.transactionId)) {
-                        local { save(record.copy(state = CaptureState.COMMITTED)) }
+                    if (findTransaction(record.transactionId) != null) {
+                        local(epoch) { save(record.copy(state = CaptureState.COMMITTED)) }
                     } else {
-                        local { undo(record, now) }
+                        local(epoch) { undo(record, now) }
                     }
                 }
 
                 CaptureState.COMMITTED, CaptureState.UNDONE -> Unit
             }
+        }
+    }
+
+    private suspend fun CaptureLedger.recoverUpgrade(record: CaptureRecord) {
+        val target = record.upgraded()
+        val row = findTransaction(record.transactionId)
+        if (row != null && target.matches(row)) {
+            local(record.epoch) { save(target, requireNotNull(record.pendingUpgrade).fingerprint) }
+            syncCopy()
+        } else {
+            // 未提交或已被手动修改：保留原快照，不消费未完成升级的指纹。
+            local(record.epoch) { save(record.committed()) }
         }
     }
 
@@ -163,16 +193,8 @@ class RoomAutoCaptureRepository internal constructor(
         entry: ParsedCapture,
         now: Long
     ): AutoCaptureOutcome {
-        val pending = entry.pendingRecord(epoch, now)
-        local { save(pending, entry) }
-        var committed: CaptureRecord? = null
-        try {
-            committed = insert(pending, entry)
-        } finally {
-            if (committed == null) runCatching { local { discard(pending) } }
-        }
-        val result = requireNotNull(committed)
-        local { save(result) }
+        val result = insert(epoch, entry, now)
+        local(epoch) { save(result) }
         syncCopy()
         return result.saved(false)
     }
@@ -183,15 +205,17 @@ class RoomAutoCaptureRepository internal constructor(
         entry: ParsedCapture,
         now: Long?
     ): AutoCaptureOutcome {
-        val original = local { find(epoch, event) } ?: return AutoCaptureOutcome.Ignored
+        val original = local(epoch) { find(epoch, event) } ?: return AutoCaptureOutcome.Ignored
         val updated = now?.let { upgrade(original, entry, it) }
-        val base = updated ?: original
-        val channels = base.candidate.mergedChannels + entry.channel
-        val keys = base.candidate.eventKeys + setOfNotNull(entry.stableEventKey)
-        val merged = base.copy(
-            candidate = base.candidate.copy(mergedChannels = channels, eventKeys = keys)
+        val merged = updated ?: original.copy(
+            candidate = original.candidate.merged(
+                entry.channel,
+                entry.bankCode,
+                entry.senderKey,
+                entry.stableEventKey
+            )
         )
-        local { save(merged, entry) }
+        local(epoch) { save(merged, entry.fingerprint()) }
         if (updated != null) syncCopy()
         return if (updated != null) merged.saved(true) else AutoCaptureOutcome.DuplicateSkipped
     }
@@ -226,16 +250,26 @@ private fun CaptureRecord.saved(upgraded: Boolean) = AutoCaptureOutcome.Saved(
 
 private fun AutoCaptureConfig.allowedSms(signal: RawCaptureSignal): RawCaptureSignal? {
     if (!bankSmsEnabled || (selectedBankCodes.isEmpty() && customSmsSenders.isEmpty())) return null
-    val sender = signal.sourceKey
-    val code = BankCatalog.matchSms(sender, signal.body)?.code
-    val custom = sender in customSmsSenders && BankCatalog.isValidCustomSender(sender)
+    val sender = BankCatalog.normalizeSender(signal.sourceKey)
+    val code = BankCatalog.matchSms(signal.sourceKey, signal.body)?.code
+    val custom = BankCatalog.isValidCustomSender(sender) &&
+        customSmsSenders.any { BankCatalog.normalizeSender(it) == sender }
     return signal.copy(bankCode = code).takeIf { custom || code in selectedBankCodes }
+}
+
+private fun AutoCaptureConfig.allowedSmsNotification(signal: RawCaptureSignal): RawCaptureSignal? {
+    if (!notificationListenerEnabled || !bankSmsNotificationEnabled) return null
+    return BankCatalog.matchSmsNotification(signal.title, signal.body, customSmsSenders)?.let {
+        signal.copy(sourceKey = it.senderKey.orEmpty(), bankCode = it.bankCode)
+    }
 }
 
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
     if (!masterEnabled) return null
     return when (signal.channel) {
         CaptureChannel.BANK_SMS -> allowedSms(signal)
+
+        CaptureChannel.BANK_SMS_NOTIFICATION -> allowedSmsNotification(signal)
 
         CaptureChannel.BANK_APP_NOTIFICATION -> {
             val bank = BankCatalog.matchPackage(signal.sourceKey)

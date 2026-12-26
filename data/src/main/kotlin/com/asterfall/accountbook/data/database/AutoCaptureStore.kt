@@ -29,12 +29,29 @@ internal interface CaptureHistory {
     fun exact(epoch: String, entry: ParsedCapture, now: Long): Boolean
     fun candidates(epoch: String, entry: ParsedCapture): List<CaptureRecord>
     fun find(epoch: String, event: String): CaptureRecord?
-    fun save(record: CaptureRecord, entry: ParsedCapture? = null)
+    fun save(record: CaptureRecord, fingerprint: CaptureFingerprint? = null)
     fun discard(record: CaptureRecord)
     fun undo(record: CaptureRecord, now: Long)
 }
 
-private const val STORE_VERSION = 4
+private const val STORE_VERSION = 5
+private const val RETIRED_CHANNELS_VERSION = 4
+
+internal object CaptureStoreV5 {
+    val columns = listOf(
+        "sender_key TEXT", "upgrade_name TEXT", "upgrade_category_id INTEGER",
+        "upgrade_updated_at INTEGER", "upgrade_normalized_source TEXT", "upgrade_channel TEXT",
+        "upgrade_bank_code TEXT", "upgrade_sender_key TEXT", "upgrade_event_key TEXT",
+        "upgrade_fingerprint TEXT", "upgrade_captured_at INTEGER"
+    )
+
+    fun migrateFromV4(execute: (String) -> Unit) {
+        for (column in columns) {
+            execute("ALTER TABLE capture_records ADD COLUMN $column")
+        }
+    }
+}
+
 private const val STABLE_KEYS_VERSION = 3
 private const val ORPHAN = "event_id NOT IN (SELECT event_id FROM capture_records)"
 private const val META = "CREATE TABLE capture_meta(id INTEGER PRIMARY KEY CHECK(id=1)," +
@@ -52,7 +69,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
                 has_merchant_name INTEGER,is_third_party_proxy INTEGER,proxy_target TEXT,
                 merged_channels TEXT NOT NULL DEFAULT '',stable_event_keys TEXT NOT NULL DEFAULT '',
                 captured_at INTEGER,edit_token TEXT NOT NULL,
-                state TEXT NOT NULL,created_at INTEGER NOT NULL)"""
+                state TEXT NOT NULL,created_at INTEGER NOT NULL,
+                ${CaptureStoreV5.columns.joinToString()})"""
         )
         db.execSQL(
             """CREATE TABLE capture_fingerprints(fingerprint TEXT NOT NULL,event_id TEXT NOT NULL,
@@ -82,7 +100,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
                 "ALTER TABLE capture_records ADD COLUMN stable_event_keys TEXT NOT NULL DEFAULT ''"
             )
         }
-        if (oldVersion < STORE_VERSION) {
+        if (oldVersion < RETIRED_CHANNELS_VERSION) {
             val retired = arrayOf("WECHAT_ACCESSIBILITY", "ALIPAY_ACCESSIBILITY")
             for (name in retired) {
                 db.execSQL(
@@ -112,6 +130,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             db.delete("capture_records", "channel IN (?,?)", retired)
             db.delete("capture_fingerprints", ORPHAN, null)
         }
+        if (oldVersion < STORE_VERSION) CaptureStoreV5.migrateFromV4(db::execSQL)
     }
 
     override fun prune(epoch: String, now: Long) = update {
@@ -154,22 +173,20 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         queryRecords("ledger_epoch=? AND event_id=? AND state='COMMITTED'", epoch, event)
             .singleOrNull()
 
-    override fun pending(epoch: String) =
-        queryRecords("ledger_epoch=? AND state IN ('PENDING_INSERT','PENDING_UNDO')", epoch)
+    override fun pending(epoch: String) = queryRecords(
+        "ledger_epoch=? AND state IN ('PENDING_INSERT','PENDING_UPGRADE','PENDING_UNDO')",
+        epoch
+    )
 
-    override fun save(record: CaptureRecord, entry: ParsedCapture?) = update {
-        if (record.state == CaptureState.PENDING_INSERT && entry != null) {
+    override fun save(record: CaptureRecord, fingerprint: CaptureFingerprint?) = update {
+        if (record.state == CaptureState.PENDING_INSERT && fingerprint != null) {
             insertOrThrow("capture_records", null, record.values())
         } else {
             replaceSnapshot(record)
         }
-        if (entry != null) {
+        if (fingerprint != null) {
             val sql = "INSERT OR IGNORE INTO capture_fingerprints VALUES(?,?,?)"
-            val args = arrayOf<Any>(
-                entry.exactFingerprint,
-                record.eventId,
-                entry.timestampMillis
-            )
+            val args = arrayOf<Any>(fingerprint.value, record.eventId, fingerprint.at)
             execSQL(sql, args)
         }
     }
@@ -244,6 +261,17 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("transaction_id", transactionId)
     put("channel", candidate.channel.name)
     put("bank_code", candidate.bankCode)
+    put("sender_key", candidate.senderKey)
+    put("upgrade_name", pendingUpgrade?.name)
+    put("upgrade_category_id", pendingUpgrade?.categoryId)
+    put("upgrade_updated_at", pendingUpgrade?.updatedAt)
+    put("upgrade_normalized_source", pendingUpgrade?.normalizedSource)
+    put("upgrade_channel", pendingUpgrade?.channel?.name)
+    put("upgrade_bank_code", pendingUpgrade?.bankCode)
+    put("upgrade_sender_key", pendingUpgrade?.senderKey)
+    put("upgrade_event_key", pendingUpgrade?.eventKey)
+    put("upgrade_fingerprint", pendingUpgrade?.fingerprint?.value)
+    put("upgrade_captured_at", pendingUpgrade?.fingerprint?.at)
     put("type", candidate.type.name)
     put("amount_fen", candidate.amountFen)
     put("transaction_date", date)
@@ -280,11 +308,20 @@ private fun Cursor.record(): CaptureRecord? {
         text("normalized_name"), number("has_merchant_name") != 0L,
         number("is_third_party_proxy") != 0L, ProxyTarget.valueOf(text("proxy_target")),
         StoredChannels.merged(merged, channel),
-        text("stable_event_keys").lines().filter { it.isNotEmpty() }.toSet()
+        text("stable_event_keys").lines().filter { it.isNotEmpty() }.toSet(),
+        senderKey = text("sender_key")
     )
+    val upgrade = StoredChannels.parse(text("upgrade_channel"))?.let { source ->
+        PendingUpgrade(
+            text("upgrade_name"), number("upgrade_category_id"), number("upgrade_updated_at"),
+            text("upgrade_normalized_source"), source, text("upgrade_bank_code"),
+            text("upgrade_sender_key"), text("upgrade_event_key"),
+            CaptureFingerprint(text("upgrade_fingerprint"), number("upgrade_captured_at"))
+        )
+    }
     return CaptureRecord(
         candidate, text("ledger_epoch"), number("transaction_id"), text("saved_name"),
         number("saved_category_id"), number("saved_updated_at"), text("transaction_date"),
-        number("created_at"), text("edit_token"), CaptureState.valueOf(text("state"))
+        number("created_at"), text("edit_token"), CaptureState.valueOf(text("state")), upgrade
     )
 }

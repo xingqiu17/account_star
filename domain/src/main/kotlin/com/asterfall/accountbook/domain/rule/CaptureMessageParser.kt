@@ -34,8 +34,16 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         return ParsedCapture(
             movement.type, movement.amountFen, date, name, normalized, merchant != null,
             target != ProxyTarget.NONE, target, signal.channel, signal.bankCode,
-            fingerprint(signal, movement, normalized), signal.timestampMillis, eventKey
+            fingerprint(signal, movement, normalized), signal.timestampMillis, eventKey,
+            signal.senderKey()
         )
+    }
+
+    private fun RawCaptureSignal.senderKey() = when (channel) {
+        CaptureChannel.BANK_SMS, CaptureChannel.BANK_SMS_NOTIFICATION ->
+            BankCatalog.normalizeSender(sourceKey).takeIf(BankCatalog::isValidCustomSender)
+
+        else -> null
     }
 
     private fun RawCaptureSignal.isTransaction(text: String) = when (channel) {

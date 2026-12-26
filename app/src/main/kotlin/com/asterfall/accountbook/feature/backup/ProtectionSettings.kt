@@ -139,6 +139,7 @@ private fun recoverySubtitle(state: ProtectionState): String {
 @Composable
 private fun Counts(counts: BookCounts) {
     Text(stringResource(R.string.backup_counts, counts.income, counts.expense, counts.categories))
+    if (counts.mappings > 0) Text(stringResource(R.string.backup_mappings, counts.mappings))
 }
 
 @Composable
