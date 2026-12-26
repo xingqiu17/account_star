@@ -27,6 +27,17 @@ class DeleteAnchorTest {
     }
 
     @Test
+    fun missingLayoutSnapshotsFallbackViewportForEachPopup() {
+        val touch = IntOffset(320, 240)
+        val first = anchor.provider(touch)
+        anchor.dismiss()
+        anchor.viewport = Rect(20f, 50f, 200f, 450f)
+        assertEquals(1, anchor.dismissToken)
+        assertEquals(232, first.position().x)
+        assertEquals(112, anchor.provider(touch).position().x)
+    }
+
+    @Test
     fun eachPopupKeepsItsWindowTouch() {
         val first = anchor.provider(IntOffset(120, 240))
         val second = anchor.provider(IntOffset(190, 280))

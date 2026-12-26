@@ -1,11 +1,21 @@
 package com.asterfall.accountbook.feature.ledger
 
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.MutatorMutex
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.ui.unit.IntSize
 import java.time.YearMonth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -20,6 +30,100 @@ class LedgerMonthPageTest {
         assertEquals(325, ledgerMonthCount(current))
         assertEquals(324, pageOfMonth(current))
         assertEquals(current, monthAtPage(ledgerMonthCount(current) - 1))
+    }
+
+    @Test
+    fun onlyTargetsOutsideTheWarmWindowNeedPreloading() {
+        val loaded = setOf(monthAtPage(10), monthAtPage(11), monthAtPage(12))
+        assertFalse(shouldPreloadMonth(monthAtPage(10), loaded))
+        assertFalse(shouldPreloadMonth(monthAtPage(12), loaded))
+        assertTrue(shouldPreloadMonth(monthAtPage(9), loaded))
+        assertTrue(shouldPreloadMonth(monthAtPage(13), loaded))
+    }
+
+    @Test
+    fun warmSwipeSkipsPreloadAndMissingTargetLoadsBeforeItIsVisible() {
+        val loaded = setOf(monthAtPage(10), monthAtPage(11), monthAtPage(12))
+        assertNull(firstMissingMonth(listOf(10, 11), 10, loaded))
+        assertNull(firstMissingMonth(listOf(11, 12), 12, loaded))
+        assertEquals(monthAtPage(13), firstMissingMonth(listOf(11, 12), 13, loaded))
+        assertEquals(monthAtPage(9), firstMissingMonth(emptyList(), 9, loaded))
+    }
+
+    @Test
+    fun interruptedFlingPrioritizesFirstMissingVisibleMonthOverStaleTarget() {
+        val loaded = setOf(monthAtPage(10), monthAtPage(11), monthAtPage(12))
+        assertEquals(monthAtPage(9), firstMissingMonth(listOf(9, 10), 11, loaded))
+        assertEquals(monthAtPage(13), firstMissingMonth(listOf(12, 13), 11, loaded))
+        assertEquals(monthAtPage(13), firstMissingMonth(listOf(13, 14), 15, loaded))
+    }
+
+    @Test
+    fun resetSkipsOnlyTheExactTopAndRetriesAfterInterruption() = runTest {
+        assertTrue(resetPagePosition(0, 0) { error("unexpected scroll") })
+        assertFalse(resetPagePosition(0, 1) { throw CancellationException() })
+        var calls = 0
+        assertTrue(resetPagePosition(0, 1) { calls++ })
+        assertTrue(resetPagePosition(1, 0) { calls++ })
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun resetInterruptsFlingButYieldsToUserDragUntilRetry() = runTest {
+        val mutex = MutatorMutex()
+        fun scroll(priority: MutatePriority) = launch(start = CoroutineStart.UNDISPATCHED) {
+            mutex.mutate(priority) { awaitCancellation() }
+        }
+        suspend fun reset() = resetPagePosition(1, 0) { mutex.mutate { } }
+
+        val fling = scroll(MutatePriority.Default)
+        assertTrue(reset())
+        assertTrue(fling.isCancelled)
+
+        val drag = scroll(MutatePriority.UserInput)
+        assertFalse(reset())
+        assertTrue(drag.isActive)
+        drag.cancelAndJoin()
+        assertTrue(reset())
+    }
+
+    @Test
+    fun resetPropagatesPageScopeCancellation() = runTest {
+        var returned = false
+        launch {
+            resetPagePosition(1, 0) {
+                cancel()
+                throw CancellationException()
+            }
+            returned = true
+        }.join()
+        assertFalse(returned)
+    }
+
+    @Test
+    fun verticalTransitionTakesPriorityOverCurrentPage() {
+        val state = PagerState(2) { 3 }
+        assertEquals(monthAtPage(1), state.headerMonth(monthAtPage(1)))
+        assertEquals(monthAtPage(2), state.headerMonth(null))
+    }
+
+    @Test
+    fun headerFollowsCurrentPageNotPredictedDestination() = runTest {
+        val state = object : PagerState(1, 0f) {
+            override val pageCount = 3
+            override val isScrollInProgress = true
+        }
+        val pager = LedgerMonthPager(state, backgroundScope) {}
+        with(state) {
+            val scroll = object : ScrollScope {
+                override fun scrollBy(pixels: Float) = pixels
+            }
+            scroll.updateTargetPage(2)
+            assertEquals(2, state.targetPage)
+            assertEquals(monthAtPage(1), pager.target)
+            scroll.updateCurrentPage(2)
+            assertEquals(monthAtPage(2), pager.target)
+        }
     }
 
     @Test
