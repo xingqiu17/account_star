@@ -19,8 +19,7 @@ import java.time.YearMonth
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +30,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 
 internal sealed interface Load<out T> {
     data object Loading : Load<Nothing>
@@ -42,11 +42,14 @@ internal fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Da
     .catch { emit(Load.Failed) }
     .stateIn(scope, SharingStarted.Eagerly, Load.Loading)
 
-// 每次切月都有独立作用域，A→B→A 时旧的 A 无法发布到新的列表或汇总。
-internal class MonthFeed(val month: YearMonth, ledger: MonthlyLedger, scope: CoroutineScope) {
+// 同一窗口内复用订阅，移出窗口或重试时整月取消，旧发射无法写入新实例。
+internal class MonthFeed(val month: YearMonth, ledger: MonthlyLedger, parent: CoroutineScope) {
+    private val scope = parent + Job(parent.coroutineContext[Job])
     val pages = ledger.pages.cachedIn(scope)
     val monthly = ledger.monthly.load(scope)
     val daily = ledger.daily.load(scope)
+
+    fun cancel() = scope.cancel()
 }
 
 internal sealed interface Startup {
@@ -66,13 +69,14 @@ internal class LedgerViewModel @Inject constructor(
     val startup = MutableStateFlow<Startup>(Startup.Loading)
     val today = MutableStateFlow(calendar.today())
     val feed = MutableStateFlow<MonthFeed?>(null)
+    private val window = MonthWindow()
+    val feeds = window.snapshot.asStateFlow()
     val notice = MutableStateFlow<YearMonth?>(null)
     private val cachedCategories = MutableStateFlow<List<Category>?>(null)
     val enabledCategories = cachedCategories.asStateFlow()
     private var categoryJob: Job? = null
     private var selected = YearMonth.from(today.value)
     private var sessionEpoch = 0L
-    private var monthJob: Job? = null
     private var sessionJob: Job? = null
     private var deleting: Job? = null
     val deletion = MutableStateFlow<AppResult<Unit>?>(null)
@@ -83,14 +87,18 @@ internal class LedgerViewModel @Inject constructor(
 
     suspend fun followDate() {
         while (true) {
+            val previous = YearMonth.from(today.value)
             today.value = calendar.today()
+            val current = YearMonth.from(today.value)
+            if (current != previous && current == selected.plusMonths(1)) select(selected)
             delay(calendar.untilTomorrowMillis().coerceAtLeast(1L))
         }
     }
 
     fun open() {
         sessionJob?.cancel()
-        clearCategories()
+        window.clear()
+        warmCategories(null)
         deletion.value = null
         startup.value = Startup.Loading
         sessionJob = viewModelScope.launch {
@@ -101,13 +109,10 @@ internal class LedgerViewModel @Inject constructor(
         }
     }
 
-    private fun clearCategories() {
+    private fun warmCategories(handle: LedgerHandle?) {
         categoryJob?.cancel()
         cachedCategories.value = null
-    }
-
-    private fun warmCategories(handle: LedgerHandle) {
-        clearCategories()
+        if (handle == null) return
         categoryJob = viewModelScope.launch {
             // 预热失败仅丢弃缓存，录入页仍独立订阅并处理读取错误。
             categories.enabled(handle)
@@ -124,11 +129,11 @@ internal class LedgerViewModel @Inject constructor(
             select(selected)
             when (val event = handle.events.firstOrNull()) {
                 is LedgerSessionEvent.Replaced -> {
-                    monthJob?.cancel()
-                    feed.value = null
+                    window.clear()
                     notice.value = null
                     deletion.value = null
-                    selected = YearMonth.from(calendar.today())
+                    today.value = calendar.today()
+                    selected = YearMonth.from(today.value)
                     sessionEpoch++
                     handle = event.newHandle
                 }
@@ -146,9 +151,8 @@ internal class LedgerViewModel @Inject constructor(
     fun fault(handle: LedgerHandle, error: AppError) {
         val ready = startup.value as? Startup.Ready ?: return
         if (handle !== ready.handle || handle.isReplaced) return
-        clearCategories()
-        monthJob?.cancel()
-        feed.value = null
+        warmCategories(null)
+        window.clear()
         startup.value = Startup.Loading
         viewModelScope.launch {
             access.close(handle)
@@ -156,16 +160,53 @@ internal class LedgerViewModel @Inject constructor(
         }
     }
 
-    fun select(month: YearMonth) {
-        val handle = (startup.value as? Startup.Ready)?.handle ?: return
-        if (!calendar.canBrowse(month)) return
-        selected = month
-        monthJob?.cancel()
-        monthJob = viewModelScope.launch {
-            coroutineScope {
-                feed.value = MonthFeed(month, observe(handle, month), this)
-                awaitCancellation()
+    fun select(month: YearMonth) = window.move(month, select = true)
+
+    fun preload(month: YearMonth) = window.move(month, select = false)
+
+    fun retry(month: YearMonth) = window.retry(month)
+
+    private inner class MonthWindow {
+        val snapshot = MutableStateFlow<Map<YearMonth, MonthFeed>>(emptyMap())
+
+        fun move(month: YearMonth, select: Boolean) {
+            val handle = (startup.value as? Startup.Ready)?.handle ?: return
+            if (!calendar.canBrowse(month)) return
+            if (select) selected = month
+            val months = listOf(month.minusMonths(1), month, month.plusMonths(1))
+                .filter(calendar::canBrowse)
+            val old = snapshot.value
+            old.forEach { (key, value) -> if (key !in months) value.cancel() }
+            val next = buildMap {
+                for (key in months) {
+                    put(key, old[key] ?: MonthFeed(key, observe(handle, key), viewModelScope))
+                }
             }
+            publish(next, month)
+        }
+
+        fun retry(month: YearMonth) {
+            val handle = (startup.value as? Startup.Ready)?.handle ?: return
+            val old = snapshot.value
+            old[month]?.cancel() ?: return
+            val replacement = MonthFeed(month, observe(handle, month), viewModelScope)
+            val next = buildMap {
+                putAll(old)
+                put(month, replacement)
+            }
+            publish(next, feed.value?.month ?: month)
+        }
+
+        fun clear() {
+            snapshot.value.values.forEach(MonthFeed::cancel)
+            publish(emptyMap(), selected)
+        }
+
+        // 主线程内同步发布同一份快照，不在两次赋值之间挂起。
+        private fun publish(next: Map<YearMonth, MonthFeed>, month: YearMonth) {
+            snapshot.value = next
+            // 远月预热期间选中月可能已出窗，临时展示目标月，不改写 selected。
+            feed.value = next[selected] ?: next[month]
         }
     }
 

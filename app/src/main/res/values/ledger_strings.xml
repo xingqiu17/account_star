@@ -8,6 +8,9 @@
     <string name="month_short">%1$d月</string>
     <string name="year">%1$d年</string>
     <string name="back_month">回到本月</string>
+    <string name="month_pull_up">继续上拉切换至 %1$s</string>
+    <string name="month_pull_down">继续下拉切换至 %1$s</string>
+    <string name="month_pull_release">松手切换至 %1$s</string>
     <string name="prev_year">上一年</string>
     <string name="next_year">下一年</string>
     <string name="month_expense">本月支出（元）</string>

@@ -42,7 +42,11 @@ import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 
-internal class LedgerRowActions(val edit: (Long) -> Unit, val remove: (Long) -> Unit)
+internal class LedgerRowActions(
+    val edit: (Long) -> Unit,
+    val remove: (Long) -> Unit,
+    val pager: LedgerMonthPager? = null
+)
 
 @Composable
 internal fun DeletionNotice(model: LedgerViewModel) {
@@ -104,11 +108,14 @@ internal fun InteractiveRow(
     val action = if (anchor == null) {
         Modifier.clickable { edit(id) }
     } else {
+        LaunchedEffect(anchor.dismissToken) {
+            if (popup != null) dismiss()
+        }
         press.observer.combinedClickable(
-            onClick = { edit(id) },
+            onClick = { if (!anchor.rowBlocked) edit(id) },
             onLongClickLabel = stringResource(R.string.delete_entry),
             onLongClick = {
-                popup = anchor.provider(press.touch)
+                if (!anchor.rowBlocked) popup = anchor.provider(press.touch)
                 press.touch = null
             },
             hapticFeedbackEnabled = false

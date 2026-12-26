@@ -17,6 +17,16 @@ class DeleteAnchorTest {
         calculatePosition(bounds, IntSize(400, 500), LayoutDirection.Ltr, IntSize(80, height))
 
     @Test
+    fun dismissKeepsViewportForNextLongPressWithoutRelayout() {
+        val viewport = anchor.viewport
+        anchor.dismiss()
+        anchor.dismiss()
+        assertEquals(2, anchor.dismissToken)
+        assertEquals(viewport, anchor.viewport)
+        assertEquals(IntOffset(232, 178), anchor.provider(IntOffset(320, 240)).position())
+    }
+
+    @Test
     fun eachPopupKeepsItsWindowTouch() {
         val first = anchor.provider(IntOffset(120, 240))
         val second = anchor.provider(IntOffset(190, 280))

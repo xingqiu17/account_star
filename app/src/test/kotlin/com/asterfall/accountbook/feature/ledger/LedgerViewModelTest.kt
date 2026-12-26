@@ -25,12 +25,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneOffset
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
@@ -43,7 +46,9 @@ import org.junit.Test
 class LedgerViewModelTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-31T16:00:00Z"), ZoneOffset.UTC)
     private val events = MutableSharedFlow<LedgerSessionEvent>(replay = 1)
-    private val requests = mutableListOf<MutableSharedFlow<LedgerTotals>>()
+    private val january = YearMonth.of(2027, 1)
+    private val december = january.minusMonths(1)
+    private val requests = mutableMapOf<YearMonth, MutableSharedFlow<LedgerTotals>>()
     private interface TestStore :
         LedgerAccess,
         TransactionRepository,
@@ -84,7 +89,7 @@ class LedgerViewModelTest {
             emptyFlow<PagingData<Transaction>>()
         override fun names(handle: LedgerHandle, categoryId: Long) = emptyFlow<List<String>>()
         override fun monthly(handle: LedgerHandle, range: MonthRange) =
-            MutableSharedFlow<LedgerTotals>(replay = 1).also { requests.add(it) }
+            MutableSharedFlow<LedgerTotals>(replay = 1).also { requests[range.month] = it }
 
         override fun daily(handle: LedgerHandle, range: MonthRange) =
             flowOf(emptyMap<LocalDate, LedgerTotals>())
@@ -116,13 +121,106 @@ class LedgerViewModelTest {
         }
     }
 
+    private fun withModel(
+        source: Clock = clock,
+        check: TestCoroutineScheduler.(LedgerViewModel) -> Unit
+    ) {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val model = LedgerViewModel(
+                FakeCategories(),
+                store,
+                ObserveMonthlyLedgerUseCase(store, store),
+                LedgerCalendar(source),
+                DeleteTransactionUseCase(store)
+            )
+            dispatcher.scheduler.runCurrent()
+            dispatcher.scheduler.check(model)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
-    fun monthSwipeRequiresDistanceAndHorizontalDominance() {
-        assertEquals(1, horizontalSwipeDirection(-80f, 20f, 60f))
-        assertEquals(-1, horizontalSwipeDirection(60f, -10f, 60f))
-        assertEquals(0, horizontalSwipeDirection(59f, 0f, 60f))
-        assertEquals(0, horizontalSwipeDirection(-60f, 40f, 60f))
-        assertEquals(0, horizontalSwipeDirection(70f, -100f, 60f))
+    fun preloadPreservesSelectionAndSelectReusesOverlapAndTrimsEdges() = withModel { model ->
+        val initial = model.feeds.value
+        assertEquals(setOf(december, january), initial.keys)
+        model.preload(december)
+        assertSame(initial[january], model.feed.value)
+        val october = YearMonth.of(2026, 10)
+        model.preload(october)
+        runCurrent()
+        val warm = model.feeds.value
+        val expected = setOf(october.minusMonths(1), october, october.plusMonths(1))
+        assertEquals(expected, warm.keys)
+        assertEquals(3, requests.values.sumOf { it.subscriptionCount.value })
+        assertEquals(0, requests.getValue(january).subscriptionCount.value)
+        assertSame(warm.getValue(october), model.feed.value)
+        model.saved(january)
+        assertNull(model.notice.value)
+        model.retry(october.plusMonths(1))
+        assertSame(warm.getValue(october), model.feed.value)
+        model.select(october)
+        model.saved(january)
+        assertEquals(january, model.notice.value)
+        assertSame(warm.getValue(october), model.feed.value)
+        assertEquals(expected, model.feeds.value.keys)
+        model.select(october.plusMonths(1))
+        assertSame(warm[october], model.feeds.value[october])
+        assertEquals(setOf(december, january), initial.keys)
+        model.select(YearMonth.of(2000, 1))
+        model.preload(YearMonth.of(1999, 12))
+        model.select(january.plusMonths(1))
+        assertEquals(setOf(YearMonth.of(2000, 1), YearMonth.of(2000, 2)), model.feeds.value.keys)
+    }
+
+    @Test
+    fun retryReplacesOnlyRequestedMonthAndOpenCancelsAll() = withModel { model ->
+        val initial = model.feeds.value
+        val stale = requests.getValue(january)
+        model.retry(december)
+        assertNotSame(initial[december], model.feeds.value[december])
+        assertSame(initial[january], model.feed.value)
+        val neighbor = model.feeds.value[december]
+        model.retry(january)
+        runCurrent()
+        assertSame(neighbor, model.feeds.value[december])
+        assertNotSame(initial[january], model.feed.value)
+        assertSame(model.feeds.value[january], model.feed.value)
+        assertEquals(0, stale.subscriptionCount.value)
+        stale.tryEmit(LedgerTotals(expenseFen = 100))
+        runCurrent()
+        assertEquals(Load.Loading, model.feed.value?.monthly?.value)
+        val beforeOpen = requests.values.toList()
+        model.open()
+        assertNull(model.feed.value)
+        assertEquals(emptyMap<YearMonth, MonthFeed>(), model.feeds.value)
+        runCurrent()
+        beforeOpen.forEach { assertEquals(0, it.subscriptionCount.value) }
+    }
+
+    @Test
+    fun beijingMidnightAddsNewNeighborWithoutChangingSelection() {
+        var now = clock.instant().minusMillis(1)
+        val source = object : Clock() {
+            override fun getZone() = ZoneOffset.UTC
+            override fun withZone(zone: java.time.ZoneId) = Clock.fixed(now, zone)
+            override fun instant() = now
+        }
+        withModel(source) { model ->
+            val selected = model.feed.value
+            assertEquals(december, selected?.month)
+            assertNull(model.feeds.value[january])
+            val follow = CoroutineScope(Dispatchers.Main).launch { model.followDate() }
+            runCurrent()
+            now = clock.instant()
+            advanceTimeBy(1)
+            runCurrent()
+            follow.cancel()
+            assertSame(selected, model.feed.value)
+            assertEquals(january, model.feeds.value[january]?.month)
+        }
     }
 
     @Test
@@ -148,7 +246,10 @@ class LedgerViewModelTest {
             }
             dispatcher.scheduler.runCurrent()
             assertEquals(emptyList<Category>(), model.enabledCategories.value)
-            val old = model.feed.value
+            model.select(december)
+            dispatcher.scheduler.runCurrent()
+            val old = model.feeds.value[january]
+            val subscriptions = requests.values.toList()
             model.saved(YearMonth.of(2026, 9))
             events.tryEmit(LedgerSessionEvent.Replaced(next))
             dispatcher.scheduler.runCurrent()
@@ -160,6 +261,9 @@ class LedgerViewModelTest {
             assertEquals(Startup.Ready(next, 1), model.startup.value)
             assertNull(model.notice.value)
             assertNotSame(old, model.feed.value)
+            assertEquals(january, model.feed.value?.month)
+            assertEquals(setOf(december, january), model.feeds.value.keys)
+            subscriptions.forEach { assertEquals(0, it.subscriptionCount.value) }
             nextErrors.tryEmit(AppError.LEDGER_CORRUPT)
             dispatcher.scheduler.runCurrent()
             assertEquals(Startup.Fault(AppError.LEDGER_CORRUPT), model.startup.value)
@@ -183,23 +287,24 @@ class LedgerViewModelTest {
                 )
             val scheduler = dispatcher.scheduler
             scheduler.runCurrent()
-            val january = YearMonth.of(2027, 1)
-            assertEquals(january, model.feed.value?.month)
-            model.select(january.minusMonths(1))
+            val stale = requests.getValue(january)
+            model.select(january.minusMonths(2))
             scheduler.runCurrent()
+            assertEquals(0, stale.subscriptionCount.value)
             model.select(january)
             scheduler.runCurrent()
             val latest = requireNotNull(model.feed.value)
             model.select(january.plusMonths(1))
-            requests.last().tryEmit(LedgerTotals(expenseFen = 300))
-            requests.first().tryEmit(LedgerTotals(expenseFen = 100))
-            requests[1].tryEmit(LedgerTotals(expenseFen = 200))
+            requests.getValue(january).tryEmit(LedgerTotals(expenseFen = 300))
+            stale.tryEmit(LedgerTotals(expenseFen = 100))
+            requests.getValue(december).tryEmit(LedgerTotals(expenseFen = 200))
             scheduler.runCurrent()
             assertSame(latest, model.feed.value)
             assertEquals(Load.Data(LedgerTotals(expenseFen = 300)), latest.monthly.value)
             events.tryEmit(LedgerSessionEvent.Fault(AppError.LEDGER_CORRUPT))
             scheduler.runCurrent()
             assertNull(model.feed.value)
+            assertEquals(emptySet<YearMonth>(), model.feeds.value.keys)
             assertEquals(Startup.Fault(AppError.LEDGER_CORRUPT), model.startup.value)
         } finally {
             Dispatchers.resetMain()

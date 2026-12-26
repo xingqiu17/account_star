@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -31,6 +32,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -54,14 +56,12 @@ import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
-import com.asterfall.accountbook.feature.backup.CopyWarning
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.chart.ChartScreen
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlin.math.abs
 
 internal val headerColor @Composable get() = LocalAccountBookColors.current.headerStart
 internal val headerInk @Composable get() = LocalAccountBookColors.current.headerInk
@@ -83,6 +83,15 @@ internal fun LedgerScreen(
 ) {
     var page by rememberSaveable { mutableIntStateOf(R.string.ledger) }
     val holder = rememberSaveableStateHolder()
+    val current = YearMonth.from(today)
+    val pager = if (page == R.string.ledger) {
+        rememberLedgerPager(model, feed.month, current)
+    } else {
+        null
+    }
+    val jump by rememberUpdatedState<(YearMonth) -> Unit> { month ->
+        if (pager == null) model.select(month) else pager.jump(month)
+    }
     BackHandler(page != R.string.ledger) { page = R.string.ledger }
     val snackbar = remember { SnackbarHostState() }
     DeletionNotice(model)
@@ -96,7 +105,7 @@ internal fun LedgerScreen(
                 SnackbarResult.ActionPerformed
             ) {
                 page = R.string.ledger
-                model.select(month)
+                jump(month)
             }
             model.notice.value = null
         }
@@ -104,7 +113,9 @@ internal fun LedgerScreen(
     Scaffold(
         topBar = {
             if (page != R.string.settings) {
-                MonthBar(feed.month, YearMonth.from(today), page == R.string.ledger, model::select)
+                MonthBar(pager?.target ?: feed.month, current, pager != null, jump) {
+                    pager?.interrupt()
+                }
             }
         },
         bottomBar = { LedgerBottomBar(page, { page = it }, actions) },
@@ -112,36 +123,18 @@ internal fun LedgerScreen(
     ) { padding ->
         Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
             holder.SaveableStateProvider(page) {
-                if (page == R.string.settings) {
-                    settingsContent()
-                } else {
-                    if (page == R.string.chart) {
+                when {
+                    pager != null -> LedgerMonths(pager, model, today, actions)
+
+                    page == R.string.chart -> {
                         ChartScreen(actions.handle, feed.month, today, actions.search)
-                    } else {
-                        key(feed.month.toString()) {
-                            LedgerList(
-                                feed,
-                                today,
-                                LedgerRowActions(actions.entry) {
-                                    model.remove(actions.handle, it)
-                                },
-                                warning = { CopyWarning(actions.protection) },
-                                select = model::select
-                            )
-                        }
                     }
+
+                    else -> settingsContent()
                 }
             }
         }
     }
-}
-
-private const val HORIZONTAL_RATIO = 1.5f
-
-internal fun horizontalSwipeDirection(dx: Float, dy: Float, threshold: Float): Int = when {
-    abs(dx) < threshold || abs(dx) <= abs(dy) * HORIZONTAL_RATIO -> 0
-    dx < 0 -> 1
-    else -> -1
 }
 
 @Composable
@@ -150,12 +143,14 @@ internal fun LedgerList(
     today: LocalDate,
     actions: LedgerRowActions,
     warning: @Composable () -> Unit,
-    select: (YearMonth) -> Unit
+    retry: () -> Unit
 ) {
-    val retry = { select(feed.month) }
     val current = YearMonth.from(today)
-    val listState = rememberLazyListState()
+    // 远距离跳页可能直接销毁旧页，重新入窗时不复用其保存的底部位置。
+    val listState = key(feed) { rememberLazyListState() }
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
+    val gesture = rememberMonthGesture(feed.month, current, listState, pages, actions.pager)
+    val anchor = rememberPageAnchor(feed, actions, listState, gesture)
     val summary by feed.monthly.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
     val grouped = rememberGroupedRows(pages)
@@ -164,12 +159,10 @@ internal fun LedgerList(
     val compact = width - 40.dp < 300.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    val anchor = remember(feed, density) {
-        with(density) { DeleteAnchor(8.dp.roundToPx(), 12.dp.roundToPx(), actions.remove) }
-    }
+    MonthPullHint(feed.month, gesture)
     LazyColumn(
         Modifier.fillMaxSize().onGloballyPositioned { anchor.viewport = it.boundsInWindow() }
-            .pullMonth(feed.month, current, listState, pages, select),
+            .pullMonth(gesture, actions.pager),
         state = listState,
         overscrollEffect = null
     ) {
@@ -205,6 +198,37 @@ internal fun LedgerList(
         if (append is LoadState.Error) item { Retry(R.string.more_error, pages::retry) }
         if (append is LoadState.Loading) item { Loading() }
     }
+}
+
+@Composable
+private fun rememberPageAnchor(
+    feed: MonthFeed,
+    actions: LedgerRowActions,
+    listState: LazyListState,
+    gesture: MonthGesture
+): DeleteAnchor {
+    val pager = actions.pager
+    val busy = pager?.busy == true
+    val offscreen = pager != null && !busy && monthAtPage(pager.state.settledPage) != feed.month
+    val reset = pager?.resetToken(feed.month) ?: 0
+    var consumed by remember(listState) { mutableIntStateOf(0) }
+    LaunchedEffect(listState, reset, busy, offscreen) {
+        if (!busy && (offscreen || reset != consumed)) {
+            listState.scrollToItem(0)
+            consumed = reset
+        }
+    }
+    val pulling by remember(gesture) { derivedStateOf { gesture.distance != 0f } }
+    val density = LocalDensity.current
+    val anchor = remember(feed, density) {
+        with(density) { DeleteAnchor(8.dp.roundToPx(), 12.dp.roundToPx(), pager, actions.remove) }
+    }
+    // 只通知浮窗关闭，保留上次布局测得的窗口坐标。
+    val dismiss = busy || pulling || offscreen
+    LaunchedEffect(anchor, dismiss) {
+        if (dismiss) anchor.dismiss()
+    }
+    return anchor
 }
 
 private fun Load<Map<LocalDate, LedgerTotals>>.forDate(date: LocalDate): Load<LedgerTotals?> =
@@ -265,7 +289,8 @@ private fun MonthBar(
     month: YearMonth,
     current: YearMonth,
     ledger: Boolean,
-    select: (YearMonth) -> Unit
+    select: (YearMonth) -> Unit,
+    onOpen: () -> Unit
 ) {
     var show by remember { mutableStateOf(false) }
     val base = Modifier.fillMaxWidth().background(headerColor)
@@ -275,7 +300,10 @@ private fun MonthBar(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(onClick = { show = true }) {
+        TextButton(onClick = {
+            onOpen()
+            show = true
+        }) {
             Text(
                 stringResource(R.string.month_label, month.year, month.monthValue),
                 style = MaterialTheme.typography.titleMedium.tabularNumbers(),

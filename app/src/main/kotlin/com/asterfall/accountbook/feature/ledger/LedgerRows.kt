@@ -271,9 +271,17 @@ private fun DailyAmount(label: Int, fen: Long) {
 internal class DeleteAnchor(
     private val margin: Int,
     private val gap: Int,
+    private val pager: LedgerMonthPager? = null,
     val remove: (Long) -> Unit
 ) {
     var viewport = Rect.Zero
+    var dismissToken by mutableIntStateOf(0)
+        private set
+    val rowBlocked get() = pager?.tapBlocked == true || pager?.transition != null
+
+    fun dismiss() {
+        dismissToken++
+    }
 
     fun provider(touch: IntOffset?) = object : PopupPositionProvider {
         override fun calculatePosition(

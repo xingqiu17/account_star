@@ -1,48 +1,63 @@
 package com.asterfall.accountbook.feature.ledger
 
-import android.os.SystemClock
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
+import com.asterfall.accountbook.R
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import java.time.YearMonth
 import kotlin.math.abs
 
 @Composable
-internal fun Modifier.pullMonth(
+internal fun rememberMonthGesture(
     month: YearMonth,
     current: YearMonth,
     list: LazyListState,
     pages: LazyPagingItems<*>,
-    select: (YearMonth) -> Unit
-): Modifier {
-    val threshold = with(LocalDensity.current) { 96.dp.toPx() }
-    val onSelect by rememberUpdatedState(select)
-    val gesture = remember(month, current, list, pages, threshold) {
-        MonthGesture(MonthTouch(LedgerPullSwitch(month, current, threshold)), { onSelect(it) }) {
+    pager: LedgerMonthPager?
+): MonthGesture {
+    val threshold = with(LocalDensity.current) { PULL_THRESHOLD.toPx() }
+    return remember(month, current, list, pages, threshold, pager) {
+        MonthGesture(LedgerPullSwitch(month, current, threshold), { pager?.busy != false }) {
             val loads = pages.loadState
             PullEdges(
                 atTop = !list.canScrollBackward,
@@ -54,90 +69,201 @@ internal fun Modifier.pullMonth(
             )
         }
     }
-    val raw = gesture.raw
-    val offset by animateFloatAsState(
-        targetValue = threshold / 2 * raw / (threshold + abs(raw)),
-        animationSpec = if (raw == 0f) spring() else snap(),
-        label = "monthPull"
-    )
-    return clipToBounds().trackTouch(gesture, month).nestedScroll(gesture)
-        .graphicsLayer { translationY = offset }
 }
 
-private fun Modifier.trackTouch(gesture: MonthGesture, month: YearMonth): Modifier =
-    pointerInput(gesture) {
-        val thresholdX = 72.dp.toPx()
-        awaitEachGesture {
-            val down = awaitFirstDown(false, PointerEventPass.Initial)
-            if (down.type != PointerType.Touch || currentEvent.changes.size != 1) {
-                return@awaitEachGesture
-            }
-            val slop = viewConfiguration.touchSlop
-            gesture.touch.begin()
-            try {
-                do {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.singleOrNull() ?: return@awaitEachGesture
-                    if (change.id != down.id || change.isConsumed) return@awaitEachGesture
-                    val delta = change.position - down.position
-                    val horizontal = gesture.touch.move(delta.x, delta.y, slop)
-                    if (horizontal) change.consume()
-                    if (!change.pressed) {
-                        val direction = if (horizontal) {
-                            horizontalSwipeDirection(delta.x, delta.y, thresholdX)
-                        } else {
-                            0
-                        }
-                        gesture.release(month, direction)
-                    }
-                } while (change.pressed)
-            } finally {
-                gesture.cancel()
+@Composable
+private fun pullLabel(month: YearMonth, down: Boolean): String {
+    val target = if (down) month.plusMonths(1) else month.minusMonths(1)
+    return if (target.year == month.year) {
+        stringResource(R.string.month_short, target.monthValue)
+    } else {
+        stringResource(R.string.month_label, target.year, target.monthValue)
+    }
+}
+
+@Composable
+internal fun MonthPullHint(month: YearMonth, gesture: MonthGesture) {
+    val raw = gesture.distance
+    if (raw == 0f) return
+    val down = raw > 0f
+    val ready = abs(raw) >= with(LocalDensity.current) { PULL_THRESHOLD.toPx() }
+    val message = when {
+        ready -> R.string.month_pull_release
+        down -> R.string.month_pull_down
+        else -> R.string.month_pull_up
+    }
+    val colors = MaterialTheme.colorScheme
+    val ink = when {
+        down -> headerInk.copy(alpha = if (ready) 1f else 0.72f)
+        ready -> colors.primary
+        else -> colors.onSurfaceVariant
+    }
+    val alignment = if (down) Alignment.TopCenter else Alignment.BottomCenter
+    val background = if (down) headerColor else colors.background
+    Box(Modifier.fillMaxSize(), contentAlignment = alignment) {
+        Box(Modifier.fillMaxWidth().height(80.dp).background(background), alignment) {
+            Box(Modifier.height(50.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(message, pullLabel(month, down)),
+                    color = ink,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = if (ready) FontWeight.Bold else FontWeight.Normal
+                )
             }
         }
     }
+}
 
-private class MonthGesture(
-    val touch: MonthTouch,
-    private val select: (YearMonth) -> Unit,
+internal fun canPushMonth(size: IntSize?, disabled: Boolean): Boolean =
+    !disabled && size != null && size.width > 0 && size.height > 0
+
+@Composable
+internal fun Modifier.pullMonth(gesture: MonthGesture, pager: LedgerMonthPager?): Modifier {
+    if (pager == null) return this
+    val disabled = rememberMotionDisabled()
+    val layer = rememberGraphicsLayer()
+    val density = LocalDensity.current
+    val threshold = with(density) { PULL_THRESHOLD.toPx() }
+    val maxShift = with(density) { 80.dp.toPx() }
+    fun shift(raw: Float) = maxShift * raw / (threshold * 0.6f + abs(raw))
+    val raw = gesture.distance
+    val displacement = shift(raw)
+    val offset by animateFloatAsState(
+        targetValue = displacement,
+        animationSpec = if (raw == 0f && !disabled && !pager.busy) spring() else snap(),
+        label = "monthPull"
+    )
+    return clipToBounds().trackTouch(gesture, pager.busy, disabled) { target, distance ->
+        val transition = gesture.snapshot?.takeIf { canPushMonth(it.size, disabled) }?.let {
+            VerticalTransition(target, shift(distance), it)
+        }
+        pager.jump(target, transition)
+    }.nestedScroll(gesture).graphicsLayer {
+        translationY = when {
+            pager.busy -> 0f
+            raw != 0f -> displacement
+            else -> offset
+        }
+    }.background(MaterialTheme.colorScheme.background)
+        .recordPull(gesture, layer, disabled)
+}
+
+// 仅主动过拉时录制，位移在层外；抬手后不再改写离场帧。
+private fun Modifier.recordPull(
+    gesture: MonthGesture,
+    layer: GraphicsLayer,
+    disabled: Boolean
+): Modifier {
+    if (disabled || gesture.distance == 0f) return this
+    return drawWithContent {
+        if (gesture.recording && !size.isEmpty()) {
+            layer.record { this@drawWithContent.drawContent() }
+            gesture.snapshot = layer
+            drawLayer(layer)
+        } else {
+            drawContent()
+        }
+    }
+}
+
+private fun Modifier.trackTouch(
+    gesture: MonthGesture,
+    blocked: Boolean,
+    disabled: Boolean,
+    switch: (YearMonth, Float) -> Unit
+): Modifier = pointerInput(gesture, blocked, disabled) {
+    if (blocked) return@pointerInput
+    try {
+        awaitEachGesture {
+            val down = awaitFirstDown(false, PointerEventPass.Initial)
+            if (down.type != PointerType.Touch || currentEvent.changes.size != 1) {
+                gesture.cancel()
+                return@awaitEachGesture
+            }
+            gesture.begin()
+            do {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
+            } while (gesture.track(down.id, change, switch))
+        }
+    } finally {
+        gesture.cancel()
+    }
+}
+
+internal class MonthGesture(
+    private val pull: LedgerPullSwitch,
+    private val blocked: () -> Boolean,
     private val edges: () -> PullEdges
 ) : NestedScrollConnection {
-    var raw by mutableFloatStateOf(0f)
-        private set
+    val distance get() = pull.distance
+    var snapshot: GraphicsLayer? = null
+    private var active = false
+    private var pulled = false
+    private var pending: ((YearMonth, Float) -> Unit)? = null
+    private var upDeltaY = 0f
+    val recording get() = pending == null && distance != 0f
 
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        if (source != NestedScrollSource.UserInput || !touch.vertical) return Offset.Zero
-        val consumed = touch.retract(available.y)
-        raw = touch.distance
-        return Offset(0f, consumed)
+    fun begin() {
+        cancel()
+        active = !blocked()
     }
+
+    fun track(
+        id: PointerId,
+        change: PointerInputChange?,
+        switch: (YearMonth, Float) -> Unit
+    ): Boolean {
+        if (change == null || change.id != id || blocked()) {
+            cancel()
+        } else if (change.pressed) {
+            return true
+        } else if (change.changedToUp() && pulled) {
+            // Initial 中系统取消已被消费；真实抬手只登记，继续接收队列里的拖动。
+            upDeltaY = change.position.y - change.previousPosition.y
+            pending = switch
+        } else {
+            cancel()
+        }
+        return false
+    }
+
+    private fun accepts(source: NestedScrollSource): Boolean {
+        if (blocked()) cancel()
+        return active && source == NestedScrollSource.UserInput
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+        if (accepts(source)) Offset(0f, pull.retract(available.y)) else Offset.Zero
 
     override fun onPostScroll(
         consumed: Offset,
         available: Offset,
         source: NestedScrollSource
     ): Offset {
-        if (source != NestedScrollSource.UserInput || !touch.vertical || available.y == 0f) {
-            return Offset.Zero
-        }
-        val taken = touch.drag(available.y, edges(), SystemClock.elapsedRealtime())
-        raw = touch.distance
+        if (!accepts(source) || available.y == 0f) return Offset.Zero
+        val taken = pull.pull(available.y, edges())
+        if (taken != 0f) pulled = true
         return Offset(0f, taken)
     }
 
-    fun release(month: YearMonth, direction: Int) {
-        if (direction != 0) {
-            select(month.plusMonths(direction.toLong()))
-        } else if (touch.vertical) {
-            touch.end(edges(), SystemClock.elapsedRealtime())?.let(select)
-        }
-    }
-
     fun cancel() {
-        touch.cancel()
-        raw = 0f
+        active = false
+        pulled = false
+        pending = null
+        upDeltaY = 0f
+        snapshot = null
+        pull.reset()
     }
 
-    override suspend fun onPreFling(available: Velocity): Velocity =
-        if (touch.consumeFling()) Velocity(0f, available.y) else Velocity.Zero
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (blocked()) cancel()
+        val switch = pending ?: return Velocity.Zero
+        pending = null
+        // Scrollable 已排空 DragDelta；UP 自带的位移只允许回退，不能补足阈值。
+        pull.retract(upDeltaY)
+        val finalDistance = distance
+        pull.release(edges())?.let { switch(it, finalDistance) }
+        cancel()
+        return Velocity(0f, available.y)
+    }
 }
