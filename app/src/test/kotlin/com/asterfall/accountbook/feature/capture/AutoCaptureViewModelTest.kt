@@ -24,6 +24,10 @@ class AutoCaptureViewModelTest {
     private val scheduled = mutableListOf<Boolean>()
     private val config get() = model.config.value
     private val bank = BankCatalog.presets.first().code
+    private val access = CapturePermissionRequest.NOTIFICATION_ACCESS
+    private val receive = CapturePermissionRequest.RECEIVE_SMS
+    private val readSms = CapturePermissionRequest.READ_SMS
+    private val post = CapturePermissionRequest.POST_NOTIFICATIONS
     private val denied = CaptureStatus(false, false, false, false, false)
 
     @Before
@@ -43,17 +47,15 @@ class AutoCaptureViewModelTest {
     @Test
     fun permissionSurvivesUntilMatchingConsumption() {
         model.master(true)
-        for (option in listOf(CaptureOption.LISTENER, CaptureOption.SMS)) {
-            enable(option)
-            assertEquals(listOf(option), model.pendingPermissions.value)
-            model.consumePermission(CaptureOption.ALERT)
-            assertEquals(listOf(option), model.pendingPermissions.value)
-            model.consumePermission(option)
-            assertTrue(model.pendingPermissions.value.isEmpty())
-        }
+        enable(CaptureOption.LISTENER)
+        enable(CaptureOption.SMS)
+        model.consumePermission(post)
+        assertEquals(listOf(access, receive, readSms), model.pendingPermissions.value)
+        model.consumePermission(access)
         model.toggle(CaptureOption.ALERT, true)
         model.requestAlertPermission()
-        assertEquals(listOf(CaptureOption.ALERT), model.pendingPermissions.value)
+        model.master(false)
+        assertEquals(listOf(post), model.pendingPermissions.value)
         model.toggle(CaptureOption.ALERT, false)
         assertTrue(model.pendingPermissions.value.isEmpty())
     }
@@ -63,18 +65,15 @@ class AutoCaptureViewModelTest {
         model.master(true)
         enable(CaptureOption.SMS)
         model.requestAlertPermission()
-        assertFalse(model.beginPermissionLaunch(CaptureOption.ALERT))
-        assertTrue(model.beginPermissionLaunch(CaptureOption.SMS))
-        assertEquals(CaptureOption.SMS, model.activePermission.value)
-        assertFalse(model.beginPermissionLaunch(CaptureOption.SMS))
-        assertFalse(model.beginPermissionLaunch(CaptureOption.ALERT))
-        assertEquals(listOf(CaptureOption.SMS, CaptureOption.ALERT), model.pendingPermissions.value)
-        model.finishActivePermission()
-        assertEquals(null, model.activePermission.value)
-        assertEquals(listOf(CaptureOption.ALERT), model.pendingPermissions.value)
-        assertTrue(model.beginPermissionLaunch(CaptureOption.ALERT))
-        assertEquals(CaptureOption.ALERT, model.activePermission.value)
-        model.finishActivePermission()
+        assertFalse(model.beginPermissionLaunch(post))
+        for (permission in listOf(receive, readSms, post)) {
+            assertTrue(model.beginPermissionLaunch(permission))
+            assertEquals(permission, model.activePermission.value)
+            assertFalse(model.beginPermissionLaunch(permission))
+            assertFalse(model.beginPermissionLaunch(post))
+            model.finishActivePermission()
+            assertEquals(null, model.activePermission.value)
+        }
         assertTrue(model.pendingPermissions.value.isEmpty())
         assertEquals(null, model.activePermission.value)
     }
@@ -86,9 +85,11 @@ class AutoCaptureViewModelTest {
         model.requestAlertPermission()
         model.requestAlertPermission()
         val queue = model.pendingPermissions
-        assertEquals(listOf(CaptureOption.SMS, CaptureOption.ALERT), queue.value)
+        assertEquals(listOf(receive, readSms, post), queue.value)
         model.consumePermission(queue.value.first())
-        assertEquals(listOf(CaptureOption.ALERT), queue.value)
+        assertEquals(listOf(readSms, post), queue.value)
+        model.consumePermission(queue.value.first())
+        assertEquals(listOf(post), queue.value)
         model.consumePermission(queue.value.first())
         assertTrue(queue.value.isEmpty())
     }
@@ -102,9 +103,27 @@ class AutoCaptureViewModelTest {
         model.requestAlertPermission()
         model.request(CaptureOption.SMS, false)
         val queue = model.pendingPermissions
-        assertEquals(listOf(CaptureOption.LISTENER, CaptureOption.ALERT), queue.value)
+        assertEquals(listOf(access, post), queue.value)
         model.toggle(CaptureOption.ALERT, false)
-        assertEquals(listOf(CaptureOption.LISTENER), queue.value)
+        assertEquals(listOf(access), queue.value)
+    }
+
+    @Test
+    fun onlyMissingSmsPermissionsAreRequested() {
+        for (sms in listOf(false, true)) {
+            for (read in listOf(false, true)) {
+                val status = denied.copy(sms = sms, readSms = read)
+                model = AutoCaptureViewModel(Settings(), {}, { status }, {})
+                model.refreshStatus(false)
+                model.master(true)
+                enable(CaptureOption.SMS)
+                model.bank(bank, true)
+                val expected =
+                    listOfNotNull(receive.takeUnless { sms }, readSms.takeUnless { read })
+                assertEquals(expected, model.pendingPermissions.value)
+                assertEquals(sms, status.ready(config))
+            }
+        }
     }
 
     @Test
@@ -276,32 +295,29 @@ class AutoCaptureViewModelTest {
     fun messageTimeSeparatesEqualPaymentsAndRejectsHistoryWithoutFallback() {
         val last = PostedMessage("测试", 100_000)
         val messages = listOf(last.copy(time = 1), last, PostedMessage(" ", 100_001))
-        fun read(time: Long) = postedMessage(time, messages, listOf("摘要", "正文"), null)
-        assertEquals(last, read(160_000))
-        assertEquals(last.key, read(100_001)?.key)
-        assertFalse(last.key == last.copy(time = 100_001).key)
-        assertFalse(last.key == last.copy(body = "测试二").key)
-        assertEquals(null, read(160_001))
-        assertEquals(null, read(39_999))
+        fun read(time: Long) = messagesSince(messages.reversed(), time) { error("摘要") }
+        assertEquals(listOf(last.copy(time = 1), last), read(1))
+        assertEquals(listOf(last), read(100_000))
+        assertTrue(read(100_001).isEmpty())
     }
 
     @Test
     fun standalonePaymentTitleKeepsEmptyBodyButSmsHistoryCannotFallBack() {
         val title = "支付成功12.00元"
-        val payment = postedMessage(100_000, emptyList(), listOf(null, ""), null, title)
+        val payment = postedMessage(100_000, listOf(null, ""), null, title)
         assertEquals(PostedMessage("", 100_000), payment)
         val history = listOf(PostedMessage("历史", 1))
-        assertEquals(null, postedMessage(100_000, history, listOf(null, title), null))
+        assertTrue(messagesSince(history, 100_000) { payment }.isEmpty())
     }
 
     @Test
     fun bodyFallsBackInOrderSkippingEmptyLines() {
         fun read(big: String?, text: String?) =
-            postedMessage(123, emptyList(), listOf(big, text), arrayOf("一", "二", " "))
+            postedMessage(123, listOf(big, text), arrayOf("一", "二", " "))
         assertEquals("长", read("长", "短")?.body)
         assertEquals("短", read(" ", "短")?.body)
         assertEquals(PostedMessage("二", 123), read(null, null))
-        assertEquals(null, postedMessage(123, emptyList(), listOf(null, ""), null))
+        assertEquals(null, postedMessage(123, listOf(null, ""), null))
     }
 
     @Test

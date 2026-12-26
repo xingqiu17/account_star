@@ -8,6 +8,43 @@ import org.junit.Test
 
 class AutoCaptureStoreTest {
     @Test
+    fun v6AddsOnlyLocalDigestAndExplicitWatermarkColumns() {
+        val sql = mutableListOf<String>()
+        CaptureStoreV6.migrateFromV5 { sql += it }
+        assertEquals(7, sql.size)
+        assertTrue(sql.first().startsWith("CREATE TABLE capture_seen(signal_hash TEXT PRIMARY KEY"))
+        assertTrue(sql.last().startsWith("CREATE TABLE capture_watermark"))
+        val columns = listOf(
+            "ledger_epoch",
+            "config_generation",
+            "last_sms_id",
+            "sms_toggle_gen",
+            "sms_since",
+            "wechat_since",
+            "alipay_since",
+            "bank_app_since",
+            "bank_sms_notif_since"
+        )
+        assertTrue(columns.all { it in sql.last() })
+        assertFalse("json" in sql.last())
+    }
+
+    @Test
+    fun replacementClearsProgressWhileAppendOnlyRekeysRows() {
+        val clear = mutableListOf<String>()
+        val advance = mutableListOf<String>()
+        CaptureStoreV6.clear { clear += it }
+        CaptureStoreV6.advance { advance += it }
+        for (table in listOf("capture_records", "capture_seen", "capture_watermark")) {
+            assertTrue("DELETE FROM $table" in clear)
+            assertTrue("UPDATE $table SET ledger_epoch=? WHERE ledger_epoch=?" in advance)
+        }
+        assertTrue("DELETE FROM capture_sms_claims" in clear)
+        assertEquals(4, advance.size)
+        assertEquals("UPDATE capture_meta SET pending_clear=0 WHERE id=1", clear.last())
+    }
+
+    @Test
     fun v4ToV5OnlyAddsNullableColumnsWithoutReplacingRecordsOrFingerprints() {
         val statements = mutableListOf<String>()
         CaptureStoreV5.migrateFromV4 { statements += it }

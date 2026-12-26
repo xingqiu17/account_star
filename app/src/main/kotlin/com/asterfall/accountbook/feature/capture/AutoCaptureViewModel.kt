@@ -21,24 +21,31 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal enum class CapturePermissionRequest {
+    NOTIFICATION_ACCESS,
+    RECEIVE_SMS,
+    READ_SMS,
+    POST_NOTIFICATIONS
+}
+
 internal class CapturePermissionQueue {
-    private val pending = MutableStateFlow<List<CaptureOption>>(emptyList())
-    private val active = MutableStateFlow<CaptureOption?>(null)
+    private val pending = MutableStateFlow<List<CapturePermissionRequest>>(emptyList())
+    private val active = MutableStateFlow<CapturePermissionRequest?>(null)
     val pendingPermissions = pending.asStateFlow()
     val activePermission = active.asStateFlow()
 
     @Synchronized
-    fun enqueuePermission(option: CaptureOption) {
+    fun enqueuePermission(option: CapturePermissionRequest) {
         pending.update { if (option in it) it else it + option }
     }
 
     @Synchronized
-    fun consumePermission(option: CaptureOption) {
+    fun consumePermission(option: CapturePermissionRequest) {
         pending.update { if (it.firstOrNull() == option) it.drop(1) else it - option }
     }
 
     @Synchronized
-    fun beginPermissionLaunch(option: CaptureOption): Boolean =
+    fun beginPermissionLaunch(option: CapturePermissionRequest): Boolean =
         pending.value.firstOrNull() == option && active.compareAndSet(null, option)
 
     @Synchronized
@@ -50,10 +57,20 @@ internal class CapturePermissionQueue {
     }
 }
 
-internal fun AutoCaptureViewModel.beginPermissionLaunch(option: CaptureOption): Boolean =
+private fun CapturePermissionQueue.smsPermissions(enabled: Boolean, status: CaptureStatus?) {
+    val receive = CapturePermissionRequest.RECEIVE_SMS
+    val read = CapturePermissionRequest.READ_SMS
+    if (enabled && status?.sms != true) enqueuePermission(receive) else consumePermission(receive)
+    if (enabled && status?.readSms != true) enqueuePermission(read) else consumePermission(read)
+}
+
+internal fun AutoCaptureViewModel.beginPermissionLaunch(option: CapturePermissionRequest): Boolean =
     permissions.beginPermissionLaunch(option)
 
 internal fun AutoCaptureViewModel.finishActivePermission() = permissions.finishActivePermission()
+
+internal fun AutoCaptureViewModel.consumePermission(option: CapturePermissionRequest) =
+    permissions.consumePermission(option)
 
 internal fun AutoCaptureViewModel.retryReconnect() = refreshStatus(reconnect = true)
 
@@ -64,7 +81,8 @@ internal class AutoCaptureViewModel(
     private val settings: AutoCaptureSettingsRepository,
     private val sync: (AutoCaptureConfig) -> Unit,
     private val readStatus: suspend () -> CaptureStatus,
-    private val reconnectListener: suspend () -> Unit
+    private val reconnectListener: suspend () -> Unit,
+    private val syncSources: suspend () -> Unit = {}
 ) : ViewModel() {
     constructor(settings: AutoCaptureSettingsRepository, sync: (AutoCaptureConfig) -> Unit) :
         this(settings, sync, { error("Status reader required") }, {})
@@ -75,13 +93,23 @@ internal class AutoCaptureViewModel(
             settings,
             { CaptureKeepAlive.sync(context, it) },
             { withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) } },
-            { withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context) } }
+            { withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context) } },
+            { withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) } }
         )
 
     private var refreshToken = 0L
     private val latest = MutableStateFlow<CaptureStatus?>(null)
     private val attempts = MutableStateFlow(0)
     val status = latest.asStateFlow()
+
+    fun permissionResult(granted: Boolean) {
+        if (granted && activePermission.value == CapturePermissionRequest.READ_SMS) {
+            viewModelScope.launch { syncSources() }
+        }
+        finishActivePermission()
+        refreshStatus(reconnect = false)
+    }
+
     val attempt = attempts.asStateFlow()
 
     fun refreshStatus(reconnect: Boolean) {
@@ -92,7 +120,11 @@ internal class AutoCaptureViewModel(
         }
         viewModelScope.launch {
             val result = readStatus()
-            if (token == refreshToken) latest.value = result
+            if (token == refreshToken) {
+                val justGranted = result.readSms && latest.value?.readSms != true
+                latest.value = result
+                if (justGranted) syncSources()
+            }
         }
     }
 
@@ -109,11 +141,7 @@ internal class AutoCaptureViewModel(
     val activePermission = permissions.activePermission
 
     fun requestAlertPermission() {
-        permissions.enqueuePermission(CaptureOption.ALERT)
-    }
-
-    fun consumePermission(option: CaptureOption) {
-        permissions.consumePermission(option)
+        permissions.enqueuePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
     }
 
     private fun update(
@@ -124,6 +152,7 @@ internal class AutoCaptureViewModel(
             writes.withLock {
                 failed.value = try {
                     settings.change()
+                    syncSources()
                     if (syncKeepAlive) sync(settings.currentConfig())
                     false
                 } catch (_: IOException) {
@@ -150,13 +179,18 @@ internal class AutoCaptureViewModel(
 
     private fun source(option: CaptureOption, value: Boolean) =
         update(syncKeepAlive = option == CaptureOption.LISTENER) {
-            if (value && !currentConfig().masterEnabled) return@update
+            if (value && !strictConfig().masterEnabled) return@update
             when (option) {
                 CaptureOption.LISTENER -> setNotificationListenerEnabled(value)
                 CaptureOption.SMS -> setBankSmsEnabled(value)
                 else -> error("Not a capture source")
             }
-            if (value) permissions.enqueuePermission(option) else consumePermission(option)
+            if (option == CaptureOption.SMS) {
+                permissions.smsPermissions(value, latest.value)
+            } else {
+                val request = CapturePermissionRequest.NOTIFICATION_ACCESS
+                if (value) permissions.enqueuePermission(request) else consumePermission(request)
+            }
         }
 
     fun toggle(option: CaptureOption, value: Boolean) = update(
@@ -172,7 +206,10 @@ internal class AutoCaptureViewModel(
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }
-        if (option == CaptureOption.ALERT && !value) consumePermission(option)
+        if (option == CaptureOption.MASTER && !value) permissions.smsPermissions(false, null)
+        if (option == CaptureOption.ALERT && !value) {
+            consumePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
+        }
     }
 
     fun bank(code: String, checked: Boolean) {

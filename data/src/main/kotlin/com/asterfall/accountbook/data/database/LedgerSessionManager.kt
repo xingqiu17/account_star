@@ -60,7 +60,7 @@ class LedgerSessionManager internal constructor(
         AutoCaptureStore(context, File(directory, "auto_capture.db"))
     }
     private val gate = Mutex()
-    private val opener by lazy { LedgerOpener(context, store) }
+    private val opener by lazy { LedgerOpener(context, store) { captureStore } }
 
     @Volatile private var active: LedgerSession? = null
     internal var changed: (String, Long) -> Unit = { _, _ -> }
@@ -95,6 +95,7 @@ class LedgerSessionManager internal constructor(
     // 仅在 exclusive 内调用。预开独立连接，避免提交后开库失败或旧句柄撤销新连接。
     internal suspend fun replaceLocked(
         session: LedgerSession,
+        onCommitted: () -> Unit,
         install: (SupportSQLiteDatabase) -> Unit
     ) {
         check(active === session && gate.isLocked)
@@ -108,9 +109,9 @@ class LedgerSessionManager internal constructor(
                     session.guard.checkActive()
                     caller.ensureActive()
                 }
+                onCommitted()
                 active = next
                 session.replacement.value = RoomHandle(next)
-                captureStore.afterReplacement()
             }
         } finally {
             val retired = if (active === next) session else next
@@ -137,9 +138,7 @@ class LedgerSessionManager internal constructor(
 
                     is OpenPlan.Existing -> publish(plan.id, plan.pending)
 
-                    is OpenPlan.Switching -> opener.finish(plan).also {
-                        captureStore.afterReplacement()
-                    }
+                    is OpenPlan.Switching -> opener.finish(plan)
                 }.also { active = it }
             } catch (failure: IOException) {
                 throw LedgerFault(LedgerProblem.UNAVAILABLE, failure)

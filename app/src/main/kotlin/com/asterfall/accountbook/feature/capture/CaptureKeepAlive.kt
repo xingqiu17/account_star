@@ -22,7 +22,7 @@ private const val DELAYED = "CaptureKeepAliveDelayed"
 private const val INTERVAL_MINUTES = 15L
 private const val DELAY_SECONDS = 5L
 
-private val Context.backgroundAllowed
+internal val Context.backgroundAllowed
     get() = (applicationContext as? CopyWorkHost)?.backgroundCopies == true
 
 private fun rebindIfGranted(context: Context): Boolean {
@@ -46,8 +46,9 @@ class CaptureRebindWorker(context: Context, parameters: WorkerParameters) :
         val config = context.captureDependencies().settings().currentConfig()
         if (!config.shouldKeepAlive) {
             WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
-        } else if (!BillNotificationListenerService.connected.value) {
-            rebindIfGranted(context)
+        } else {
+            if (!BillNotificationListenerService.connected.value) rebindIfGranted(context)
+            context.catchUp()
         }
         return Result.success()
     }
@@ -55,6 +56,7 @@ class CaptureRebindWorker(context: Context, parameters: WorkerParameters) :
 
 internal object CaptureKeepAlive {
     suspend fun reconnect(context: Context, onEnable: Boolean = false) {
+        if (!context.backgroundAllowed) return
         val config = context.captureDependencies().settings().currentConfig()
         // 开启监听时，保活分支由 sync 负责重绑。
         if (onEnable && config.shouldKeepAlive) return

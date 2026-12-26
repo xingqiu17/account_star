@@ -2,11 +2,15 @@ package com.asterfall.accountbook.data.database
 
 import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
+import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
 import com.asterfall.accountbook.domain.rule.CaptureMappingRules
 import com.asterfall.accountbook.domain.rule.NameRules
 import com.asterfall.accountbook.domain.rule.SystemCategories
@@ -47,7 +51,8 @@ internal data class CaptureRecord(
     val createdAt: Long,
     val editToken: String,
     val state: CaptureState = CaptureState.COMMITTED,
-    val pendingUpgrade: PendingUpgrade? = null
+    val pendingUpgrade: PendingUpgrade? = null,
+    val pendingClaim: SmsClaim? = null
 ) {
     val eventId get() = candidate.captureEventId
 
@@ -56,7 +61,8 @@ internal data class CaptureRecord(
         row.updatedAt == savedUpdatedAt && row.amountFen == candidate.amountFen &&
         row.name == savedName && row.categoryId == savedCategoryId
 
-    fun committed() = copy(state = CaptureState.COMMITTED, pendingUpgrade = null)
+    fun committed() =
+        copy(state = CaptureState.COMMITTED, pendingUpgrade = null, pendingClaim = null)
 
     fun upgraded(): CaptureRecord {
         val target = requireNotNull(pendingUpgrade)
@@ -137,6 +143,63 @@ internal fun CaptureRecord.transaction() = TransactionEntity(
     savedUpdatedAt
 )
 
+internal fun CaptureProgress.configure(
+    epoch: String,
+    config: AutoCaptureConfig,
+    now: Long
+): CaptureCatchUpCursor {
+    val previous = cursor(epoch)
+    val initial = previous ?: CaptureCatchUpCursor(epoch)
+    val next = initial.configured(config, now, replacedAt(epoch))
+    if (previous != next) write(next)
+    return next
+}
+
+private val signalPattern = Regex("[a-f0-9]{64}")
+
+internal fun isSignalHash(value: String) = signalPattern.matches(value)
+
+internal enum class SmsSource { BROADCAST, INBOX }
+
+internal data class SmsClaim(
+    val hash: String,
+    val time: Long,
+    val source: SmsSource,
+    val signalHash: String? = null
+) {
+    val window get() = if (source == SmsSource.INBOX) {
+        CaptureCatchUpPolicy.bodyWindow(time)
+    } else {
+        CaptureCatchUpPolicy.inboxWindow(time)
+    }
+}
+
+internal data class Consumption(
+    val hash: String?,
+    val claim: SmsClaim?,
+    val at: Long,
+    val preciseInbox: Boolean = false
+) {
+    fun duplicate(progress: CaptureProgress, epoch: String): Boolean {
+        val active = (at - CaptureCatchUpPolicy.SEEN_RETENTION_MILLIS)..Long.MAX_VALUE
+        if (hash != null && progress.seen(epoch, hash, active)) return true
+        return claim != null && progress.pair(epoch, this)
+    }
+}
+
+internal fun RawCaptureSignal.consumption(now: Long): Consumption {
+    val event = stableEventKey?.takeIf(::isSignalHash)
+    val preciseInbox = channel == CaptureChannel.BANK_SMS && catchUp != null && !fallbackSmsDate
+    val claim = if (channel == CaptureChannel.BANK_SMS && !preciseInbox) {
+        val source = if (catchUp == null) SmsSource.BROADCAST else SmsSource.INBOX
+        val time = receivedAtMillis ?: timestampMillis
+        SmsClaim(CaptureCatchUpPolicy.smsBodySeenHash(sourceKey, body), time, source, event)
+    } else {
+        null
+    }
+    return Consumption(event, claim, now, preciseInbox)
+}
+
 internal class EpochChanged : RuntimeException()
 
 internal fun checkEpoch(current: String, expected: String) {
@@ -148,8 +211,12 @@ internal interface CaptureLedger {
     suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T): T
     suspend fun findExisting(record: CaptureRecord): TransactionEntity?
     suspend fun findTransaction(transactionId: Long): TransactionEntity?
-    suspend fun insert(epoch: String, entry: ParsedCapture, now: Long): CaptureRecord
-    suspend fun upgrade(record: CaptureRecord, entry: ParsedCapture, now: Long): CaptureRecord?
+    suspend fun insert(epoch: String, entry: ParsedCapture, consumed: Consumption): CaptureRecord
+    suspend fun upgrade(
+        record: CaptureRecord,
+        entry: ParsedCapture,
+        consumed: Consumption
+    ): CaptureRecord?
     suspend fun remove(record: CaptureRecord): UndoCaptureResult
     suspend fun syncCopy()
 }
@@ -217,11 +284,12 @@ internal class RoomCaptureLedger(
     }
 
     // 解析、固化本机快照和写主库共用写锁；主库回滚或提交后中断均留待核对。
-    override suspend fun insert(epoch: String, entry: ParsedCapture, now: Long) =
+    override suspend fun insert(epoch: String, entry: ParsedCapture, consumed: Consumption) =
         manager.write(session) {
             checkEpoch(currentEpoch(), epoch)
             val target = resolve(entry)
-            val pending = entry.pendingRecord(epoch, now, target.name, target.categoryId)
+            val pending = entry.pendingRecord(epoch, consumed.at, target.name, target.categoryId)
+                .copy(pendingClaim = consumed.claim)
             manager.captureStore.save(pending, entry.fingerprint())
             val row = pending.transaction()
             val key = session.transactionIds.insert(session) {
@@ -231,28 +299,32 @@ internal class RoomCaptureLedger(
             pending.committed().copy(transactionId = key)
         }
 
-    override suspend fun upgrade(record: CaptureRecord, entry: ParsedCapture, now: Long) =
-        manager.write(session) { db ->
-            checkEpoch(currentEpoch(), record.epoch)
-            val row = transactions.find(record.transactionId)?.entry ?: return@write null
-            if (!record.matches(row)) return@write null
-            val target = resolve(entry)
-            val pending = record.prepareUpgrade(entry, now, target.name, target.categoryId)
-            manager.captureStore.save(pending)
-            val updated = pending.upgraded()
-            val sql = "UPDATE transactions SET name=?,normalized_name=?,category_id=?," +
-                "updated_at=? WHERE id=?"
-            db.compileStatement(sql).use {
-                var slot = 1
-                it.bindString(slot++, updated.savedName)
-                it.bindString(slot++, NameRules.normalize(updated.savedName))
-                it.bindLong(slot++, updated.savedCategoryId)
-                it.bindLong(slot++, updated.savedUpdatedAt)
-                it.bindLong(slot, row.id)
-                session.advance(it.executeUpdateDelete())
-            }
-            updated
+    override suspend fun upgrade(
+        record: CaptureRecord,
+        entry: ParsedCapture,
+        consumed: Consumption
+    ) = manager.write(session) { db ->
+        checkEpoch(currentEpoch(), record.epoch)
+        val row = transactions.find(record.transactionId)?.entry ?: return@write null
+        if (!record.matches(row)) return@write null
+        val target = resolve(entry)
+        val pending = record.prepareUpgrade(entry, consumed.at, target.name, target.categoryId)
+            .copy(pendingClaim = consumed.claim)
+        manager.captureStore.save(pending)
+        val updated = pending.upgraded()
+        val sql = "UPDATE transactions SET name=?,normalized_name=?,category_id=?," +
+            "updated_at=? WHERE id=?"
+        db.compileStatement(sql).use {
+            var slot = 1
+            it.bindString(slot++, updated.savedName)
+            it.bindString(slot++, NameRules.normalize(updated.savedName))
+            it.bindLong(slot++, updated.savedCategoryId)
+            it.bindLong(slot++, updated.savedUpdatedAt)
+            it.bindLong(slot, row.id)
+            session.advance(it.executeUpdateDelete())
         }
+        updated
+    }
 
     override suspend fun remove(record: CaptureRecord) = manager.write(session) {
         checkEpoch(currentEpoch(), record.epoch)

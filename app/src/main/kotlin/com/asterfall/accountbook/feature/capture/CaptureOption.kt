@@ -10,6 +10,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -80,6 +84,25 @@ internal fun CaptureSwitch(
 ) {
     WithDetails(option, show) {
         SettingSwitchRow(option.title, checked, enabled, stringResource(option.summary), change)
+    }
+}
+
+@Composable
+internal fun ReadSmsHint(model: AutoCaptureViewModel, settings: () -> Unit) {
+    var retried by rememberSaveable { mutableStateOf(false) }
+    Text(
+        stringResource(R.string.capture_no_read_sms),
+        Modifier.padding(16.dp, 8.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    TextButton(modifier = Modifier.fillMaxWidth(), onClick = {
+        retried = true
+        model.permissions.enqueuePermission(CapturePermissionRequest.READ_SMS)
+    }) { Text(stringResource(R.string.capture_grant_read_sms)) }
+    if (retried) {
+        TextButton(modifier = Modifier.fillMaxWidth(), onClick = settings) {
+            Text(stringResource(R.string.capture_open))
+        }
     }
 }
 

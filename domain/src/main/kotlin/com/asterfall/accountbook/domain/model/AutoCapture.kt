@@ -28,7 +28,10 @@ data class AutoCaptureConfig(
     val customSmsSenders: Set<String> = emptySet(),
     val captureAlertEnabled: Boolean = false,
     val keepAliveEnabled: Boolean = false,
-    val bankSmsNotificationEnabled: Boolean = false
+    val bankSmsNotificationEnabled: Boolean = false,
+    val sourceRevision: Long = 0,
+    val sourceSince: Map<CaptureChannel, Long> = emptyMap(),
+    val smsToggleGen: Long = 0
 ) {
     val hasSmsSource get() = bankSmsEnabled || bankSmsNotificationEnabled
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
@@ -51,7 +54,11 @@ data class RawCaptureSignal(
     val body: String,
     val timestampMillis: Long,
     val stableEventKey: String? = null,
-    val bankCode: String? = null
+    val bankCode: String? = null,
+    val catchUp: CaptureCatchUpCursor? = null,
+    val fallbackSmsDate: Boolean = false,
+    val independentSender: Boolean = false,
+    val receivedAtMillis: Long? = null
 ) {
     override fun toString() = "RawCaptureSignal(channel=$channel)"
 }
@@ -70,7 +77,8 @@ data class ParsedCapture(
     val exactFingerprint: String,
     val timestampMillis: Long,
     val stableEventKey: String? = null,
-    val senderKey: String? = null
+    val senderKey: String? = null,
+    val receivedAtMillis: Long = timestampMillis
 )
 
 data class DedupCandidate(
@@ -91,8 +99,13 @@ data class DedupCandidate(
 
 sealed interface DedupDecision {
     data object SkipDuplicate : DedupDecision
-    data class UpgradeMerchant(val candidate: DedupCandidate) : DedupDecision
-    data class MergeSkip(val candidate: DedupCandidate) : DedupDecision
+    sealed interface Merge : DedupDecision {
+        val candidate: DedupCandidate
+    }
+
+    data class UpgradeMerchant(override val candidate: DedupCandidate) : Merge
+    data class MergeSkip(override val candidate: DedupCandidate) : Merge
+    data class ConsumeUndone(override val candidate: DedupCandidate) : Merge
     data object InsertNew : DedupDecision
 }
 

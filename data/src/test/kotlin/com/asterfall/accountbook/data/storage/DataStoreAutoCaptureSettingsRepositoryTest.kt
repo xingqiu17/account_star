@@ -1,9 +1,13 @@
 package com.asterfall.accountbook.data.storage
 
+import androidx.datastore.core.okio.OkioStorage
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
+import com.asterfall.accountbook.domain.model.CaptureChannel
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +15,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import okio.FileSystem
+import okio.Path.Companion.toOkioPath
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +37,102 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
         } finally {
             job.cancelAndJoin()
         }
+    }
+
+    @Test
+    fun strictReadsFailInsteadOfReportingDisabledSources() = runBlocking {
+        temp.newFolder("auto_capture.preferences_pb")
+        settings {
+            assertEquals(AutoCaptureConfig(), currentConfig())
+            val failure = runCatching { strictConfig() }.exceptionOrNull()
+            assertEquals(true, failure is java.io.IOException)
+        }
+    }
+
+    // Windows 的 File.renameTo 不能覆盖已有文件，连续更新使用支持原子替换的存储。
+    private suspend fun persisted(
+        block: suspend DataStoreAutoCaptureSettingsRepository.() -> Unit
+    ) {
+        val job = Job()
+        try {
+            val storage = OkioStorage(FileSystem.SYSTEM, PreferencesSerializer) {
+                File(temp.root, "auto_capture.preferences_pb").toOkioPath()
+            }
+            val store = PreferenceDataStoreFactory.create(
+                storage = storage,
+                scope = CoroutineScope(job + Dispatchers.IO)
+            )
+            DataStoreAutoCaptureSettingsRepository(store).block()
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun interruptedDisableInvalidatesOldSmsAnchorAndAllNotificationWindows() = runBlocking {
+        var cursor = CaptureCatchUpCursor("epoch")
+        persisted {
+            setBankSmsEnabled(true)
+            setNotificationListenerEnabled(true)
+            setWechatNotificationEnabled(true)
+            setAlipayNotificationEnabled(true)
+            setBankAppNotificationEnabled(true)
+            setBankSmsNotificationEnabled(true)
+            setMasterEnabled(true)
+            cursor = cursor.configured(strictConfig(), 1).copy(lastSmsId = 42)
+            assertEquals(1L, cursor.smsToggleGen)
+            setMasterEnabled(false)
+            // 不同步 SQLite，直接关闭 DataStore 模拟进程退出。
+        }
+        persisted {
+            assertEquals(2L, strictConfig().smsToggleGen)
+            assertEquals(emptyMap<CaptureChannel, Long>(), strictConfig().sourceSince)
+            val start = System.currentTimeMillis()
+            setMasterEnabled(true)
+            val next = cursor.configured(strictConfig(), Long.MAX_VALUE)
+            assertEquals(3L, next.smsToggleGen)
+            assertEquals(-1L, next.lastSmsId)
+            assertEquals(CaptureChannel.entries.toSet(), next.since.keys)
+            assertEquals(true, next.since.values.all { it in start..System.currentTimeMillis() })
+            setWechatNotificationEnabled(false)
+            assertEquals(3L, strictConfig().smsToggleGen)
+            assertEquals(null, strictConfig().sourceSince[CaptureChannel.WECHAT_NOTIFICATION])
+        }
+    }
+
+    @Test
+    fun legacyEnabledSourceIsInitializedOnlyOnce() = runBlocking {
+        val job = Job()
+        try {
+            val store = PreferenceDataStoreFactory.create(
+                scope = CoroutineScope(job + Dispatchers.IO)
+            ) {
+                File(temp.root, "auto_capture.preferences_pb")
+            }
+            store.edit {
+                it[booleanPreferencesKey("master")] = true
+                it[booleanPreferencesKey("sms")] = true
+            }
+        } finally {
+            job.cancelAndJoin()
+        }
+        var initial = AutoCaptureConfig()
+        persisted {
+            observeConfig().first()
+            initial = strictConfig()
+            assertEquals(1L, initial.smsToggleGen)
+            assertEquals(true, initial.sourceSince.getValue(CaptureChannel.BANK_SMS) > 0)
+        }
+        settings { assertEquals(initial, strictConfig()) }
+    }
+
+    @Test
+    fun revisionTracksSourceChangesEvenAcrossReopen() = runBlocking {
+        settings {
+            setBankSmsNotificationEnabled(true)
+            setBankSmsNotificationEnabled(true)
+        }
+        settings { assertEquals(1L, strictConfig().sourceRevision) }
     }
 
     @Test

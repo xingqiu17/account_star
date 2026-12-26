@@ -2,8 +2,6 @@ package com.asterfall.accountbook.feature.ledger
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,8 +36,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -120,9 +116,7 @@ internal fun LedgerScreen(
                     settingsContent()
                 } else {
                     if (page == R.string.chart) {
-                        MonthContent(model, feed.month) {
-                            ChartScreen(actions.handle, feed.month, today, actions.search)
-                        }
+                        ChartScreen(actions.handle, feed.month, today, actions.search)
                     } else {
                         key(feed.month.toString()) {
                             LedgerList(
@@ -148,44 +142,6 @@ internal fun horizontalSwipeDirection(dx: Float, dy: Float, threshold: Float): I
     abs(dx) < threshold || abs(dx) <= abs(dy) * HORIZONTAL_RATIO -> 0
     dx < 0 -> 1
     else -> -1
-}
-
-@Composable
-private fun MonthContent(
-    model: LedgerViewModel,
-    month: YearMonth,
-    content: @Composable () -> Unit
-) {
-    Box(
-        Modifier.fillMaxSize().pointerInput(month) {
-            val threshold = 72.dp.toPx()
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                var dx = 0f
-                var dy = 0f
-                while (true) {
-                    val changes = awaitPointerEvent().changes
-                    val change = changes.singleOrNull() ?: return@awaitEachGesture
-                    if (change.id != down.id || change.isConsumed) return@awaitEachGesture
-                    val delta = change.positionChange()
-                    dx += delta.x
-                    dy += delta.y
-                    if (!change.pressed) {
-                        val direction = horizontalSwipeDirection(dx, dy, threshold)
-                        if (direction != 0) model.select(month.plusMonths(direction.toLong()))
-                        break
-                    }
-                    val slop = viewConfiguration.touchSlop
-                    if (dx * dx + dy * dy > slop * slop) {
-                        if (horizontalSwipeDirection(dx, dy, 0f) == 0) return@awaitEachGesture
-                        change.consume()
-                    }
-                }
-            }
-        }
-    ) {
-        content()
-    }
 }
 
 @Composable

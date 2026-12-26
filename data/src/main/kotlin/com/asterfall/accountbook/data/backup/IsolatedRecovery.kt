@@ -1,7 +1,6 @@
 package com.asterfall.accountbook.data.backup
 
 import com.asterfall.accountbook.data.database.LedgerSessionManager
-import com.asterfall.accountbook.data.database.afterReplacement
 import com.asterfall.accountbook.domain.repository.FaultRecovery
 import com.asterfall.accountbook.domain.repository.RecoveryPreview
 import java.util.UUID
@@ -54,7 +53,6 @@ internal class IsolatedRecovery(
                             val stage = ImportStage(binary, fixed.info)
                             stage.prepare(fixed.file, files.calendar.today())
                             opener.recover(stage)
-                            manager.captureStore.afterReplacement()
                         } finally {
                             binary.delete()
                         }

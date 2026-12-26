@@ -17,7 +17,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 
-internal class LedgerOpener(private val context: Context, private val store: ActiveLedgerStore) {
+internal class LedgerOpener(
+    private val context: Context,
+    private val store: ActiveLedgerStore,
+    private val capture: () -> AutoCaptureStore
+) {
     fun connect(
         id: String,
         mode: BootstrapMode = BootstrapMode.EXISTING,
@@ -58,15 +62,22 @@ internal class LedgerOpener(private val context: Context, private val store: Act
             job.ensureActive()
             switch.preserveAndMark()
             marked = true
-            switch.finish { verify(it, id, stage) }
+            publish(switch, stage)
         } finally {
             if (!marked) switch.staged.delete()
         }
     }
 
     fun finish(plan: OpenPlan.Switching): LedgerSession {
-        LedgerSwitch(store, plan).finish { verify(it, plan.id, null) }
+        publish(LedgerSwitch(store, plan), null)
         return connect(plan.id)
+    }
+
+    private fun publish(switch: LedgerSwitch, stage: ImportStage?) {
+        val local = capture()
+        val id = switch.plan.id
+        switch.finish(local.transitions::pendingReplacement) { verify(it, id, stage) }
+        finishCaptureSync { local.replay("$id|") }
     }
 
     private fun verify(file: File, id: String, stage: ImportStage?) {

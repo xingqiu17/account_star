@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -31,10 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,10 +61,15 @@ import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.component.PillSwitch
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.launch
+
+internal fun chartPageEmpty(page: Int, ringTotal: Long, trendTotal: Long): Boolean =
+    if (page == 1) trendTotal == 0L else ringTotal == 0L
 
 @Composable
 internal fun ChartScreen(
@@ -77,30 +81,55 @@ internal fun ChartScreen(
     val model: ChartViewModel = hiltViewModel()
     val state by model.state.collectAsStateWithLifecycle()
     val failed by model.failed.collectAsStateWithLifecycle()
-    var trend by rememberSaveable { mutableStateOf(false) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val scope = rememberCoroutineScope()
+    val motionDisabled = rememberMotionDisabled()
     LaunchedEffect(handle, month, today) { model.show(handle, month, today) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        ChartTabs(trend) { trend = it }
+        Box(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PillSwitch(
+                R.string.category_share,
+                R.string.daily_trend,
+                pagerState.targetPage == 1,
+                select = { trend ->
+                    val page = if (trend) 1 else 0
+                    scope.launch {
+                        if (motionDisabled) {
+                            pagerState.scrollToPage(page)
+                        } else {
+                            pagerState.animateScrollToPage(page)
+                        }
+                    }
+                }
+            )
+        }
         val data = state?.takeIf { it.month == month }
         when {
             failed -> Retry(R.string.read_error) { model.show(handle, month, today) }
 
             data == null -> Loading()
 
-            data.ring.totalFen == 0L || (trend && data.trend.totalFen == 0L) -> Box(
-                Modifier.fillMaxWidth().chartCard().padding(32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    stringResource(R.string.no_expenses),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
             else -> key(month.toString()) {
-                val holder = rememberSaveableStateHolder()
-                holder.SaveableStateProvider(trend) {
-                    if (trend) Trend(data, model, search) else Ranking(data, today, model, search)
+                // Pager 按页保存各自的 LazyColumn 状态，切月只重建内容。
+                HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                    val empty = chartPageEmpty(page, data.ring.totalFen, data.trend.totalFen)
+                    when {
+                        empty -> Box(Modifier.fillMaxSize()) {
+                            Text(
+                                stringResource(R.string.no_expenses),
+                                Modifier.fillMaxWidth().chartCard().padding(32.dp),
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        page == 1 -> Trend(data, model, search)
+
+                        else -> Ranking(data, today, model, search)
+                    }
                 }
             }
         }
@@ -135,13 +164,6 @@ internal fun ChartAmount(
         autoSize = TextAutoSize.StepBased(minFontSize = 1.sp, maxFontSize = size),
         maxLines = 1
     )
-}
-
-@Composable
-private fun ChartTabs(trend: Boolean, select: (Boolean) -> Unit) {
-    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-        PillSwitch(R.string.category_share, R.string.daily_trend, trend, select = select)
-    }
 }
 
 @Composable

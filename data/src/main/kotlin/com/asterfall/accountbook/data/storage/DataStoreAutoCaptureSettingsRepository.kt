@@ -2,13 +2,16 @@ package com.asterfall.accountbook.data.storage
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.BankSmsSources
 import java.io.File
@@ -17,15 +20,73 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
+private val sms = booleanPreferencesKey("sms")
+private val revision = longPreferencesKey("source_revision")
+
+private val master = booleanPreferencesKey("master")
+private val listener = booleanPreferencesKey("listener")
+private val wechat = booleanPreferencesKey("wechat")
+private val alipay = booleanPreferencesKey("alipay")
+private val bankApp = booleanPreferencesKey("bank_app")
 private val smsNotification = booleanPreferencesKey("bank_sms_notification")
+
+private class Source(val channel: CaptureChannel, val key: Preferences.Key<Boolean>) {
+    val since = longPreferencesKey("${key.name}_since")
+    val generation = longPreferencesKey("${key.name}_toggle_gen")
+
+    fun active(p: Preferences) = p[master] == true && p[key] == true &&
+        (key == sms || p[listener] == true)
+
+    fun legacy(p: Preferences) = active(p) && (p[since] ?: 0) == 0L && (p[generation] ?: 0) == 0L
+}
+
+private val direct = Source(CaptureChannel.BANK_SMS, sms)
+private val sources = listOf(
+    direct,
+    Source(CaptureChannel.WECHAT_NOTIFICATION, wechat),
+    Source(CaptureChannel.ALIPAY_NOTIFICATION, alipay),
+    Source(CaptureChannel.BANK_APP_NOTIFICATION, bankApp),
+    Source(CaptureChannel.BANK_SMS_NOTIFICATION, smsNotification)
+)
+
+private fun MutablePreferences.boundaries(before: Set<Source>) {
+    val now = System.currentTimeMillis()
+    for (source in sources) {
+        val active = source.active(this)
+        if (active != (source in before) || source.legacy(this)) {
+            this[source.since] = if (active) now else 0L
+            this[source.generation] = (this[source.generation] ?: 0) + 1
+        }
+    }
+}
+
+private fun Preferences.enabled() = sources.filterTo(mutableSetOf()) { it.active(this) }
+
+private suspend fun DataStore<Preferences>.setSource(
+    key: Preferences.Key<Boolean>,
+    value: Boolean
+) {
+    edit {
+        if ((it[key] == true) != value) {
+            val before = it.enabled()
+            it[key] = value
+            it.boundaries(before)
+            it[revision] = (it[revision] ?: 0) + 1
+        }
+    }
+}
+
 private val banks = stringSetPreferencesKey("banks")
 private val smsSenders = stringSetPreferencesKey("senders")
 
 private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSources {
+    override suspend fun setBankSmsEnabled(enabled: Boolean) = store.setSource(sms, enabled)
+
     override suspend fun setBankSmsNotificationEnabled(enabled: Boolean) {
-        store.edit { it[smsNotification] = enabled }
+        store.setSource(smsNotification, enabled)
     }
 
     override suspend fun setSelectedBankCodes(codes: Set<String>) {
@@ -37,7 +98,7 @@ private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSou
     }
 }
 
-class DataStoreAutoCaptureSettingsRepository private constructor(
+class DataStoreAutoCaptureSettingsRepository internal constructor(
     private val store: DataStore<Preferences>
 ) : AutoCaptureSettingsRepository,
     BankSmsSources by SmsSources(store) {
@@ -50,44 +111,59 @@ class DataStoreAutoCaptureSettingsRepository private constructor(
         { File(context.noBackupFilesDir, "auto_capture.preferences_pb") }
     )
 
-    private val master = booleanPreferencesKey("master")
-    private val listener = booleanPreferencesKey("listener")
     private val keepAlive = booleanPreferencesKey("keep_alive")
-    private val wechat = booleanPreferencesKey("wechat")
-    private val alipay = booleanPreferencesKey("alipay")
-    private val bankApp = booleanPreferencesKey("bank_app")
-    private val sms = booleanPreferencesKey("sms")
     private val alert = booleanPreferencesKey("alert")
 
-    override fun observeConfig() = store.data.catch {
+    private val initialized = store.data.map { p ->
+        if (sources.any { it.legacy(p) }) store.edit { it.boundaries(it.enabled()) } else p
+    }
+
+    override fun observeConfig() = initialized.catch {
         if (it !is IOException) throw it
         emit(emptyPreferences())
-    }.map {
-        AutoCaptureConfig(
-            masterEnabled = it[master] == true,
-            notificationListenerEnabled = it[listener] == true,
-            keepAliveEnabled = it[keepAlive] == true,
-            wechatNotificationEnabled = it[wechat] == true,
-            alipayNotificationEnabled = it[alipay] == true,
-            bankAppNotificationEnabled = it[bankApp] == true,
-            bankSmsEnabled = it[sms] == true,
-            bankSmsNotificationEnabled = it[smsNotification] == true,
-            selectedBankCodes = it[banks].orEmpty(),
-            customSmsSenders = it[smsSenders].orEmpty(),
-            captureAlertEnabled = it[alert] == true
+    }.map(::config)
+
+    override suspend fun strictConfig(): AutoCaptureConfig {
+        val p = initialized.first()
+        return config(p).copy(
+            sourceRevision = p[revision] ?: 0,
+            sourceSince = p.enabled().associate { it.channel to requireNotNull(p[it.since]) },
+            smsToggleGen = p[direct.generation] ?: 0
         )
     }
 
-    private suspend fun <T> set(key: Preferences.Key<T>, value: T) {
-        store.edit { it[key] = value }
+    private fun config(it: Preferences) = AutoCaptureConfig(
+        masterEnabled = it[master] == true,
+        notificationListenerEnabled = it[listener] == true,
+        keepAliveEnabled = it[keepAlive] == true,
+        wechatNotificationEnabled = it[wechat] == true,
+        alipayNotificationEnabled = it[alipay] == true,
+        bankAppNotificationEnabled = it[bankApp] == true,
+        bankSmsEnabled = it[sms] == true,
+        bankSmsNotificationEnabled = it[smsNotification] == true,
+        selectedBankCodes = it[banks].orEmpty(),
+        customSmsSenders = it[smsSenders].orEmpty(),
+        captureAlertEnabled = it[alert] == true
+    )
+
+    override suspend fun setMasterEnabled(enabled: Boolean) = store.setSource(master, enabled)
+    override suspend fun setNotificationListenerEnabled(enabled: Boolean) =
+        store.setSource(listener, enabled)
+
+    override suspend fun setWechatNotificationEnabled(enabled: Boolean) =
+        store.setSource(wechat, enabled)
+
+    override suspend fun setAlipayNotificationEnabled(enabled: Boolean) =
+        store.setSource(alipay, enabled)
+
+    override suspend fun setBankAppNotificationEnabled(enabled: Boolean) =
+        store.setSource(bankApp, enabled)
+
+    override suspend fun setKeepAliveEnabled(enabled: Boolean) {
+        store.edit { it[keepAlive] = enabled }
     }
 
-    override suspend fun setMasterEnabled(enabled: Boolean) = set(master, enabled)
-    override suspend fun setNotificationListenerEnabled(enabled: Boolean) = set(listener, enabled)
-    override suspend fun setKeepAliveEnabled(enabled: Boolean) = set(keepAlive, enabled)
-    override suspend fun setWechatNotificationEnabled(enabled: Boolean) = set(wechat, enabled)
-    override suspend fun setAlipayNotificationEnabled(enabled: Boolean) = set(alipay, enabled)
-    override suspend fun setBankAppNotificationEnabled(enabled: Boolean) = set(bankApp, enabled)
-    override suspend fun setBankSmsEnabled(enabled: Boolean) = set(sms, enabled)
-    override suspend fun setCaptureAlertEnabled(enabled: Boolean) = set(alert, enabled)
+    override suspend fun setCaptureAlertEnabled(enabled: Boolean) {
+        store.edit { it[alert] = enabled }
+    }
 }

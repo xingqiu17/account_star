@@ -2,9 +2,9 @@ package com.asterfall.accountbook.feature.search
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,8 +28,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,21 +52,74 @@ import com.asterfall.accountbook.ui.component.CategoryGrid
 import com.asterfall.accountbook.ui.component.CategoryGridTile
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private enum class Panel { DATES, CATEGORIES }
 private enum class Endpoint { START, END }
 
 internal fun hasActiveFilter(filter: ExpenseFilter): Boolean = filter != ExpenseFilter()
 
+internal data class DateChip(val label: String, val spoken: String)
+
+private const val CENTURY = 100
+
+internal class DateChipFormatter(private val text: (Int) -> String) {
+    private fun LocalDate.render(pattern: Int) =
+        format(DateTimeFormatter.ofPattern(text(pattern), Locale.ROOT))
+
+    fun formatDateChip(start: LocalDate?, end: LocalDate?, today: LocalDate): DateChip {
+        val date = start ?: end ?: return text(R.string.filter_dates).let { DateChip(it, it) }
+        val current = date.year == today.year
+        val single = date.render(if (current) R.string.chip_current else R.string.chip_full)
+        return when {
+            start == null || end == null -> {
+                val template = text(if (start == null) R.string.chip_until else R.string.chip_from)
+                DateChip(template.format(single), template.format(date))
+            }
+
+            start == end -> DateChip(single, date.toString())
+
+            else -> DateChip(
+                rangeLabel(start, end, current, single),
+                text(R.string.date_range).format(start, end)
+            )
+        }
+    }
+
+    private fun rangeLabel(start: LocalDate, end: LocalDate, current: Boolean, single: String) =
+        when {
+            start.year != end.year -> {
+                val pattern = if (start.year / CENTURY == end.year / CENTURY) {
+                    R.string.chip_short_year
+                } else {
+                    R.string.chip_full
+                }
+                text(R.string.chip_range).format(start.render(pattern), end.render(pattern))
+            }
+
+            current -> text(R.string.chip_current_range)
+                .format(single, end.render(R.string.chip_current))
+
+            else -> text(R.string.chip_range).format(single, end.render(R.string.chip_month_day))
+        }
+}
+
 @Composable
 internal fun FilterHost(
     filter: ExpenseFilter,
     today: LocalDate,
     model: SearchViewModel,
+    reset: (() -> Unit)?,
     content: @Composable (@Composable () -> Unit) -> Unit
 ) {
     var panel by rememberSaveable { mutableStateOf<Panel?>(null) }
-    content { FilterBar(filter, model) { panel = it } }
+    content {
+        FilterBar(filter, today, reset) {
+            if (it == Panel.CATEGORIES) model.loadOptions()
+            panel = it
+        }
+    }
     panel?.let { active ->
         val close = { panel = null }
         AccountBookBottomSheet(close) {
@@ -76,60 +132,43 @@ internal fun FilterHost(
 }
 
 @Composable
-private fun FilterBar(filter: ExpenseFilter, model: SearchViewModel, open: (Panel) -> Unit) {
+private fun FilterBar(
+    filter: ExpenseFilter,
+    today: LocalDate,
+    reset: (() -> Unit)?,
+    open: (Panel) -> Unit
+) {
     val focus = LocalFocusManager.current
-    val all = stringResource(R.string.all_values)
-    val dates = if (filter.startDate == null && filter.endDate == null) {
-        stringResource(R.string.filter_dates)
-    } else {
-        stringResource(R.string.date_range, filter.startDate ?: all, filter.endDate ?: all)
-    }
+    val dates = DateChipFormatter(LocalResources.current::getString)
+        .formatDateChip(filter.startDate, filter.endDate, today)
     val categories = if (filter.categoryIds.isEmpty()) {
         stringResource(R.string.filter_categories)
     } else {
         stringResource(R.string.filter_count, filter.categoryIds.size)
     }
-    Row(
+    FlowRow(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            FilterChip(dates, filter.startDate != null || filter.endDate != null) {
-                focus.clearFocus()
-                open(Panel.DATES)
-            }
-            FilterChip(categories, filter.categoryIds.isNotEmpty()) {
-                focus.clearFocus()
-                model.loadOptions()
-                open(Panel.CATEGORIES)
-            }
+        FilterChip(dates.label, filter.startDate != null || filter.endDate != null, dates.spoken) {
+            focus.clearFocus()
+            open(Panel.DATES)
         }
-        val active = hasActiveFilter(filter)
-        TextButton(
-            onClick = model::reset,
-            enabled = active,
-            colors = ButtonDefaults.textButtonColors(
-                contentColor = MaterialTheme.colorScheme.secondary
-            )
-        ) {
-            Text(
-                stringResource(R.string.filter_reset),
-                fontWeight = if (active) FontWeight.SemiBold else null
-            )
+        FilterChip(categories, filter.categoryIds.isNotEmpty()) {
+            focus.clearFocus()
+            open(Panel.CATEGORIES)
         }
+        if (reset != null) SearchButton(R.string.filter_reset, reset)
     }
 }
 
 @Composable
-private fun FilterChip(text: String, active: Boolean, click: () -> Unit) {
+private fun FilterChip(text: String, active: Boolean, spoken: String? = null, click: () -> Unit) {
     val warm = LocalAccountBookColors.current
     val color = MaterialTheme.colorScheme
     TextButton(
         onClick = click,
-        modifier = Modifier.semantics { selected = active },
+        modifier = Modifier.heightIn(min = 48.dp).semantics { selected = active },
         colors = ButtonDefaults.textButtonColors(
             containerColor = if (active) warm.highlight else warm.card,
             contentColor = if (active) color.onSecondaryContainer else color.onSurface
@@ -147,9 +186,13 @@ private fun FilterChip(text: String, active: Boolean, click: () -> Unit) {
         }
         Text(
             text,
+            modifier = if (spoken == null) {
+                Modifier
+            } else {
+                Modifier.clearAndSetSemantics { contentDescription = spoken }
+            },
             textAlign = TextAlign.Center,
-            maxLines = 1,
-            softWrap = false,
+            maxLines = 2,
             fontWeight = if (active) FontWeight.SemiBold else null
         )
     }
@@ -168,8 +211,8 @@ private fun Dates(
     val valid = filter.copy(startDate = start, endDate = end).validDates(today)
     val first = today.withDayOfMonth(1)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        FlowRow(
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val week = maxOf(today.minusDays(6), LedgerCalendar.FIRST_DATE)
