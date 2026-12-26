@@ -20,6 +20,12 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
     override fun enabled(handle: LedgerHandle) =
         handle.session.database.categories().enabled().map { rows -> rows.map { it.model() } }
 
+    override fun observeAll(handle: LedgerHandle) =
+        handle.session.database.categories().observeAll().map { rows -> rows.map { it.model() } }
+
+    override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long) =
+        handle.session.database.categories().transactionCount(categoryId)
+
     override fun observeAllWithCount(handle: LedgerHandle) =
         handle.session.database.categories().allWithCount().map { rows ->
             rows.map { CategoryItem(it.category.model(), it.total) }

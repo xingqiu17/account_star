@@ -148,10 +148,12 @@ private fun MainRoutes(
             }
         }
         composable("categories/{type}") { destination ->
-            val type = TransactionType.valueOf(
-                requireNotNull(destination.arguments?.getString("type"))
-            )
-            CategoryScreen(handle, type, { model.fault(handle, it) }) { nav.popFrom(destination) }
+            val name = requireNotNull(destination.arguments?.getString("type"))
+            val type = TransactionType.valueOf(name)
+            val warm by model.enabledCategories.collectAsStateWithLifecycle()
+            CategoryScreen(handle, type, warm.orEmpty(), { model.fault(handle, it) }) {
+                nav.popFrom(destination)
+            }
         }
         val entry: @Composable (NavBackStackEntry, EntryMode) -> Unit = { source, action ->
             val warm by model.enabledCategories.collectAsStateWithLifecycle()

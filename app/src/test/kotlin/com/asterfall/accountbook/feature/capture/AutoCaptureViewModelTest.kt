@@ -40,6 +40,20 @@ class AutoCaptureViewModelTest {
     }
 
     @Test
+    fun onlySixOptionsOfferDetails() {
+        val expected = listOf(
+            CaptureOption.MASTER,
+            CaptureOption.LISTENER,
+            CaptureOption.BANK_SMS_NOTIFICATION,
+            CaptureOption.KEEP_ALIVE,
+            CaptureOption.SMS,
+            CaptureOption.ALERT
+        )
+        assertEquals(expected, CaptureOption.entries.filter { it.benefit != null })
+        assertEquals(expected, CaptureOption.entries.filter { it.risk != null })
+    }
+
+    @Test
     fun riskSourcesRequireConfirmationAndCancelDoesNotPersist() {
         model.master(true)
         listOf(CaptureOption.LISTENER, CaptureOption.SMS).forEach {

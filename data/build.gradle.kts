@@ -51,6 +51,7 @@ dependencies {
     ksp(libs.room.compiler)
     androidTestImplementation(libs.room.testing)
     testImplementation(libs.junit)
+    testRuntimeOnly(libs.sqliteJdbc)
     testImplementation(libs.coroutines.test)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.test.runner)

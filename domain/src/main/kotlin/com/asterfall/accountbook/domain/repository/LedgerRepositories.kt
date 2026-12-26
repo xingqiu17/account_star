@@ -80,6 +80,8 @@ interface CategoryRepository {
         orderedIds: List<Long>
     ): AppResult<Unit>
     fun enabled(handle: LedgerHandle): Flow<List<Category>>
+    fun observeAll(handle: LedgerHandle): Flow<List<Category>>
+    suspend fun transactionCount(handle: LedgerHandle, categoryId: Long): Int
     fun observeAllWithCount(handle: LedgerHandle): Flow<List<CategoryItem>>
     suspend fun create(
         handle: LedgerHandle,

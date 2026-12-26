@@ -20,6 +20,9 @@ class ReorderCategoriesUseCaseTest {
         val calls = mutableListOf<List<Long>>()
         val repository = object : CategoryRepository {
             override fun enabled(handle: LedgerHandle) = error("unexpected")
+            override fun observeAll(handle: LedgerHandle) = error("unexpected")
+            override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long) =
+                error("unexpected")
             override fun observeAllWithCount(handle: LedgerHandle) = error("unexpected")
             override suspend fun create(
                 handle: LedgerHandle,

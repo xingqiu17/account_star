@@ -18,6 +18,7 @@ ktlint = "1.8.0"
 detekt = "1.23.8"
 room = "2.8.4"
 sqlite = "2.6.2"
+sqliteJdbc = "3.41.2.2"
 paging = "3.4.0"
 # Later milestones
 datastore = "1.2.0"
@@ -30,6 +31,7 @@ paging-common = { module = "androidx.paging:paging-common", version.ref = "pagin
 paging-compose = { module = "androidx.paging:paging-compose", version.ref = "paging" }
 room-paging = { module = "androidx.room:room-paging", version.ref = "room" }
 sqlite = { module = "androidx.sqlite:sqlite", version.ref = "sqlite" }
+sqliteJdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqliteJdbc" }
 room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 room-testing = { module = "androidx.room:room-testing", version.ref = "room" }

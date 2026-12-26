@@ -2,8 +2,8 @@ package com.asterfall.accountbook.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.TransactionType
-import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -15,17 +15,27 @@ import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import com.asterfall.accountbook.domain.usecase.ledger.SetCategoryEnabledUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 
 internal data class CategoryEditor(
     val type: TransactionType,
-    val item: CategoryItem? = null,
+    val item: Category? = null,
+    val transactionCount: Int? = null,
     val saving: Boolean = false,
     val duplicate: Long? = null,
     val error: AppError? = null
 )
+
+internal fun List<Category>.matchesActive(active: List<Category>) =
+    mapTo(mutableSetOf()) { it.id } == active.mapTo(mutableSetOf()) { it.id }
+
+private fun List<Category>.enabledFor(type: TransactionType) = filter {
+    it.type == type && it.isEnabled && !SystemCategories.isSystemHidden(it)
+}
 
 @HiltViewModel
 internal class CategoryViewModel @Inject constructor(
@@ -34,37 +44,43 @@ internal class CategoryViewModel @Inject constructor(
     private val enable: SetCategoryEnabledUseCase,
     private val reorder: ReorderCategoriesUseCase
 ) : ViewModel() {
-    val items = MutableStateFlow<List<CategoryItem>>(emptyList())
-    val preview = MutableStateFlow<List<CategoryItem>?>(null)
+    val items = MutableStateFlow<List<Category>>(emptyList())
+    val preview = MutableStateFlow<List<Category>?>(null)
+    private var countJob: Job? = null
     val orderError = MutableStateFlow<AppError?>(null)
     private var savingOrder = false
     val editor = MutableStateFlow<CategoryEditor?>(null)
     val fault = MutableStateFlow<AppError?>(null)
     private var session: LedgerHandle? = null
 
-    fun attach(handle: LedgerHandle) {
+    fun attach(handle: LedgerHandle, warm: List<Category> = emptyList()) {
         if (session != null) return
         session = handle
+        items.value = warm
         viewModelScope.launch {
-            categories.observeAllWithCount(handle)
+            categories.observeAll(handle)
                 .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
-                .collect { items.value = it }
+                .collect { rows ->
+                    val order = preview.value
+                    val type = order?.firstOrNull()?.type
+                    if (type != null && !order.matchesActive(rows.enabledFor(type))) {
+                        preview.value = null
+                    }
+                    items.value = rows
+                }
         }
     }
 
     fun begin(type: TransactionType, id: Long): Boolean {
-        val enabled = items.value.filter {
-            it.category.type == type && it.category.isEnabled &&
-                !SystemCategories.isSystemHidden(it.category)
-        }
-        val valid = !savingOrder && session != null && enabled.any { it.category.id == id }
+        val enabled = items.value.enabledFor(type)
+        val valid = !savingOrder && session != null && enabled.any { it.id == id }
         if (valid) preview.value = enabled
         return valid
     }
 
     fun moveTo(id: Long, targetIndex: Int) {
         val list = preview.value.orEmpty()
-        val from = list.indexOfFirst { it.category.id == id }
+        val from = list.indexOfFirst { it.id == id }
         if (savingOrder || from < 0) return
         if (targetIndex !in list.indices || from == targetIndex) return
         preview.value = list.toMutableList().apply { add(targetIndex, removeAt(from)) }
@@ -77,22 +93,22 @@ internal class CategoryViewModel @Inject constructor(
             return
         }
         val handle = requireNotNull(session)
-        val type = list.first().category.type
+        val type = list.first().type
         savingOrder = true
         viewModelScope.launch {
-            val ids = list.map { it.category.id }
+            val ids = list.map { it.id }
             when (val result = reorder(handle, type, ids)) {
                 is AppResult.Failure -> orderError.value = result.error
 
                 is AppResult.Success -> {
                     // Room 的失效通知可能晚于写事务返回，避免短暂跳回旧顺序。
                     val current = items.value
-                    val byId = current.associateBy { it.category.id }
-                    if (ids.all { byId[it]?.category?.isEnabled == true }) {
+                    val byId = current.associateBy { it.id }
+                    if (ids.all { byId[it]?.isEnabled == true }) {
                         val ordered = ids.map(byId::getValue).iterator()
                         val moved = ids.toSet()
                         items.value =
-                            current.map { if (it.category.id in moved) ordered.next() else it }
+                            current.map { if (it.id in moved) ordered.next() else it }
                     }
                 }
             }
@@ -101,23 +117,37 @@ internal class CategoryViewModel @Inject constructor(
         }
     }
 
-    fun edit(type: TransactionType, item: CategoryItem? = null) {
+    fun edit(type: TransactionType, item: Category? = null) {
+        countJob?.cancel()
         editor.value = CategoryEditor(type, item)
+        if (item == null) return
+        val handle = session ?: return
+        countJob = viewModelScope.launch {
+            flow { emit(categories.transactionCount(handle, item.id)) }
+                .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
+                .collect { count ->
+                    val current = editor.value
+                    if (current?.item?.id == item.id) {
+                        editor.value = current.copy(transactionCount = count)
+                    }
+                }
+        }
     }
 
     fun dismiss() {
         val current = editor.value ?: return
         if (!current.saving) {
+            if (current.duplicate == null) countJob?.cancel()
             editor.value = if (current.duplicate != null) current.copy(duplicate = null) else null
         }
     }
 
     fun submit(name: String, icon: String) = write { handle, current ->
-        save(handle, current.type, name, icon, current.item?.category?.id)
+        save(handle, current.type, name, icon, current.item?.id)
     }
 
     fun setEnabled(enabled: Boolean) = write { handle, current ->
-        val id = current.duplicate ?: requireNotNull(current.item).category.id
+        val id = current.duplicate ?: requireNotNull(current.item).id
         when (val result = enable(handle, id, enabled)) {
             is AppResult.Success -> CategorySaveResult.Saved(id)
             is AppResult.Failure -> CategorySaveResult.Failed(result.error)
@@ -129,15 +159,18 @@ internal class CategoryViewModel @Inject constructor(
         if (current.saving) return
         editor.value = current.copy(saving = true, error = null, duplicate = null)
         viewModelScope.launch {
-            editor.value = when (val result = operation(requireNotNull(session), current)) {
+            val result = operation(requireNotNull(session), current)
+            val latest = current.copy(transactionCount = editor.value?.transactionCount)
+            editor.value = when (result) {
                 is CategorySaveResult.Saved -> null
 
-                is CategorySaveResult.DuplicateDisabled -> current.copy(
+                is CategorySaveResult.DuplicateDisabled -> latest.copy(
                     duplicate = result.existingId
                 )
 
-                is CategorySaveResult.Failed -> failure(current, result.error)
+                is CategorySaveResult.Failed -> failure(latest, result.error)
             }
+            if (editor.value == null) countJob?.cancel()
         }
     }
 

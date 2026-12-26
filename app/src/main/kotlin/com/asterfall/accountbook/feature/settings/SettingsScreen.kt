@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.asterfall.accountbook.BuildConfig
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.repository.ThemeMode
 import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
@@ -84,6 +85,12 @@ internal fun SettingsScreen(
         }
         SectionTitle(R.string.protection)
         SettingsCard(protection)
+        Text(
+            stringResource(R.string.app_version, BuildConfig.VERSION_NAME),
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
     if (choosing) {
         AccountBookBottomSheet({ choosing = false }) {

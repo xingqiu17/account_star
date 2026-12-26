@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -14,9 +16,26 @@ android {
         applicationId = "com.asterfall.accountbook"
         minSdk = 31
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.4.2"
+        versionCode = 13
+        versionName = "1.4.3"
         testInstrumentationRunner = "com.asterfall.accountbook.LedgerTestRunner"
+    }
+
+    val signingFile = rootProject.file("keystore.properties")
+    if (signingFile.isFile) {
+        val local = Properties().apply { signingFile.inputStream().use { load(it) } }
+        val fields = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+        if (fields.all { !local.getProperty(it).isNullOrBlank() }) {
+            val keyStore = rootProject.file(local.getProperty("storeFile"))
+            if (keyStore.isFile) {
+                signingConfigs.create("release") {
+                    storeFile = keyStore
+                    storePassword = local.getProperty("storePassword")
+                    keyAlias = local.getProperty("keyAlias")
+                    keyPassword = local.getProperty("keyPassword")
+                }
+            }
+        }
     }
 
     buildTypes {
@@ -24,6 +43,7 @@ android {
             applicationIdSuffix = ".debug"
         }
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -44,6 +64,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
