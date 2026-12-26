@@ -6,6 +6,15 @@
     <string name="filter_reset">重置</string>
     <string name="reset_filters">重置筛选</string>
     <string name="date_range">%1$s 至 %2$s</string>
+    <string name="chip_current">MM-dd</string>
+    <string name="chip_full">yyyy.MM.dd</string>
+    <string name="chip_month_day">MM.dd</string>
+    <string name="chip_short_year">yy.MM.dd</string>
+    <string name="chip_current_range">%1$s ~ %2$s</string>
+    <string name="chip_range">%1$s~%2$s</string>
+    <string name="chip_from">%1$s 起</string>
+    <string name="chip_until">至 %1$s</string>
+    <string name="summary_yuan">%1$s 元</string>
     <string name="start_date">开始：%1$s</string>
     <string name="end_date">结束：%1$s</string>
     <string name="all_values">不限</string>

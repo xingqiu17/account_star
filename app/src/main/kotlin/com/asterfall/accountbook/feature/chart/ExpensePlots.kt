@@ -61,6 +61,7 @@ import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.roundToInt
 
@@ -251,6 +252,20 @@ private fun ExpenseRing.hit(delta: Offset): Sector {
     } ?: sectors.last()
 }
 
+internal enum class TrendGesture {
+    PENDING,
+    SELECT,
+    SCROLL;
+
+    companion object {
+        fun resolve(dx: Float, dy: Float, slop: Float): TrendGesture = when {
+            dx * dx + dy * dy <= slop * slop -> PENDING
+            abs(dx) > abs(dy) -> SELECT
+            else -> SCROLL
+        }
+    }
+}
+
 @Composable
 internal fun TrendLine(rows: List<DailyExpense>, date: LocalDate?, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -258,22 +273,30 @@ internal fun TrendLine(rows: List<DailyExpense>, date: LocalDate?, select: (Int)
     val peak = remember(rows) { rows.maxOf { it.amountFen } }
     val index = rows.indexOfFirst { it.date == date }
     val ticks = minOf(rows.size, MAX_TICKS)
-    Column(
-        Modifier.fillMaxWidth().chartCard().padding(12.dp).pointerInput(rows.size) {
-            // 子画布先消费移动，不把拖动交给外层横滑切月。
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                down.consume()
-                select(dayIndex(down.position.x, size.width, rows.size))
-                do {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                    select(dayIndex(change.position.x, size.width, rows.size))
+    val padding = 12.dp
+    val input = Modifier.fillMaxWidth().pointerInput(rows.size) {
+        val inset = padding.roundToPx()
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            var gesture = TrendGesture.PENDING
+            do {
+                val change = awaitPointerEvent().changes.singleOrNull() ?: return@awaitEachGesture
+                if (change.id != down.id || change.isConsumed) return@awaitEachGesture
+                if (gesture == TrendGesture.PENDING) {
+                    val delta = change.position - down.position
+                    gesture = TrendGesture.resolve(delta.x, delta.y, viewConfiguration.touchSlop)
+                    if (gesture == TrendGesture.SCROLL) return@awaitEachGesture
+                }
+                if (gesture == TrendGesture.SELECT || !change.pressed) {
                     change.consume()
-                } while (change.pressed)
-            }
+                    // 热区含内边距，选日坐标仍以画布为准。
+                    val width = (size.width - 2 * inset).coerceAtLeast(1)
+                    select(dayIndex(change.position.x - inset, width, rows.size))
+                }
+            } while (change.pressed)
         }
-    ) {
+    }
+    Column(input.chartCard().padding(padding)) {
         Text(
             stringResource(R.string.trend_peak, AmountRules.display(peak)),
             color = colors.onSurfaceVariant,

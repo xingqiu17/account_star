@@ -42,15 +42,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -63,7 +58,9 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
@@ -83,6 +80,13 @@ import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 
+private val shortHeight = 240.dp
+private val largeTextHeight = 320.dp
+private const val LARGE_TEXT_SCALE = 1.2f
+
+internal fun scrollFilters(height: Dp, fontScale: Float): Boolean =
+    height < shortHeight || (height < largeTextHeight && fontScale > LARGE_TEXT_SCALE)
+
 @Composable
 internal fun SearchScreen(
     handle: LedgerHandle,
@@ -95,24 +99,25 @@ internal fun SearchScreen(
     val filter by model.filter.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
     val error by model.error.collectAsStateWithLifecycle()
-    val requester = remember { FocusRequester() }
-    var focus by rememberSaveable { mutableStateOf(initial == ExpenseFilter()) }
-    LaunchedEffect(handle) {
-        model.attach(handle, initial)
-        if (focus) {
-            requester.requestFocus()
-            focus = false
+    val focus = LocalFocusManager.current
+    val reset: (() -> Unit)? = if (hasActiveFilter(filter)) {
+        {
+            focus.clearFocus()
+            model.reset()
         }
+    } else {
+        null
     }
+    LaunchedEffect(handle) { model.attach(handle, initial) }
     Column(Modifier.fillMaxSize()) {
-        SearchBar(filter.keyword, requester, back, model::keyword)
+        SearchBar(filter.keyword, back, model::keyword)
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                 .navigationBarsPadding().imePadding()
         ) {
-            val short = maxHeight < 200.dp
-            FilterHost(filter, today, model) { filters ->
+            val short = scrollFilters(maxHeight, LocalDensity.current.fontScale)
+            FilterHost(filter, today, model, reset) { filters ->
                 Column {
                     if (!short) filters()
                     val current = feed
@@ -122,7 +127,6 @@ internal fun SearchScreen(
                             error?.let { failure -> item(key = "error") { SearchError(failure) } }
                         }
                     } else {
-                        val reset = if (hasActiveFilter(filter)) model::reset else null
                         key(current) { Matches(current, if (short) filters else null, reset, edit) }
                     }
                 }
@@ -132,12 +136,7 @@ internal fun SearchScreen(
 }
 
 @Composable
-private fun SearchBar(
-    keyword: String,
-    requester: FocusRequester,
-    back: () -> Unit,
-    change: (String) -> Unit
-) {
+private fun SearchBar(keyword: String, back: () -> Unit, change: (String) -> Unit) {
     val focus = LocalFocusManager.current
     val warm = LocalAccountBookColors.current
     val color = MaterialTheme.colorScheme
@@ -162,7 +161,7 @@ private fun SearchBar(
         BasicTextField(
             keyword,
             change,
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp).focusRequester(requester)
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 .onFocusChanged { focused = it.isFocused }
                 .background(color.surfaceContainerLowest, shape)
                 .border(1.5.dp, if (focused) color.secondary else warm.divider, shape),
@@ -218,6 +217,7 @@ private fun SearchError(error: AppError) {
 internal fun SearchButton(label: Int, action: () -> Unit) {
     TextButton(
         onClick = action,
+        modifier = Modifier.heightIn(min = 48.dp),
         colors = ButtonDefaults.textButtonColors(
             containerColor = LocalAccountBookColors.current.mutedSurface
         ),
@@ -226,8 +226,7 @@ internal fun SearchButton(label: Int, action: () -> Unit) {
         Text(
             stringResource(label),
             color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false
+            maxLines = 2
         )
     }
 }
@@ -250,7 +249,7 @@ internal fun Matches(
     val append = pages.loadState.append
     LazyColumn(Modifier.fillMaxSize()) {
         if (filters != null) item(key = "filters") { filters() }
-        item(key = "summary") { SummaryCard(summary, compact, feed::retrySummary) }
+        item(key = "summary") { SummaryBar(summary, feed::retrySummary) }
         val (rows, groups) = grouped.value
         if (refresh is LoadState.Error) {
             item { Retry(R.string.read_error, pages::retry) }
@@ -286,42 +285,47 @@ internal fun Matches(
 }
 
 @Composable
-private fun SummaryCard(summary: Load<ExpenseSummary>, compact: Boolean, retry: () -> Unit) {
+private fun SummaryBar(summary: Load<ExpenseSummary>, retry: () -> Unit) {
     val warm = LocalAccountBookColors.current
     val color = MaterialTheme.colorScheme
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(12.dp),
         color = warm.card,
         border = BorderStroke(1.dp, warm.divider)
     ) {
-        Box(
-            Modifier.drawBehind {
-                drawRect(color.primary, size = Size(4.dp.toPx(), size.height))
-            }
-        ) {
-            when (summary) {
-                Load.Failed -> Retry(R.string.summary_error, retry)
+        when (summary) {
+            Load.Failed -> Retry(R.string.summary_error, retry)
 
-                Load.Loading -> Loading()
+            Load.Loading -> Loading()
 
-                is Load.Data -> FlowRow(
-                    Modifier.fillMaxWidth().padding(16.dp, 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    maxItemsInEachRow = if (compact) 1 else 2
-                ) {
+            is Load.Data -> FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    stringResource(R.string.expense_count, summary.value.count),
+                    Modifier.align(Alignment.CenterVertically).padding(end = 8.dp),
+                    fontSize = 13.sp,
+                    color = color.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        stringResource(R.string.expense_count, summary.value.count),
+                        stringResource(R.string.expense),
                         Modifier.align(Alignment.CenterVertically),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Normal,
                         color = color.onSurfaceVariant
                     )
                     Text(
                         stringResource(
-                            R.string.expense_amount,
+                            R.string.summary_yuan,
                             AmountRules.display(summary.value.totalFen)
                         ),
-                        style = MaterialTheme.typography.headlineSmall.tabularNumbers(),
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = color.onSurface
                     )
                 }
             }

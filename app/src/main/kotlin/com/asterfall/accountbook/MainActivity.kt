@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.asterfall.accountbook.domain.repository.SettingsRepository
 import com.asterfall.accountbook.domain.repository.ThemeMode
+import com.asterfall.accountbook.feature.capture.requestCatchUp
 import com.asterfall.accountbook.navigation.AppNavHost
 import com.asterfall.accountbook.navigation.PendingActions
 import com.asterfall.accountbook.navigation.pendingAction
@@ -40,6 +41,11 @@ class MainActivity : ComponentActivity() {
     private fun accept(incoming: Intent) {
         setIntent(Intent())
         incoming.pendingAction()?.let(actions::enqueue)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        applicationContext.requestCatchUp()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

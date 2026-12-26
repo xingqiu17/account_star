@@ -6,7 +6,7 @@ import androidx.room.withTransaction
 import com.asterfall.accountbook.data.database.LedgerSession
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.Rejected
-import com.asterfall.accountbook.data.database.advanceEpoch
+import com.asterfall.accountbook.data.database.replay
 import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.repository.SpreadsheetImportOutcome
@@ -24,7 +24,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
-private suspend fun <T> sheetResult(block: suspend () -> T): AppResult<T> {
+internal suspend fun <T> sheetResult(block: suspend () -> T): AppResult<T> {
     val result = protectedResult {
         try {
             block()
@@ -153,7 +153,7 @@ internal class SpreadsheetTransfers(
         val preview = sheet.preview
         var previous = ""
         var created = ""
-        var committed = false
+        val recovery = RecoveryCommit()
         try {
             manager.exclusive(session) {
                 val caller = currentCoroutineContext()
@@ -165,24 +165,25 @@ internal class SpreadsheetTransfers(
                 }
                 // 避免事务已经落盘但取消打断返回，导致误删新恢复点。
                 withContext(NonCancellable) {
+                    val next = "${preview.ledgerId}|$created"
                     session.database.withTransaction {
                         session.recheck(sheet, caller, skip)
                         session.insertSheet(sheet, files.calendar.nowMillis(), caller, skip)
                         session.connection.commitSheet(preview, created)
                         session.guard.checkActive()
                         caller.ensureActive()
+                        manager.captureStore.transitions.prepare(
+                            "${preview.ledgerId}|$previous",
+                            next
+                        )
                     }
-                    manager.captureStore.advanceEpoch(
-                        "${preview.ledgerId}|$previous",
-                        "${preview.ledgerId}|$created"
-                    )
-                    committed = true
+                    recovery.confirm { manager.captureStore.replay(next) }
                 }
             }
         } finally {
-            val obsolete = if (committed) previous else created
+            val obsolete = recovery.obsolete(previous, created)
             if (obsolete.isNotEmpty()) runCatching { files.recoveryFile(obsolete).delete() }
-            if (committed) {
+            if (recovery.committed) {
                 withContext(NonCancellable) {
                     coordinator.onLedgerChanged(preview.ledgerId, preview.revision + 1)
                 }

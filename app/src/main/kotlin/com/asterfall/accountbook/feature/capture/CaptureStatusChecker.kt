@@ -18,7 +18,8 @@ internal data class CaptureStatus(
     val notifications: Boolean,
     val channel: Boolean = true,
     val ignoringBattery: Boolean = true,
-    val reconnecting: Boolean = false
+    val reconnecting: Boolean = false,
+    val readSms: Boolean = false
 ) {
     val alerts get() = post && notifications && channel
     val listener get() = access && connected
@@ -31,6 +32,21 @@ internal data class CaptureStatus(
         val fromSms = bankSmsEnabled && sms && !missingBanks
         masterEnabled && (fromApps || fromSms)
     }
+}
+
+internal fun CaptureStatus.runtimePermission(request: CapturePermissionRequest) = when (request) {
+    CapturePermissionRequest.NOTIFICATION_ACCESS -> null
+
+    CapturePermissionRequest.RECEIVE_SMS -> Manifest.permission.RECEIVE_SMS.takeUnless { sms }
+
+    CapturePermissionRequest.READ_SMS -> Manifest.permission.READ_SMS.takeUnless { readSms }
+
+    CapturePermissionRequest.POST_NOTIFICATIONS ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !post) {
+            Manifest.permission.POST_NOTIFICATIONS
+        } else {
+            null
+        }
 }
 
 internal fun CaptureStatus?.summary(config: AutoCaptureConfig) = when {
@@ -69,7 +85,8 @@ internal object CaptureStatusChecker {
             runCatching {
                 context.getSystemService(PowerManager::class.java)
                     ?.isIgnoringBatteryOptimizations(context.packageName) == true
-            }.getOrDefault(false)
+            }.getOrDefault(false),
+            readSms = granted(Manifest.permission.READ_SMS)
         )
     }
 }

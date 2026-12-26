@@ -21,12 +21,16 @@ class BackupRulesTest {
         }
         assertFalse(File("src/main/res/xml/bill_accessibility_service.xml").exists())
         val permissions = manifest.getElementsByTagName("uses-permission")
-        val blocked = setOf("INTERNET", "ACCESS_NETWORK_STATE", "READ_SMS", "FOREGROUND_SERVICE")
+        val blocked = setOf("INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE")
+        val sms = mutableSetOf<String>()
         for (index in 0 until permissions.length) {
             val permission = permissions.item(index) as Element
             val name = permission.getAttribute("android:name").substringAfterLast('.')
-            assertTrue(name !in blocked || permission.getAttribute("tools:node") == "remove")
+            if (permission.getAttribute("tools:node") == "remove") continue
+            assertFalse(name in blocked)
+            if (name.endsWith("_SMS")) sms += name
         }
+        assertEquals(setOf("RECEIVE_SMS", "READ_SMS"), sms)
     }
 
     @Test

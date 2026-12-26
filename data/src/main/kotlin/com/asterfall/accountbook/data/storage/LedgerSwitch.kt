@@ -45,7 +45,7 @@ internal class LedgerSwitch(private val store: ActiveLedgerStore, val plan: Open
     }
 
     // 只接受指针指定的文件。主路径已有任何文件时，不用暂存库覆盖。
-    fun finish(verify: (File) -> Unit) {
+    fun finish(beforePublish: (String) -> Unit, verify: (File) -> Unit) {
         requireLedger(store.inspect() == plan, LedgerProblem.MISMATCH)
         if (Files.notExists(database.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             requireLedger(staged.regular(), LedgerProblem.INCOMPLETE)
@@ -56,6 +56,7 @@ internal class LedgerSwitch(private val store: ActiveLedgerStore, val plan: Open
         }
         requireLedger(database.regular(), LedgerProblem.INCOMPLETE)
         verify(database)
+        beforePublish(plan.id)
         store.complete(plan)
     }
 }

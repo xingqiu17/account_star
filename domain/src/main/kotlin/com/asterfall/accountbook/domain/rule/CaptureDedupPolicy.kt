@@ -33,6 +33,12 @@ object CaptureDedupPolicy {
         }
     }
 
+    fun matchesUndone(current: ParsedCapture, candidate: DedupCandidate): Boolean =
+        candidate.eligibleFor(current) && (
+            candidate.isProxyFor(current.channel) ||
+                current.findMergeTarget(listOf(candidate)) != null
+            )
+
     private fun DedupCandidate.eligibleFor(current: ParsedCapture): Boolean {
         val at = current.timestampMillis
         return type == current.type && amountFen == current.amountFen &&
@@ -74,12 +80,12 @@ object CaptureDedupPolicy {
 
     private fun ParsedCapture.sameMerchant(other: DedupCandidate) =
         hasMerchantName && other.hasMerchantName && normalizedName == other.normalizedName
-
-    private fun ParsedCapture.sameUnnamedBank(other: DedupCandidate) =
-        channel.role == CaptureSourceRole.BANK && other.channel.role == CaptureSourceRole.BANK &&
-            !bankCode.isNullOrBlank() && bankCode == other.bankCode &&
-            !hasMerchantName && !other.hasMerchantName
 }
+
+private fun ParsedCapture.sameUnnamedBank(other: DedupCandidate) =
+    channel.role == CaptureSourceRole.BANK && other.channel.role == CaptureSourceRole.BANK &&
+        !bankCode.isNullOrBlank() && bankCode == other.bankCode &&
+        !hasMerchantName && !other.hasMerchantName
 
 private fun DedupCandidate.isSmsPair(source: CaptureChannel) = when (source) {
     CaptureChannel.BANK_SMS -> CaptureChannel.BANK_SMS_NOTIFICATION in mergedChannels

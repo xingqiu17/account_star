@@ -5,13 +5,17 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.asterfall.accountbook.data.database.CaptureStoreV6.markHash
+import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.ProxyTarget
 import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
 import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy.WINDOW_MILLIS
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private val retentionMillis = TimeUnit.DAYS.toMillis(7)
@@ -23,18 +27,116 @@ internal fun captureWindow(at: Long) = (at - WINDOW_MILLIS)..(at + WINDOW_MILLIS
 internal fun fingerprintActive(stored: Long, undone: Boolean, at: Long, now: Long) =
     if (undone) stored in (now - WINDOW_MILLIS)..now else stored in captureWindow(at)
 
+internal interface CaptureProgress {
+    fun cursor(epoch: String): CaptureCatchUpCursor?
+    fun write(cursor: CaptureCatchUpCursor)
+    fun seen(epoch: String, hash: String, window: LongRange): Boolean
+    fun replacedAt(epoch: String): Long
+    fun pair(epoch: String, consumption: Consumption): Boolean
+    fun mark(epoch: String, consumed: Consumption)
+    fun settle(epoch: String, hashes: Set<String>)
+    fun touch(epoch: String, hashes: Set<String>, now: Long)
+}
+
 internal interface CaptureHistory {
+    val progress: CaptureProgress
     fun prune(epoch: String, now: Long)
     fun pending(epoch: String): List<CaptureRecord>
     fun exact(epoch: String, entry: ParsedCapture, now: Long): Boolean
-    fun candidates(epoch: String, entry: ParsedCapture): List<CaptureRecord>
-    fun find(epoch: String, event: String): CaptureRecord?
-    fun save(record: CaptureRecord, fingerprint: CaptureFingerprint? = null)
+    fun candidates(
+        epoch: String,
+        entry: ParsedCapture,
+        state: CaptureState = CaptureState.COMMITTED
+    ): List<CaptureRecord>
+    fun find(
+        epoch: String,
+        event: String,
+        state: CaptureState = CaptureState.COMMITTED
+    ): CaptureRecord?
+    fun save(
+        record: CaptureRecord,
+        fingerprint: CaptureFingerprint? = null,
+        consumed: Consumption? = null
+    )
     fun discard(record: CaptureRecord)
     fun undo(record: CaptureRecord, now: Long)
 }
 
-private const val STORE_VERSION = 5
+private const val STORE_VERSION = 6
+private const val SENDER_VERSION = 5
+private val sinceColumns = mapOf(
+    CaptureChannel.BANK_SMS to "sms_since",
+    CaptureChannel.WECHAT_NOTIFICATION to "wechat_since",
+    CaptureChannel.ALIPAY_NOTIFICATION to "alipay_since",
+    CaptureChannel.BANK_APP_NOTIFICATION to "bank_app_since",
+    CaptureChannel.BANK_SMS_NOTIFICATION to "bank_sms_notif_since"
+)
+
+internal object CaptureStoreV6 {
+    fun SQLiteDatabase.markHash(epoch: String, hash: String, kind: String, now: Long) {
+        val fields = arrayOf<Any>(hash, epoch, now, kind)
+        execSQL("INSERT OR REPLACE INTO capture_seen VALUES(?,?,?,?)", fields)
+    }
+
+    private val tables = listOf(
+        "capture_records",
+        "capture_seen",
+        "capture_watermark",
+        "capture_sms_claims"
+    )
+
+    const val SETTLE = """UPDATE capture_sms_claims SET paired=1 WHERE ledger_epoch=?
+        AND source='BROADCAST' AND signal_hash=? AND paired=0"""
+
+    const val PAIR = """UPDATE capture_sms_claims SET paired=1 WHERE claim_id=(
+        SELECT claim_id FROM capture_sms_claims WHERE ledger_epoch=? AND body_hash=?
+        AND source<>? AND paired=0 AND event_time BETWEEN ? AND ?
+        ORDER BY event_time, rowid LIMIT 1)"""
+
+    fun clear(execute: (String) -> Unit) {
+        execute("DELETE FROM capture_fingerprints")
+        for (table in tables) execute("DELETE FROM $table")
+        execute("UPDATE capture_meta SET pending_clear=0 WHERE id=1")
+    }
+
+    fun advance(execute: (String) -> Unit) {
+        for (table in tables) execute("UPDATE $table SET ledger_epoch=? WHERE ledger_epoch=?")
+    }
+
+    fun prune(epoch: String, now: Long, delete: (String, String, Array<String>) -> Unit) {
+        val stale = "ledger_epoch<>? OR (SELECT pending_clear FROM capture_meta WHERE id=1)=1"
+        val expired = "$stale OR (captured_at<? AND state IN ('COMMITTED','UNDONE'))"
+        delete("capture_records", expired, arrayOf(epoch, captureCutoff(now).toString()))
+        delete("capture_fingerprints", ORPHAN, emptyArray())
+        delete("capture_watermark", stale, arrayOf(epoch))
+        val args = arrayOf(epoch, (now - CaptureCatchUpPolicy.SEEN_RETENTION_MILLIS).toString())
+        delete("capture_seen", "$stale OR seen_at<?", args)
+        delete("capture_sms_claims", "$stale OR created_at<?", args)
+    }
+
+    fun migrateFromV5(execute: (String) -> Unit) {
+        execute(
+            """CREATE TABLE capture_seen(signal_hash TEXT PRIMARY KEY,ledger_epoch TEXT NOT NULL,
+                seen_at INTEGER NOT NULL,kind TEXT NOT NULL)"""
+        )
+        execute("ALTER TABLE capture_meta ADD COLUMN replaced_at INTEGER NOT NULL DEFAULT 0")
+        execute("ALTER TABLE capture_records ADD COLUMN pending_body_hash TEXT")
+        execute("ALTER TABLE capture_records ADD COLUMN pending_sms_source TEXT")
+        execute("ALTER TABLE capture_records ADD COLUMN pending_received_at INTEGER")
+        execute(
+            """CREATE TABLE capture_sms_claims(claim_id TEXT PRIMARY KEY,ledger_epoch TEXT NOT NULL,
+                body_hash TEXT NOT NULL,event_time INTEGER NOT NULL,source TEXT NOT NULL,
+                paired INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,signal_hash TEXT)"""
+        )
+        val fields = sinceColumns.values.joinToString { "$it INTEGER NOT NULL DEFAULT 0" }
+        execute(
+            """CREATE TABLE capture_watermark(id INTEGER PRIMARY KEY CHECK(id=1),
+                ledger_epoch TEXT NOT NULL,config_generation INTEGER NOT NULL,
+                last_sms_id INTEGER NOT NULL DEFAULT -1,sms_toggle_gen INTEGER NOT NULL DEFAULT 0,
+                $fields)"""
+        )
+    }
+}
 private const val RETIRED_CHANNELS_VERSION = 4
 
 internal object CaptureStoreV5 {
@@ -60,6 +162,10 @@ private const val META = "CREATE TABLE capture_meta(id INTEGER PRIMARY KEY CHECK
 internal class AutoCaptureStore(context: Context, internal val file: File) :
     SQLiteOpenHelper(context, file.absolutePath, null, STORE_VERSION),
     CaptureHistory {
+    override val progress: CaptureProgress = SqlCaptureProgress(this)
+
+    internal val transitions = CaptureTransitions(requireNotNull(file.parentFile))
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE capture_records(
@@ -79,6 +185,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         db.execSQL("CREATE INDEX capture_time ON capture_records(captured_at)")
         db.execSQL(META)
         db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
+        CaptureStoreV6.migrateFromV5(db::execSQL)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -130,14 +237,12 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             db.delete("capture_records", "channel IN (?,?)", retired)
             db.delete("capture_fingerprints", ORPHAN, null)
         }
-        if (oldVersion < STORE_VERSION) CaptureStoreV5.migrateFromV4(db::execSQL)
+        if (oldVersion < SENDER_VERSION) CaptureStoreV5.migrateFromV4(db::execSQL)
+        if (oldVersion < STORE_VERSION) CaptureStoreV6.migrateFromV5(db::execSQL)
     }
 
-    override fun prune(epoch: String, now: Long) = update {
-        val expired = "ledger_epoch<>? OR (captured_at<? AND state IN ('COMMITTED','UNDONE')) " +
-            "OR (SELECT pending_clear FROM capture_meta WHERE id=1)=1"
-        delete("capture_records", expired, arrayOf(epoch, captureCutoff(now).toString()))
-        delete("capture_fingerprints", ORPHAN, null)
+    override fun prune(epoch: String, now: Long) = checkedUpdate(epoch) {
+        CaptureStoreV6.prune(epoch, now) { table, where, args -> delete(table, where, args) }
         execSQL("UPDATE capture_meta SET pending_clear=0 WHERE id=1 AND pending_clear=1")
     }
 
@@ -145,7 +250,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         val sql = """SELECT f.captured_at,r.state FROM capture_fingerprints f
             JOIN capture_records r USING(event_id) WHERE r.ledger_epoch=? AND f.fingerprint=?
             AND r.state IN ('COMMITTED','UNDONE')"""
-        return readableDatabase.rawQuery(sql, arrayOf(epoch, entry.exactFingerprint)).use { rows ->
+        val args = arrayOf(epoch, entry.exactFingerprint)
+        return checkedDatabase(epoch).rawQuery(sql, args).use { rows ->
             while (rows.moveToNext()) {
                 val undone = rows.getString(1) == "UNDONE"
                 if (fingerprintActive(rows.getLong(0), undone, entry.timestampMillis, now)) {
@@ -156,12 +262,17 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         }
     }
 
-    override fun candidates(epoch: String, entry: ParsedCapture): List<CaptureRecord> {
+    override fun candidates(
+        epoch: String,
+        entry: ParsedCapture,
+        state: CaptureState
+    ): List<CaptureRecord> {
         val window = captureWindow(entry.timestampMillis)
         return queryRecords(
-            "ledger_epoch=? AND state='COMMITTED' AND type=? AND amount_fen=? " +
+            "ledger_epoch=? AND state=? AND type=? AND amount_fen=? " +
                 "AND captured_at BETWEEN ? AND ? ORDER BY captured_at DESC",
             epoch,
+            state.name,
             entry.type.name,
             entry.amountFen.toString(),
             window.first.toString(),
@@ -169,8 +280,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         )
     }
 
-    override fun find(epoch: String, event: String) =
-        queryRecords("ledger_epoch=? AND event_id=? AND state='COMMITTED'", epoch, event)
+    override fun find(epoch: String, event: String, state: CaptureState) =
+        queryRecords("ledger_epoch=? AND event_id=? AND state=?", epoch, event, state.name)
             .singleOrNull()
 
     override fun pending(epoch: String) = queryRecords(
@@ -178,7 +289,15 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         epoch
     )
 
-    override fun save(record: CaptureRecord, fingerprint: CaptureFingerprint?) = update {
+    override fun save(
+        record: CaptureRecord,
+        fingerprint: CaptureFingerprint?,
+        consumed: Consumption?
+    ) = checkedUpdate(record.epoch) {
+        if (consumed != null) {
+            consumed.hash?.let { markHash(record.epoch, it, "EVENT", consumed.at) }
+            consumed.claim?.let { insertClaim(record.epoch, it, consumed.at) }
+        }
         if (record.state == CaptureState.PENDING_INSERT && fingerprint != null) {
             insertOrThrow("capture_records", null, record.values())
         } else {
@@ -191,46 +310,131 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         }
     }
 
-    override fun discard(record: CaptureRecord) = update {
+    override fun discard(record: CaptureRecord) = checkedUpdate(record.epoch) {
         val where = "ledger_epoch=? AND event_id=? AND state='PENDING_INSERT'"
         if (delete("capture_records", where, arrayOf(record.epoch, record.eventId)) == 1) {
             delete("capture_fingerprints", "event_id=?", arrayOf(record.eventId))
         }
     }
 
-    override fun undo(record: CaptureRecord, now: Long) = update {
+    override fun undo(record: CaptureRecord, now: Long) = checkedUpdate(record.epoch) {
         replaceSnapshot(record.copy(state = CaptureState.UNDONE))
+        for (key in record.candidate.eventKeys.filter(::isSignalHash)) {
+            markHash(record.epoch, key, "EVENT", now)
+        }
         val sql = "UPDATE capture_fingerprints SET captured_at=? WHERE event_id=?"
         execSQL(sql, arrayOf<Any>(now, record.eventId))
     }
 }
 
-internal fun AutoCaptureStore.afterReplacement() {
-    if (!file.exists()) return
-    runCatching {
-        writableDatabase.execSQL("UPDATE capture_meta SET pending_clear=1 WHERE id=1")
-        update {
-            delete("capture_fingerprints", null, null)
-            delete("capture_records", null, null)
-            execSQL("UPDATE capture_meta SET pending_clear=0 WHERE id=1")
-        }
-    }
+private fun SQLiteDatabase.insertClaim(epoch: String, claim: SmsClaim, now: Long) {
+    val args = arrayOf<Any?>(
+        UUID.randomUUID().toString(),
+        epoch,
+        claim.hash,
+        claim.time,
+        claim.source.name,
+        now,
+        claim.signalHash
+    )
+    execSQL("INSERT INTO capture_sms_claims VALUES(?,?,?,?,?,0,?,?)", args)
 }
 
-internal fun AutoCaptureStore.advanceEpoch(previous: String, next: String) {
-    if (!file.exists() || previous == next) return
-    runCatching {
-        update {
-            execSQL(
-                "UPDATE capture_records SET ledger_epoch=? WHERE ledger_epoch=?",
-                arrayOf(next, previous)
+private fun AutoCaptureStore.checkedDatabase(epoch: String): SQLiteDatabase {
+    replay(epoch)
+    return writableDatabase
+}
+
+private class SqlCaptureProgress(private val store: AutoCaptureStore) : CaptureProgress {
+    override fun cursor(epoch: String): CaptureCatchUpCursor? {
+        val sql = "SELECT * FROM capture_watermark WHERE ledger_epoch=?"
+        return store.checkedDatabase(epoch).rawQuery(sql, arrayOf(epoch)).use { row ->
+            if (!row.moveToFirst()) return@use null
+            fun number(column: String) = row.getLong(row.getColumnIndexOrThrow(column))
+            CaptureCatchUpCursor(
+                epoch,
+                number("config_generation"),
+                number("last_sms_id"),
+                sinceColumns.mapValues { number(it.value) }.filterValues { it > 0 },
+                number("sms_toggle_gen")
             )
         }
     }
+
+    override fun write(cursor: CaptureCatchUpCursor) {
+        val values = ContentValues().apply {
+            put("id", 1)
+            put("ledger_epoch", cursor.epoch)
+            put("config_generation", cursor.generation)
+            put("last_sms_id", cursor.lastSmsId)
+            put("sms_toggle_gen", cursor.smsToggleGen)
+            for ((channel, column) in sinceColumns) put(column, cursor.since[channel] ?: 0L)
+        }
+        store.checkedDatabase(cursor.epoch).replaceOrThrow("capture_watermark", null, values)
+    }
+
+    override fun seen(epoch: String, hash: String, window: LongRange): Boolean {
+        val sql = "SELECT 1 FROM capture_seen WHERE ledger_epoch=? AND signal_hash=? " +
+            "AND seen_at BETWEEN ? AND ?"
+        val args = arrayOf(epoch, hash, window.first.toString(), window.last.toString())
+        return store.checkedDatabase(epoch).rawQuery(sql, args).use { it.moveToFirst() }
+    }
+
+    override fun replacedAt(epoch: String) = store.checkedDatabase(epoch).rawQuery(
+        "SELECT replaced_at FROM capture_meta WHERE id=1",
+        null
+    ).use {
+        check(it.moveToFirst())
+        it.getLong(0)
+    }
+
+    override fun pair(epoch: String, consumption: Consumption): Boolean {
+        val claim = requireNotNull(consumption.claim)
+        var paired = false
+        store.checkedUpdate(epoch) {
+            paired = compileStatement(CaptureStoreV6.PAIR).use {
+                it.bindAllArgsAsStrings(
+                    arrayOf(
+                        epoch,
+                        claim.hash,
+                        claim.source.name,
+                        claim.window.first.toString(),
+                        claim.window.last.toString()
+                    )
+                )
+                it.executeUpdateDelete() == 1
+            }
+            if (paired) consumption.hash?.let { markHash(epoch, it, "EVENT", consumption.at) }
+        }
+        return paired
+    }
+
+    override fun settle(epoch: String, hashes: Set<String>) = store.checkedUpdate(epoch) {
+        compileStatement(CaptureStoreV6.SETTLE).use { statement ->
+            statement.bindString(1, epoch)
+            for (hash in hashes) {
+                statement.bindString(2, hash)
+                statement.executeUpdateDelete()
+            }
+        }
+    }
+
+    override fun mark(epoch: String, consumed: Consumption) = store.checkedUpdate(epoch) {
+        val event = consumed.hash ?: return@checkedUpdate
+        markHash(epoch, event, "EVENT", consumed.at)
+        if (consumed.preciseInbox) execSQL(CaptureStoreV6.SETTLE, arrayOf(epoch, event))
+    }
+
+    override fun touch(epoch: String, hashes: Set<String>, now: Long) = store.checkedUpdate(epoch) {
+        val sql = "UPDATE capture_seen SET seen_at=? WHERE ledger_epoch=? AND signal_hash=?"
+        for (hash in hashes) execSQL(sql, arrayOf<Any>(now, epoch, hash))
+    }
 }
 
-private fun SQLiteOpenHelper.queryRecords(where: String, vararg args: String): List<CaptureRecord> =
-    readableDatabase.rawQuery("SELECT * FROM capture_records WHERE $where", args).use { cursor ->
+private fun AutoCaptureStore.queryRecords(where: String, vararg args: String): List<CaptureRecord> =
+    checkedDatabase(
+        args.first()
+    ).rawQuery("SELECT * FROM capture_records WHERE $where", args).use { cursor ->
         buildList { while (cursor.moveToNext()) cursor.record()?.let { add(it) } }
     }
 
@@ -239,7 +443,7 @@ private fun SQLiteDatabase.replaceSnapshot(record: CaptureRecord) {
     check(update("capture_records", record.values(), "ledger_epoch=? AND event_id=?", args) == 1)
 }
 
-private fun SQLiteOpenHelper.update(action: SQLiteDatabase.() -> Unit) {
+internal fun AutoCaptureStore.update(action: SQLiteDatabase.() -> Unit) {
     val db = writableDatabase
     db.beginTransaction()
     try {
@@ -262,6 +466,9 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("channel", candidate.channel.name)
     put("bank_code", candidate.bankCode)
     put("sender_key", candidate.senderKey)
+    put("pending_body_hash", pendingClaim?.hash)
+    put("pending_sms_source", pendingClaim?.source?.name)
+    put("pending_received_at", pendingClaim?.time)
     put("upgrade_name", pendingUpgrade?.name)
     put("upgrade_category_id", pendingUpgrade?.categoryId)
     put("upgrade_updated_at", pendingUpgrade?.updatedAt)
@@ -319,9 +526,17 @@ private fun Cursor.record(): CaptureRecord? {
             CaptureFingerprint(text("upgrade_fingerprint"), number("upgrade_captured_at"))
         )
     }
+    val claim = text("pending_body_hash")?.let {
+        val source = SmsSource.valueOf(text("pending_sms_source"))
+        val key = upgrade?.eventKey ?: candidate.eventKeys.singleOrNull()
+        SmsClaim(it, number("pending_received_at"), source, key?.takeIf(::isSignalHash))
+    }
     return CaptureRecord(
         candidate, text("ledger_epoch"), number("transaction_id"), text("saved_name"),
         number("saved_category_id"), number("saved_updated_at"), text("transaction_date"),
-        number("created_at"), text("edit_token"), CaptureState.valueOf(text("state")), upgrade
+        number(
+            "created_at"
+        ),
+        text("edit_token"), CaptureState.valueOf(text("state")), upgrade, claim
     )
 }

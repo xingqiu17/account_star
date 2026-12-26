@@ -27,6 +27,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -57,7 +58,7 @@ import com.asterfall.accountbook.feature.backup.RecoveryViewModel
 import com.asterfall.accountbook.feature.capture.AutoCaptureScreen
 import com.asterfall.accountbook.feature.capture.AutoCaptureViewModel
 import com.asterfall.accountbook.feature.capture.CaptureMappingScreen
-import com.asterfall.accountbook.feature.capture.finishActivePermission
+import com.asterfall.accountbook.feature.capture.catchUp
 import com.asterfall.accountbook.feature.entry.EntryRoute
 import com.asterfall.accountbook.feature.entry.EntryScreen
 import com.asterfall.accountbook.feature.ledger.LedgerScreen
@@ -71,6 +72,8 @@ import com.asterfall.accountbook.feature.settings.SettingsScreen
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AppNavHost(
@@ -98,6 +101,10 @@ internal fun AppNavHost(
             }
 
             is Startup.Ready -> key(state.sessionEpoch) {
+                val context = LocalContext.current.applicationContext
+                LaunchedEffect(state.sessionEpoch) {
+                    withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) }
+                }
                 MainRoutes(model, state.handle, mode, applyTheme, actions)
             }
         }
@@ -113,10 +120,8 @@ private fun MainRoutes(
     actions: PendingActions
 ) {
     val capture: AutoCaptureViewModel = hiltViewModel()
-    val permission = rememberLauncherForActivityResult(RequestPermission()) {
-        capture.finishActivePermission()
-        capture.refreshStatus(reconnect = false)
-    }
+    val permission =
+        rememberLauncherForActivityResult(RequestPermission(), capture::permissionResult)
     val protection: ProtectionViewModel = hiltViewModel()
     LaunchedEffect(handle) { protection.activate(handle) }
     val nav = rememberNavController()

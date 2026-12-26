@@ -1,12 +1,10 @@
 package com.asterfall.accountbook.feature.capture
 
-import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
@@ -161,30 +159,14 @@ private fun SourceConsent(model: AutoCaptureViewModel, requestPermission: (Strin
         if (current == null) return@LaunchedEffect
         val status = withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) }
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        val request = when (current) {
-            CaptureOption.LISTENER -> {
-                if (!status.access) {
-                    context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                } else {
-                    withContext(Dispatchers.IO) {
-                        CaptureKeepAlive.reconnect(context, onEnable = true)
-                    }
-                }
-                null
-            }
-
-            CaptureOption.SMS -> if (status.sms) null else Manifest.permission.RECEIVE_SMS
-
-            CaptureOption.ALERT -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                !status.post
-            ) {
-                Manifest.permission.POST_NOTIFICATIONS
+        if (current == CapturePermissionRequest.NOTIFICATION_ACCESS) {
+            if (!status.access) {
+                context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             } else {
-                null
+                withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context, onEnable = true) }
             }
-
-            else -> null
         }
+        val request = status.runtimePermission(current)
         if (request == null) {
             model.consumePermission(current)
         } else if (model.beginPermissionLaunch(current)) {
@@ -273,6 +255,9 @@ private fun SmsCard(
                 context.settings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             }
         }
+        if (config.masterEnabled && config.bankSmsEnabled && status?.readSms == false) {
+            ReadSmsHint(model) { context.settings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }
+        }
         if (status != null && config.masterEnabled && config.missingBanks) {
             Warning(R.string.capture_no_banks)
         }
@@ -347,6 +332,7 @@ private fun StatusCard(status: CaptureStatus?, config: AutoCaptureConfig) {
                 R.string.capture_access to status?.access,
                 R.string.capture_connection to status?.connected,
                 R.string.capture_sms_permission to status?.sms,
+                R.string.capture_read_sms_permission to status?.readSms,
                 R.string.capture_post to status?.post,
                 R.string.capture_system to status?.notifications,
                 R.string.capture_channel to status?.channel,

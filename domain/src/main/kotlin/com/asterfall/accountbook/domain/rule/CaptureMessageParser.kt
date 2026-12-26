@@ -35,7 +35,7 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
             movement.type, movement.amountFen, date, name, normalized, merchant != null,
             target != ProxyTarget.NONE, target, signal.channel, signal.bankCode,
             fingerprint(signal, movement, normalized), signal.timestampMillis, eventKey,
-            signal.senderKey()
+            signal.senderKey(), signal.receivedAtMillis ?: signal.timestampMillis
         )
     }
 
@@ -115,7 +115,11 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
             ?: (signal.timestampMillis / CaptureDedupPolicy.WINDOW_MILLIS).toString()
         val fields = listOf(
             signal.channel,
-            signal.sourceKey,
+            if (signal.channel == CaptureChannel.BANK_SMS) {
+                BankCatalog.normalizeSender(signal.sourceKey)
+            } else {
+                signal.sourceKey
+            },
             key,
             movement.type,
             movement.amountFen,

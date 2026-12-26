@@ -3,6 +3,7 @@ package com.asterfall.accountbook.data.backup
 import com.asterfall.accountbook.data.database.LedgerSession
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.Rejected
+import com.asterfall.accountbook.data.database.replay
 import com.asterfall.accountbook.data.database.session
 import com.asterfall.accountbook.domain.repository.BackupPreview
 import com.asterfall.accountbook.domain.repository.BackupRepository
@@ -138,7 +139,7 @@ internal class BookTransfers(
     private suspend fun commit(session: LedgerSession, preview: BackupPreview, stage: ImportStage) {
         var previous = ""
         var created = ""
-        var committed = false
+        val recovery = RecoveryCommit()
         try {
             manager.exclusive(session) {
                 val version = session.connection.versionInfo()
@@ -149,13 +150,21 @@ internal class BookTransfers(
                     is AppResult.Failure -> throw Rejected(AppError.RECOVERY_FAILED)
                 }
                 val job = currentCoroutineContext().job
-                manager.replaceLocked(session) { stage.install(it, preview, created, job) }
-                committed = true
+                val next = "${preview.ledgerId}|$created"
+                val capture = manager.captureStore
+                manager.replaceLocked(session, { recovery.confirm { capture.replay(next) } }) {
+                    stage.install(it, preview, created, job)
+                    capture.transitions.prepare(
+                        "${preview.ledgerId}|$previous",
+                        next,
+                        System.currentTimeMillis()
+                    )
+                }
             }
         } finally {
-            val obsolete = if (committed) previous else created
+            val obsolete = recovery.obsolete(previous, created)
             if (obsolete.isNotEmpty()) runCatching { files.recoveryFile(obsolete).delete() }
-            if (committed) {
+            if (recovery.committed) {
                 withContext(NonCancellable) {
                     coordinator.onLedgerChanged(preview.ledgerId, preview.revision + 1)
                 }
