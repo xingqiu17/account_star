@@ -29,6 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -275,6 +277,7 @@ internal class DeleteAnchor(
     val remove: (Long) -> Unit
 ) {
     var viewport = Rect.Zero
+    var layout: LayoutCoordinates? = null
     var dismissToken by mutableIntStateOf(0)
         private set
     val rowBlocked get() = pager?.tapBlocked == true || pager?.transition != null
@@ -284,17 +287,19 @@ internal class DeleteAnchor(
     }
 
     fun provider(touch: IntOffset?) = object : PopupPositionProvider {
+        private val bounds = layout?.takeIf { it.isAttached }?.boundsInWindow() ?: viewport
+
         override fun calculatePosition(
             anchorBounds: IntRect,
             windowSize: IntSize,
             layoutDirection: LayoutDirection,
             popupContentSize: IntSize
         ): IntOffset {
-            val left = viewport.left.toInt() + margin
-            val right = viewport.right.toInt() - margin - popupContentSize.width
+            val left = bounds.left.toInt() + margin
+            val right = bounds.right.toInt() - margin - popupContentSize.width
             val x = (touch?.x ?: anchorBounds.center.x) - popupContentSize.width / 2
-            val top = viewport.top.toInt()
-            val bottom = viewport.bottom.toInt()
+            val top = bounds.top.toInt()
+            val bottom = bounds.bottom.toInt()
             val height = popupContentSize.height
             val above = (touch?.y ?: anchorBounds.top) - gap
             val below = (touch?.y ?: anchorBounds.bottom) + gap

@@ -36,10 +36,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
@@ -62,6 +62,13 @@ import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
 import java.time.YearMonth
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 internal val headerColor @Composable get() = LocalAccountBookColors.current.headerStart
 internal val headerInk @Composable get() = LocalAccountBookColors.current.headerInk
@@ -161,7 +168,7 @@ internal fun LedgerList(
     val append = pages.loadState.append
     MonthPullHint(feed.month, gesture)
     LazyColumn(
-        Modifier.fillMaxSize().onGloballyPositioned { anchor.viewport = it.boundsInWindow() }
+        Modifier.fillMaxSize().onPlaced { anchor.layout = it }
             .pullMonth(gesture, actions.pager),
         state = listState,
         overscrollEffect = null
@@ -208,27 +215,53 @@ private fun rememberPageAnchor(
     gesture: MonthGesture
 ): DeleteAnchor {
     val pager = actions.pager
-    val busy = pager?.busy == true
-    val offscreen = pager != null && !busy && monthAtPage(pager.state.settledPage) != feed.month
-    val reset = pager?.resetToken(feed.month) ?: 0
     var consumed by remember(listState) { mutableIntStateOf(0) }
-    LaunchedEffect(listState, reset, busy, offscreen) {
-        if (!busy && (offscreen || reset != consumed)) {
-            listState.scrollToItem(0)
-            consumed = reset
-        }
-    }
-    val pulling by remember(gesture) { derivedStateOf { gesture.distance != 0f } }
     val density = LocalDensity.current
-    val anchor = remember(feed, density) {
+    val anchor = remember(feed, density, actions) {
         with(density) { DeleteAnchor(8.dp.roundToPx(), 12.dp.roundToPx(), pager, actions.remove) }
     }
-    // 只通知浮窗关闭，保留上次布局测得的窗口坐标。
-    val dismiss = busy || pulling || offscreen
-    LaunchedEffect(anchor, dismiss) {
-        if (dismiss) anchor.dismiss()
+    LaunchedEffect(pager, feed.month, listState, anchor, gesture) {
+        if (pager == null) return@LaunchedEffect
+        fun offscreen() = monthAtPage(pager.state.settledPage) != feed.month
+        launch {
+            snapshotFlow {
+                pager.busy || gesture.distance != 0f || offscreen()
+            }.distinctUntilChanged().collect { dismiss -> if (dismiss) anchor.dismiss() }
+        }
+        launch {
+            snapshotFlow {
+                if (pager.busy) null else offscreen() to pager.resetToken(feed.month)
+            }.collectLatest { status ->
+                val (offscreen, reset) = status ?: return@collectLatest
+                if (!offscreen && reset == consumed) return@collectLatest
+                // 立即打断离屏惯性，只有主动拖动抢占归顶时才等待空闲。
+                while (!listState.resetToTop()) {
+                    snapshotFlow { pager.busy || listState.isScrollInProgress }.first { !it }
+                }
+                consumed = reset
+            }
+        }
     }
     return anchor
+}
+
+private suspend fun LazyListState.resetToTop(): Boolean =
+    resetPagePosition(firstVisibleItemIndex, firstVisibleItemScrollOffset) { scrollToItem(0) }
+
+internal suspend fun resetPagePosition(
+    index: Int,
+    offset: Int,
+    scrollToTop: suspend () -> Unit
+): Boolean {
+    if (index == 0 && offset == 0) return true
+    return try {
+        scrollToTop()
+        true
+    } catch (_: CancellationException) {
+        // 用户拖动抢占时保留未消费的重置，页面离场时仍向外传播取消。
+        currentCoroutineContext().ensureActive()
+        false
+    }
 }
 
 private fun Load<Map<LocalDate, LedgerTotals>>.forDate(date: LocalDate): Load<LedgerTotals?> =

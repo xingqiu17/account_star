@@ -1,7 +1,6 @@
 package com.asterfall.accountbook.feature.ledger
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -14,8 +13,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -46,6 +48,7 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import java.time.YearMonth
 import kotlin.math.abs
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 internal fun rememberMonthGesture(
@@ -126,23 +129,29 @@ internal fun Modifier.pullMonth(gesture: MonthGesture, pager: LedgerMonthPager?)
     val threshold = with(density) { PULL_THRESHOLD.toPx() }
     val maxShift = with(density) { 80.dp.toPx() }
     fun shift(raw: Float) = maxShift * raw / (threshold * 0.6f + abs(raw))
-    val raw = gesture.distance
-    val displacement = shift(raw)
-    val offset by animateFloatAsState(
-        targetValue = displacement,
-        animationSpec = if (raw == 0f && !disabled && !pager.busy) spring() else snap(),
-        label = "monthPull"
-    )
-    return clipToBounds().trackTouch(gesture, pager.busy, disabled) { target, distance ->
+    val rebound = remember(gesture, disabled) { Animatable(0f) }
+    LaunchedEffect(gesture, disabled) {
+        if (disabled) return@LaunchedEffect
+        snapshotFlow { gesture.distance }.collectLatest { raw ->
+            when {
+                raw != 0f -> rebound.snapTo(shift(raw))
+                pager.busy -> rebound.snapTo(0f)
+                rebound.value != 0f -> rebound.animateTo(0f, spring(visibilityThreshold = 0.5f))
+            }
+        }
+    }
+    val switch = rememberUpdatedState<(YearMonth, Float) -> Unit> { target, distance ->
         val transition = gesture.snapshot?.takeIf { canPushMonth(it.size, disabled) }?.let {
             VerticalTransition(target, shift(distance), it)
         }
         pager.jump(target, transition)
-    }.nestedScroll(gesture).graphicsLayer {
+    }
+    return clipToBounds().trackTouch(gesture, switch).nestedScroll(gesture).graphicsLayer {
+        val raw = gesture.distance
         translationY = when {
             pager.busy -> 0f
-            raw != 0f -> displacement
-            else -> offset
+            raw != 0f -> shift(raw)
+            else -> rebound.value
         }
     }.background(MaterialTheme.colorScheme.background)
         .recordPull(gesture, layer, disabled)
@@ -153,26 +162,20 @@ private fun Modifier.recordPull(
     gesture: MonthGesture,
     layer: GraphicsLayer,
     disabled: Boolean
-): Modifier {
-    if (disabled || gesture.distance == 0f) return this
-    return drawWithContent {
-        if (gesture.recording && !size.isEmpty()) {
-            layer.record { this@drawWithContent.drawContent() }
-            gesture.snapshot = layer
-            drawLayer(layer)
-        } else {
-            drawContent()
-        }
+): Modifier = drawWithContent {
+    if (!disabled && gesture.recording && !size.isEmpty()) {
+        layer.record { this@drawWithContent.drawContent() }
+        gesture.snapshot = layer
+        drawLayer(layer)
+    } else {
+        drawContent()
     }
 }
 
 private fun Modifier.trackTouch(
     gesture: MonthGesture,
-    blocked: Boolean,
-    disabled: Boolean,
-    switch: (YearMonth, Float) -> Unit
-): Modifier = pointerInput(gesture, blocked, disabled) {
-    if (blocked) return@pointerInput
+    switch: State<(YearMonth, Float) -> Unit>
+): Modifier = pointerInput(gesture) {
     try {
         awaitEachGesture {
             val down = awaitFirstDown(false, PointerEventPass.Initial)
@@ -180,10 +183,10 @@ private fun Modifier.trackTouch(
                 gesture.cancel()
                 return@awaitEachGesture
             }
-            gesture.begin()
+            if (!gesture.begin()) return@awaitEachGesture
             do {
                 val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull()
-            } while (gesture.track(down.id, change, switch))
+            } while (gesture.track(down.id, change, switch.value))
         }
     } finally {
         gesture.cancel()
@@ -201,11 +204,12 @@ internal class MonthGesture(
     private var pulled = false
     private var pending: ((YearMonth, Float) -> Unit)? = null
     private var upDeltaY = 0f
-    val recording get() = pending == null && distance != 0f
+    val recording get() = distance != 0f && pending == null
 
-    fun begin() {
+    fun begin(): Boolean {
         cancel()
         active = !blocked()
+        return active
     }
 
     fun track(

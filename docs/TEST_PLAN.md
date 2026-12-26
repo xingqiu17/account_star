@@ -4,12 +4,12 @@
 
 ## 当前验证基线 · v1.4.6（versionCode 16）
 
-- **本机离线全量复检**（2026-12-27，老法师三轮深度只读审查 + 8 项阻塞闭环终审 `PASS`）：`Verify-Offline.ps1 -Scope All` 通过（2 分 03 秒，182 项执行）。
-  - **JVM 单元测试**：**340/340 通过**（`:domain` 73、`:data` 127、`:app` 140；失败 0、错误 0、跳过 0；新增 10 项首页切月与过拉状态机回归用例）。
+- **本机离线全量复检**（2026-12-27，功能开发 + 横滑流畅度根治专项均经老法师三轮只读审查、累计 13 项阻塞全量闭环终审 `PASS`）：`Verify-Offline.ps1 -Scope All` 通过（1 分 50 秒，182 项执行）。
+  - **JVM 单元测试**：**349/349 通过**（`:domain` 73、`:data` 127、`:app` 149；失败 0、错误 0、跳过 0；较 v1.4.5 累计新增 19 项首页切月、热路径补载、惯性归顶与过拉状态机回归用例）。
   - **静态检查与测试包**：`ktlintCheck`、`detekt`（maxIssues=0）、`:app:lintDebug` 与 `:data:lintDebug` 均通过（Lint 0 错误、0 警告），Debug APK 及两份 androidTest APK 编译通过。
-  - **核心回归覆盖**：`LedgerViewModel` 严格 ≤ 3 月活跃窗口、`preload`、`retry`、换库清理与旧订阅防污染；月份页码映射（`2000-01` ～ 本月）；`LedgerPullSwitch` / `MonthGesture` 无超时 `136dp` 阈值、惯性 fling 拦截、队列末帧回退与 `UP` 位移校正、`ACTION_CANCEL` 与多指中断清理、顶底边界与空月对称、`canPushMonth` 快照有效校验与按月滚动重置 token。
-- **Release R8 与权限核验**：`:app:assembleRelease --rerun-tasks` 离线通过（2 分 14 秒，93 项执行）。核对合并清单：版本 `1.4.6 (16)`，权限与 v1.4.5 完全一致（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`RECEIVE_SMS`、`READ_SMS`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED` 与自有动态接收器权限），**无**新增权限，**无** `INTERNET`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`BIND_ACCESSIBILITY_SERVICE`。
-- **审查与真机边界**：老法师三轮只读审查闭环 `PASS`；按用户确认跳过截图 `UI验收`；v1.4.6 真机跟手横滑手感、底部/顶部过拉 136dp 阈值回退取消、纵向推入回弹动画与减少动效降级尚未在设备执行（设备执行 0 项，见下方待执行清单）。
+  - **核心回归覆盖**：`LedgerViewModel` 严格 ≤ 3 月活跃窗口、`preload`、`retry`、换库清理与旧订阅防污染；月份页码映射（`2000-01` ～ 本月）、`shouldPreloadMonth` 普通单月冻结与 `firstMissingMonth` 连甩视口缺失补载、`headerMonth` 顶栏跟随 `currentPage`、`resetPagePosition` + `MutatorMutex` 离屏惯性中断/主动拖动抢占重试、`DeleteAnchor` 按需窗口坐标回退与单行弹窗关闭；`LedgerPullSwitch` / `MonthGesture` 无超时 `136dp` 阈值、惯性 fling 拦截、队列末帧回退与 `UP` 位移校正、`ACTION_CANCEL` 与多指中断清理、顶底边界与空月对称、`canPushMonth` 快照有效校验。
+- **Release R8 与权限核验**：`:app:assembleRelease --rerun-tasks` 离线通过（2 分 00 秒，93 项执行）。核对合并清单：版本 `1.4.6 (16)`，权限与 v1.4.5 完全一致（`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`、`RECEIVE_SMS`、`READ_SMS`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`RECEIVE_BOOT_COMPLETED` 与自有动态接收器权限），**无**新增权限，**无** `INTERNET`、`ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`BIND_ACCESSIBILITY_SERVICE`。
+- **审查与真机边界**：老法师终审 `PASS`；按用户确认跳过截图 `UI验收`；v1.4.6 真机 `debug` 与 `staging` 跟手横滑帧率（含连甩、30% 单手翻页阈值与无拖尾落位）、136dp 过拉回退防误触、纵向推入回弹动画与减少动效降级尚未在设备执行（设备执行 0 项，见下方待执行清单）。
 
 ## 历史验证基线 · v1.4.5（versionCode 15）
 
@@ -87,7 +87,7 @@
 | 1.4.3 (13) | 68 | 94 | 98 | 260/260 | 类别管理首帧与按需查询优化、自动记账 6 项 `ⓘ` 精简、设置页版本号与可选本地签名 |
 | 1.4.4 (14) | 68 | 94 | 109 | 271/271 | 记账叠层实时露出类别、底栏居中暖色胶囊、搜索页暖黄视觉升级与设置子页首帧去瞬闪 |
 | 1.4.5 (15) | 73 | 127 | 130 | 330/330 | 自动记账息屏补读（`AutoCaptureStore` v6 + 按需 `READ_SMS`）、搜索页去自动聚焦与紧凑筛选/汇总条重构、图表页平滑左右切换 |
-| **1.4.6 (16)** | **73** | **127** | **140** | **340/340** | **首页 `HorizontalPager` 跟手横滑切月、多月 3 页窗口缓存、顶底对称 136dp 无超时过拉防误触与纵向推入回弹动画** |
+| **1.4.6 (16)** | **73** | **127** | **149** | **349/349** | **确立「操作手感、操作体验永远优先」设计原则；首页 `HorizontalPager` 跟手横滑切月及热路径掉帧根治、30% 单手翻页手感、顶底对称 136dp 无超时过拉防误触与纵向推入回弹动画** |
 
 ## 核心测试场景矩阵（T01～T11）
 

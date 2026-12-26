@@ -1,13 +1,19 @@
 package com.asterfall.accountbook.feature.ledger
 
+import android.annotation.SuppressLint
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -29,10 +36,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.feature.backup.CopyWarning
+import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal val FIRST_LEDGER_MONTH = YearMonth.from(LedgerCalendar.FIRST_DATE)
@@ -43,6 +53,24 @@ internal fun pageOfMonth(month: YearMonth): Int =
     ChronoUnit.MONTHS.between(FIRST_LEDGER_MONTH, month).toInt()
 
 internal fun ledgerMonthCount(current: YearMonth): Int = pageOfMonth(current) + 1
+
+internal fun shouldPreloadMonth(target: YearMonth, loaded: Set<YearMonth>): Boolean =
+    target !in loaded
+
+// 连甩打断落位时预测目标可能滞后，先补实际进入视口的月份。
+internal fun firstMissingMonth(
+    visiblePages: List<Int>,
+    targetPage: Int,
+    loaded: Set<YearMonth>
+): YearMonth? {
+    val pages = if (targetPage in visiblePages) visiblePages else visiblePages + targetPage
+    return pages.firstNotNullOfOrNull { page ->
+        monthAtPage(page).takeIf { shouldPreloadMonth(it, loaded) }
+    }
+}
+
+internal fun PagerState.headerMonth(transitionMonth: YearMonth?): YearMonth =
+    transitionMonth ?: monthAtPage(currentPage)
 
 internal class VerticalTransition(
     val toMonth: YearMonth,
@@ -63,7 +91,7 @@ internal class LedgerMonthPager(
     var tapBlocked = false
     var transition by mutableStateOf<VerticalTransition?>(null)
         private set
-    val target get() = transition?.toMonth ?: monthAtPage(state.targetPage)
+    val target get() = state.headerMonth(transition?.toMonth)
     val busy get() = state.isScrollInProgress || transition != null
 
     fun resetToken(month: YearMonth): Int = resets[month] ?: 0
@@ -111,12 +139,16 @@ internal fun LedgerMonths(
     today: LocalDate,
     actions: MainActions
 ) {
-    val feeds by model.feeds.collectAsStateWithLifecycle()
+    val motionDisabled = rememberMotionDisabled()
     val state = pager.state
     LaunchedEffect(state) {
         model.feed.value?.let { state.scrollToPage(pageOfMonth(it.month)) }
         launch {
-            snapshotFlow { state.targetPage }.collect { model.preload(monthAtPage(it)) }
+            snapshotFlow {
+                state.layoutInfo.visiblePagesInfo.map { it.index } to state.targetPage
+            }.collect { (visible, target) ->
+                firstMissingMonth(visible, target, model.feeds.value.keys)?.let(model::preload)
+            }
         }
         snapshotFlow { if (pager.busy) null else state.settledPage }
             .collect { page -> if (page != null) pager.confirm(monthAtPage(page)) }
@@ -131,19 +163,56 @@ internal fun LedgerMonths(
     HorizontalPager(
         state = state,
         modifier = Modifier.fillMaxSize().verticalPush(pager),
+        flingBehavior = PagerDefaults.flingBehavior(
+            state = state,
+            snapPositionalThreshold = 0.30f,
+            snapAnimationSpec = if (motionDisabled) {
+                snap()
+            } else {
+                spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow,
+                    visibilityThreshold = 1f
+                )
+            }
+        ),
         beyondViewportPageCount = 1,
         key = { monthAtPage(it).toString() }
     ) { page ->
-        val feed = feeds[monthAtPage(page)] ?: return@HorizontalPager
-        Box(Modifier.fillMaxSize()) {
-            LedgerList(
-                feed,
-                today,
-                LedgerRowActions(actions.entry, { model.remove(actions.handle, it) }, pager),
-                warning = { CopyWarning(actions.protection) },
-                retry = { model.retry(feed.month) }
-            )
+        MonthPage(monthAtPage(page), pager, model, today, actions)
+    }
+}
+
+@Composable
+private fun MonthPage(
+    month: YearMonth,
+    pager: LedgerMonthPager,
+    model: LedgerViewModel,
+    today: LocalDate,
+    actions: MainActions
+) {
+    // value 仅用于首帧复用已预热的月份，后续由下方按月订阅保持同步。
+    @SuppressLint("StateFlowValueCalledInComposition")
+    val feed by remember(model, month) {
+        model.feeds.map { it[month] }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = model.feeds.value[month])
+    val loaded = feed
+    if (loaded == null) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Loading()
         }
+        return
+    }
+    val entry by rememberUpdatedState(actions.entry)
+    val rows = remember(model, actions.handle, pager) {
+        LedgerRowActions({ entry(it) }, { model.remove(actions.handle, it) }, pager)
+    }
+    val retry = remember(model, month) { { model.retry(month) } }
+    val warning = remember<@Composable () -> Unit>(actions.protection) {
+        { CopyWarning(actions.protection) }
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer()) {
+        LedgerList(loaded, today, rows, warning, retry)
     }
 }
 

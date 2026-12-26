@@ -25,7 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -72,11 +72,12 @@ internal fun DeletionNotice(model: LedgerViewModel) {
 private class RowPress {
     var coordinates: LayoutCoordinates? = null
     var touch: IntOffset? = null
+    var openedAt = 0
 
-    val observer = Modifier.onGloballyPositioned { coordinates = it }.pointerInput(this) {
+    val observer = Modifier.onPlaced { coordinates = it }.pointerInput(this) {
         awaitEachGesture {
             val down = awaitFirstDown(false, PointerEventPass.Initial)
-            touch = coordinates?.localToWindow(down.position)?.round()
+            touch = coordinates?.takeIf { it.isAttached }?.localToWindow(down.position)?.round()
             try {
                 val slop = viewConfiguration.touchSlop
                 do {
@@ -108,14 +109,14 @@ internal fun InteractiveRow(
     val action = if (anchor == null) {
         Modifier.clickable { edit(id) }
     } else {
-        LaunchedEffect(anchor.dismissToken) {
-            if (popup != null) dismiss()
-        }
         press.observer.combinedClickable(
             onClick = { if (!anchor.rowBlocked) edit(id) },
             onLongClickLabel = stringResource(R.string.delete_entry),
             onLongClick = {
-                if (!anchor.rowBlocked) popup = anchor.provider(press.touch)
+                if (!anchor.rowBlocked) {
+                    press.openedAt = anchor.dismissToken
+                    popup = anchor.provider(press.touch)
+                }
                 press.touch = null
             },
             hapticFeedbackEnabled = false
@@ -136,6 +137,10 @@ internal fun InteractiveRow(
         content()
         val position = popup
         if (position != null && anchor != null) {
+            // 只有已打开浮窗的行订阅关闭通知，避免横滑起手重组所有明细。
+            LaunchedEffect(anchor.dismissToken) {
+                if (press.openedAt != anchor.dismissToken) dismiss()
+            }
             Popup(position, ::dismiss, PopupProperties(focusable = true)) {
                 Surface(shape = RoundedCornerShape(16.dp), shadowElevation = 5.dp) {
                     TextButton(onClick = {
