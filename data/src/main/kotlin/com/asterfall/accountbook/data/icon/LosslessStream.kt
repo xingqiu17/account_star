@@ -19,16 +19,16 @@ private val codeOrder = intArrayOf(17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10,
 // VP8L 按低位在前读取。检查变换、缓存和首个熵编码图像的五棵前缀树；像素由系统解码器复核。
 @Suppress("MagicNumber")
 internal class LosslessStream(private val input: ByteBuffer) {
-    private var buffer = 0
+    private var buffer = 0L
     private var available = 0
 
     private fun bits(count: Int): Int {
         while (available < count) {
             require(input.hasRemaining())
-            buffer = buffer or ((input.get().toInt() and 255) shl available)
+            buffer = buffer or ((input.get().toLong() and 255L) shl available)
             available += Byte.SIZE_BITS
         }
-        val value = buffer and ((1 shl count) - 1)
+        val value = (buffer and ((1L shl count) - 1L)).toInt()
         buffer = buffer ushr count
         available -= count
         return value
@@ -65,10 +65,10 @@ internal class LosslessStream(private val input: ByteBuffer) {
         val green = CHANNEL + LENGTH_CODES + cache
         val alphabets = intArrayOf(green, CHANNEL, CHANNEL, CHANNEL, DISTANCE_CODES)
         val symbols = alphabets.map { alphabet -> prefixCode(alphabet) }
-        if (nested || symbols.first() == null) {
+        if (nested || symbols.any { it == null }) {
             require(input.hasRemaining() || available > 0)
         } else if (symbols.first()!! < CHANNEL && symbols.all { it != null }) {
-            require(!input.hasRemaining() && buffer == 0)
+            require(!input.hasRemaining() && buffer == 0L)
         }
     }
 
@@ -76,7 +76,7 @@ internal class LosslessStream(private val input: ByteBuffer) {
         if (bits(1) == 1) return simpleCode(alphabet)
         val lengths = IntArray(codeOrder.size)
         repeat(bits(4) + 4) { lengths[codeOrder[it]] = bits(3) }
-        val code = PrefixLengths(lengths)
+        val code = PrefixLengths(lengths, allowEmpty = false)
         var remaining = if (bits(1) == 0) alphabet else 2 + bits(2 + 2 * bits(3))
         require(remaining <= alphabet)
         val tree = IntArray(alphabet)
@@ -95,7 +95,7 @@ internal class LosslessStream(private val input: ByteBuffer) {
             if (symbol in 1..REPEAT_PREVIOUS) tree.fill(previous, index, index + run)
             index += run
         }
-        return PrefixLengths(tree).single
+        return PrefixLengths(tree, allowEmpty = true).single
     }
 
     private fun simpleCode(alphabet: Int): Int? {
@@ -109,19 +109,27 @@ internal class LosslessStream(private val input: ByteBuffer) {
     }
 }
 
-private class PrefixLengths(lengths: IntArray) {
+private class PrefixLengths(lengths: IntArray, allowEmpty: Boolean) {
     private val counts = IntArray(MAX_CODE_LENGTH + 1)
     private val symbols = lengths.indices.filter { lengths[it] != 0 }.sortedBy { lengths[it] }
-    val single = symbols.singleOrNull()
+    val single: Int? = when {
+        symbols.isEmpty() && allowEmpty -> 0
+        symbols.size == 1 -> symbols[0]
+        else -> null
+    }
 
     init {
-        for (symbol in symbols) counts[lengths[symbol]]++
-        var slots = 1
-        for (length in 1..MAX_CODE_LENGTH) {
-            slots = slots * 2 - counts[length]
-            require(slots >= 0)
+        if (symbols.isEmpty()) {
+            require(allowEmpty)
+        } else {
+            for (symbol in symbols) counts[lengths[symbol]]++
+            var slots = 1
+            for (length in 1..MAX_CODE_LENGTH) {
+                slots = slots * 2 - counts[length]
+                require(slots >= 0)
+            }
+            require(single != null || slots == 0)
         }
-        require(single != null || slots == 0)
     }
 
     fun read(bit: () -> Int): Int {

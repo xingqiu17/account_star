@@ -100,7 +100,11 @@ internal object IconSourceDecoder {
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         val width = options.outWidth
         val height = options.outHeight
-        require(width in 1..8192 && height in 1..8192 && width * height <= 24_000_000)
+        require(
+            width in 1..16384 &&
+                height in 1..16384 &&
+                width.toLong() * height.toLong() <= 100_000_000L
+        )
         options.inJustDecodeBounds = false
         options.inSampleSize = 1
         while (maxOf(width, height) / options.inSampleSize > 1536) options.inSampleSize *= 2

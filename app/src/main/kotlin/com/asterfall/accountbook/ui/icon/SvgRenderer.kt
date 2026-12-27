@@ -38,13 +38,17 @@ private fun SvgNode.draw(canvas: Canvas) {
     if (name == "g" || name == "svg") {
         children.forEach { it.draw(canvas) }
     } else {
-        canvas.concat(Matrix().apply { setValues(matrix.values) })
-        val shape = shape()
-        if (style["fill-rule"] == "evenodd") shape.fillType = Path.FillType.EVEN_ODD
-        if (name != "line") paint("fill", "black")?.let { canvas.drawPath(shape, it) }
-        stroke()?.let { canvas.drawPath(shape, it) }
+        drawShape(canvas)
     }
     canvas.restoreToCount(checkpoint)
+}
+
+private fun SvgNode.drawShape(canvas: Canvas) {
+    val shape = shape() ?: return
+    canvas.concat(Matrix().apply { setValues(matrix.values) })
+    if (style["fill-rule"] == "evenodd") shape.fillType = Path.FillType.EVEN_ODD
+    if (name != "line") paint("fill", "black")?.let { canvas.drawPath(shape, it) }
+    stroke()?.let { canvas.drawPath(shape, it) }
 }
 
 private fun SvgNode.stroke() = paint("stroke", "none")?.also {
@@ -62,7 +66,7 @@ private fun SvgNode.paint(key: String, fallback: String): Paint? {
     }
 }
 
-private fun SvgNode.shape(): Path {
+private fun SvgNode.shape(): Path? {
     fun n(key: String) = lengths[key] ?: 0f
     val dir = Path.Direction.CW
     val x = n("cx")
@@ -91,6 +95,6 @@ private fun SvgNode.shape(): Path {
             lineTo(n("x2"), n("y2"))
         }
 
-        else -> PathParser.createPathFromPathData(requireNotNull(path))
+        else -> path?.let(PathParser::createPathFromPathData)
     }
 }

@@ -72,6 +72,7 @@ internal fun IconCropDialog(
         title = stringResource(R.string.icon_crop),
         confirm = DialogAction(R.string.confirm, enabled = !saving && automatic != null) {
             saving = true
+            failed = false
             val frame = crop.value
             val selected = choice
             scope.launch {

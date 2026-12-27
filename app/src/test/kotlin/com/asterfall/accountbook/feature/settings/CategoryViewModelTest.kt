@@ -95,6 +95,7 @@ internal class FakeIcons : CustomIconRepository {
         )
     val library = MutableStateFlow(emptyList<CustomIconEntry>())
     var deletes = 0
+    var importError: AppError? = null
     override fun observeLibrary(handle: LedgerHandle) = library
     override suspend fun loadBytes(handle: LedgerHandle, iconKey: String): ByteArray? = null
     override suspend fun importIcon(
@@ -102,6 +103,7 @@ internal class FakeIcons : CustomIconRepository {
         webpBytes: ByteArray,
         defaultDisplayMode: IconDisplayMode
     ): AppResult<CustomIconMeta> {
+        importError?.let { return AppResult.Failure(it) }
         if (library.value.isEmpty()) library.value = listOf(CustomIconEntry(meta, false))
         return AppResult.Success(meta)
     }
@@ -167,6 +169,48 @@ class CategoryViewModelTest {
             assertEquals(key, model.editor.value?.iconKey)
             assertEquals(original, model.editor.value?.mode)
             assertEquals(1, icons.deletes)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun importCallbackFiresOnlyOnSuccess() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo),
+                icons
+            )
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            model.edit(TransactionType.EXPENSE)
+            var callbacks = 0
+            icons.importError = AppError.INVALID_ICON_FILE
+            model.importIcon(
+                byteArrayOf(1),
+                IconDisplayMode.FOLLOW_THEME,
+                IconDisplayMode.ORIGINAL_COLOR
+            ) { callbacks++ }
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(AppError.INVALID_ICON_FILE, model.editor.value?.error)
+            assertEquals(0, callbacks)
+            icons.importError = null
+            model.importIcon(
+                byteArrayOf(1),
+                IconDisplayMode.FOLLOW_THEME,
+                IconDisplayMode.ORIGINAL_COLOR
+            ) { callbacks++ }
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(1, callbacks)
+            assertNull(model.editor.value?.error)
         } finally {
             Dispatchers.resetMain()
         }

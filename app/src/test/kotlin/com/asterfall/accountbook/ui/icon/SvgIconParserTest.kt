@@ -111,4 +111,29 @@ class SvgIconParserTest {
         reject("<svg viewBox='0 0 1 0'><g/></svg>")
         reject("<svg viewBox='0 0 1 1' width='1e-40' height='1e-40'><g/></svg>")
     }
+
+    @Test
+    fun acceptsCommonRealWorldSvgMetadataAndRejectsUnsafeProcessingInstructions() {
+        assertTrue(isXmlDeclaration("""xml version="1.0" encoding="UTF-8" standalone="no""""))
+        assertTrue(!isXmlDeclaration("""xml-stylesheet type="text/css" href="a.css""""))
+        val doc = parse(
+            """<?xml version="1.0" encoding="UTF-8"?>
+                <svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"
+                  t="1700000000" class="icon" p-id="1001" width="100%" height="1em"
+                  x="0" y="0" viewBox="0 0 24 24" aria-hidden="true" data-name="coffee">
+                  <title>Coffee</title>
+                  <desc>Cup icon</desc>
+                  <defs/>
+                  <path d="M2 2L22 22Z" p-id="1002" fill="NONE" stroke="rgba(10, 20, 30, 0.5)"
+                    stroke-miterlimit="10" clip-rule="evenodd"/>
+                  <path d=""/>
+                </svg>"""
+        )
+        assertEquals(24f, doc.viewBox[2])
+        assertEquals(2, doc.root.children.size)
+        assertEquals(null, doc.root.children[1].path)
+        reject(svg("<title><script>bad()</script></title>"))
+        reject(svg("<defs><linearGradient id='g'/></defs><circle r='1'/>"))
+        reject("<svg width='100%' height='100%'><circle r='1'/></svg>")
+    }
 }

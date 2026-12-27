@@ -186,13 +186,21 @@ internal class CategoryViewModel @Inject constructor(
         editor.value = editor.value?.copy(error = AppError.INVALID_ICON_FILE)
     }
 
-    fun importIcon(bytes: ByteArray, default: IconDisplayMode, selected: IconDisplayMode) =
-        changeLibrary { handle, draft ->
-            when (val result = icons.importIcon(handle, bytes, default)) {
-                is AppResult.Success -> draft.copy(iconKey = result.data.iconKey, mode = selected)
-                is AppResult.Failure -> failure(draft, result.error)
+    fun importIcon(
+        bytes: ByteArray,
+        default: IconDisplayMode,
+        selected: IconDisplayMode,
+        onImported: () -> Unit = {}
+    ) = changeLibrary { handle, draft ->
+        when (val result = icons.importIcon(handle, bytes, default)) {
+            is AppResult.Success -> {
+                onImported()
+                draft.copy(iconKey = result.data.iconKey, mode = selected)
             }
+
+            is AppResult.Failure -> failure(draft, result.error)
         }
+    }
 
     fun deleteIcon(entry: CustomIconEntry) = changeLibrary { handle, draft ->
         val key = entry.meta.iconKey

@@ -165,8 +165,7 @@ private fun rememberImport(model: CategoryViewModel, imported: () -> Unit): () -
     source?.let { bitmap ->
         IconCropDialog(bitmap, dismiss = { source = null }) { bytes, default, mode ->
             source = null
-            model.importIcon(bytes, default, mode)
-            imported()
+            model.importIcon(bytes, default, mode, onImported = imported)
         }
     }
     return { picker.launch(IconSourceDecoder.types) }
