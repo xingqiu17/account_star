@@ -139,8 +139,8 @@ class AutoCaptureViewModelTest {
     @Test
     fun refreshKeepsCachedStatusAndOnlyReconnectsOnRequest() {
         var next = CompletableDeferred<CaptureStatus>()
-        var calls = 0
-        model = AutoCaptureViewModel(Settings(), {}, { next.await() }, { calls++ })
+        val calls = mutableListOf<Boolean>()
+        model = AutoCaptureViewModel(Settings(), {}, { next.await() }, { calls.add(it) })
         model.refreshStatus(reconnect = true)
         assertEquals(null, model.status.value)
         next.complete(denied)
@@ -150,11 +150,9 @@ class AutoCaptureViewModelTest {
         val granted = denied.copy(post = true)
         next.complete(granted)
         assertEquals(granted, model.status.value)
-        assertEquals(1, calls)
-        assertEquals(1, model.attempt.value)
+        assertEquals(listOf(false), calls)
         model.retryReconnect()
-        assertEquals(2, calls)
-        assertEquals(2, model.attempt.value)
+        assertEquals(listOf(false, true), calls)
     }
 
     @Test
@@ -172,12 +170,41 @@ class AutoCaptureViewModelTest {
     }
 
     @Test
-    fun onlySixOptionsOfferDetails() {
+    fun accessibilityConsentAndReadinessAreIndependentOfOtherSources() {
+        val page = CaptureOption.ALIPAY_ACCESSIBILITY
+        val request = CapturePermissionRequest.ALIPAY_ACCESSIBILITY
+        val allowed = denied.copy(alipayAccessibilityAccess = true)
+        val connected = allowed.copy(alipayAccessibilityConnected = true)
+        enable(page)
+        assertFalse(config.alipayAccessibilityEnabled)
+        model.master(true)
+        enable(page)
+        assertEquals(listOf(request), model.pendingPermissions.value)
+        assertFalse(allowed.ready(config))
+        assertTrue(connected.ready(config))
+        assertFalse(config.notificationListenerEnabled)
+        enable(CaptureOption.LISTENER)
+        model.toggle(CaptureOption.ALIPAY, true)
+        assertTrue(connected.ready(config))
+        assertTrue(denied.copy(access = true, connected = true).ready(config))
+        model.master(false)
+        assertTrue(config.alipayAccessibilityEnabled)
+        assertFalse(connected.ready(config))
+        assertFalse(request in model.pendingPermissions.value)
+        model.master(true)
+        assertTrue(connected.ready(config))
+        model.request(page, false)
+        assertFalse(connected.ready(config))
+    }
+
+    @Test
+    fun privacyOptionsOfferDetails() {
         val expected = listOf(
             CaptureOption.MASTER,
             CaptureOption.LISTENER,
             CaptureOption.BANK_SMS_NOTIFICATION,
             CaptureOption.KEEP_ALIVE,
+            CaptureOption.ALIPAY_ACCESSIBILITY,
             CaptureOption.SMS,
             CaptureOption.ALERT
         )
@@ -188,7 +215,11 @@ class AutoCaptureViewModelTest {
     @Test
     fun riskSourcesRequireConfirmationAndCancelDoesNotPersist() {
         model.master(true)
-        listOf(CaptureOption.LISTENER, CaptureOption.SMS).forEach {
+        listOf(
+            CaptureOption.LISTENER,
+            CaptureOption.SMS,
+            CaptureOption.ALIPAY_ACCESSIBILITY
+        ).forEach {
             val before = config
             model.request(it, true)
             assertEquals(it, model.pending.value)
@@ -271,9 +302,12 @@ class AutoCaptureViewModelTest {
         assertTrue(config.hasSmsSource)
         assertTrue(granted.ready(config))
         assertFalse(config.bankSmsEnabled)
-        val waiting = granted.copy(connected = false, reconnecting = true)
+        val waiting = granted.copy(connected = false, phase = RebindPhase.RECONNECTING)
         assertEquals(R.string.capture_reconnecting, waiting.summary(config))
-        assertEquals(R.string.capture_not_ready, waiting.copy(reconnecting = false).summary(config))
+        assertEquals(
+            R.string.capture_not_ready,
+            waiting.copy(phase = RebindPhase.FAILED).summary(config)
+        )
         assertEquals(R.string.capture_ready, granted.summary(config))
         model.request(CaptureOption.LISTENER, false)
         assertFalse(granted.ready(config))
@@ -356,6 +390,10 @@ private class Settings : AutoCaptureSettingsRepository {
 
     override suspend fun setAlipayNotificationEnabled(enabled: Boolean) {
         state.value = state.value.copy(alipayNotificationEnabled = enabled)
+    }
+
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) {
+        state.value = state.value.copy(alipayAccessibilityEnabled = enabled)
     }
 
     override suspend fun setBankAppNotificationEnabled(enabled: Boolean) {

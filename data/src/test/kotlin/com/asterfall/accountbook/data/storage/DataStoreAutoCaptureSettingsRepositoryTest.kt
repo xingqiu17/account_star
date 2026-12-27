@@ -76,6 +76,7 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             setNotificationListenerEnabled(true)
             setWechatNotificationEnabled(true)
             setAlipayNotificationEnabled(true)
+            setAlipayAccessibilityEnabled(true)
             setBankAppNotificationEnabled(true)
             setBankSmsNotificationEnabled(true)
             setMasterEnabled(true)
@@ -164,6 +165,29 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             job.cancelAndJoin()
         }
         settings { assertEquals(AutoCaptureConfig(masterEnabled = true), currentConfig()) }
+    }
+
+    @Test
+    fun accessibilityHasItsOwnBoundaryAndSurvivesMasterPauseWithoutListener() = runBlocking {
+        val channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+        persisted {
+            setMasterEnabled(true)
+            setAlipayAccessibilityEnabled(true)
+            val start = strictConfig()
+            assertEquals(setOf(channel), start.sourceSince.keys)
+            setNotificationListenerEnabled(true)
+            setNotificationListenerEnabled(false)
+            assertEquals(start.sourceSince, strictConfig().sourceSince)
+            setMasterEnabled(false)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
+        }
+        persisted {
+            assertEquals(true, currentConfig().alipayAccessibilityEnabled)
+            setMasterEnabled(true)
+            assertEquals(setOf(channel), strictConfig().sourceSince.keys)
+            setAlipayAccessibilityEnabled(false)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
+        }
     }
 
     @Test

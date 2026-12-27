@@ -6,6 +6,7 @@ import android.os.Build
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomHandle
 import com.asterfall.accountbook.data.database.session
+import com.asterfall.accountbook.data.icon.WebpIconValidator
 import com.asterfall.accountbook.data.storage.DiagnosticLog
 import com.asterfall.accountbook.data.storage.LocalDiagnostics
 import com.asterfall.accountbook.domain.repository.BackupRepository
@@ -35,7 +36,8 @@ class LedgerProtection(
     private val files = BookFiles(
         { File(context.noBackupFilesDir, "ledger") },
         AndroidDocuments(context.contentResolver),
-        calendar
+        calendar,
+        WebpIconValidator.android
     )
     private val records = PreferenceCopyRecords(scope) {
         File(context.noBackupFilesDir, "copies.preferences_pb")

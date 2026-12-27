@@ -12,8 +12,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.BankSmsSources
+import com.asterfall.accountbook.domain.repository.PaymentAppSources
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +32,7 @@ private val master = booleanPreferencesKey("master")
 private val listener = booleanPreferencesKey("listener")
 private val wechat = booleanPreferencesKey("wechat")
 private val alipay = booleanPreferencesKey("alipay")
+private val accessibility = booleanPreferencesKey("alipay_a11y_v2_enabled")
 private val bankApp = booleanPreferencesKey("bank_app")
 private val smsNotification = booleanPreferencesKey("bank_sms_notification")
 
@@ -38,7 +41,7 @@ private class Source(val channel: CaptureChannel, val key: Preferences.Key<Boole
     val generation = longPreferencesKey("${key.name}_toggle_gen")
 
     fun active(p: Preferences) = p[master] == true && p[key] == true &&
-        (key == sms || p[listener] == true)
+        (channel.transport != CaptureSourceTransport.NOTIFICATION || p[listener] == true)
 
     fun legacy(p: Preferences) = active(p) && (p[since] ?: 0) == 0L && (p[generation] ?: 0) == 0L
 }
@@ -48,6 +51,7 @@ private val sources = listOf(
     direct,
     Source(CaptureChannel.WECHAT_NOTIFICATION, wechat),
     Source(CaptureChannel.ALIPAY_NOTIFICATION, alipay),
+    Source(CaptureChannel.ALIPAY_ACCESSIBILITY_V2, accessibility),
     Source(CaptureChannel.BANK_APP_NOTIFICATION, bankApp),
     Source(CaptureChannel.BANK_SMS_NOTIFICATION, smsNotification)
 )
@@ -98,9 +102,21 @@ private class SmsSources(private val store: DataStore<Preferences>) : BankSmsSou
     }
 }
 
+private class PaymentSources(private val store: DataStore<Preferences>) : PaymentAppSources {
+    override suspend fun setWechatNotificationEnabled(enabled: Boolean) =
+        store.setSource(wechat, enabled)
+
+    override suspend fun setAlipayNotificationEnabled(enabled: Boolean) =
+        store.setSource(alipay, enabled)
+
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) =
+        store.setSource(accessibility, enabled)
+}
+
 class DataStoreAutoCaptureSettingsRepository internal constructor(
     private val store: DataStore<Preferences>
 ) : AutoCaptureSettingsRepository,
+    PaymentAppSources by PaymentSources(store),
     BankSmsSources by SmsSources(store) {
     internal constructor(scope: CoroutineScope, file: () -> File) : this(
         PreferenceDataStoreFactory.create(scope = scope, produceFile = file)
@@ -138,6 +154,7 @@ class DataStoreAutoCaptureSettingsRepository internal constructor(
         keepAliveEnabled = it[keepAlive] == true,
         wechatNotificationEnabled = it[wechat] == true,
         alipayNotificationEnabled = it[alipay] == true,
+        alipayAccessibilityEnabled = it[accessibility] == true,
         bankAppNotificationEnabled = it[bankApp] == true,
         bankSmsEnabled = it[sms] == true,
         bankSmsNotificationEnabled = it[smsNotification] == true,
@@ -149,12 +166,6 @@ class DataStoreAutoCaptureSettingsRepository internal constructor(
     override suspend fun setMasterEnabled(enabled: Boolean) = store.setSource(master, enabled)
     override suspend fun setNotificationListenerEnabled(enabled: Boolean) =
         store.setSource(listener, enabled)
-
-    override suspend fun setWechatNotificationEnabled(enabled: Boolean) =
-        store.setSource(wechat, enabled)
-
-    override suspend fun setAlipayNotificationEnabled(enabled: Boolean) =
-        store.setSource(alipay, enabled)
 
     override suspend fun setBankAppNotificationEnabled(enabled: Boolean) =
         store.setSource(bankApp, enabled)

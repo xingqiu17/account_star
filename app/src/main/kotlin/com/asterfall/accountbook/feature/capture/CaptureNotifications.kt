@@ -111,7 +111,6 @@ internal fun extractNotificationMessages(
             catchUp = cursor,
             independentSender = message.sender != null
         )
-        val key = CaptureCatchUpPolicy.notificationSeenHash(signal, sbn.key, messages != null)
-        signal.copy(stableEventKey = key)
+        CaptureCatchUpPolicy.identifyNotification(signal, sbn.key, messages != null)
     }
 }

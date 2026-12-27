@@ -132,6 +132,7 @@ internal class CopyCoordinator(
         }
     }
 
+    // 只以整本 revision 判新；图标库独立增删与账目写入共用双代轮换，不按账目数过滤。
     suspend fun onLedgerChanged(ledgerId: String, revision: Long, handle: LedgerHandle? = null) {
         if (handle != null) activate(handle)
         control.withLock {

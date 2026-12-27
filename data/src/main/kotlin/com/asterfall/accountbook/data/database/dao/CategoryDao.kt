@@ -49,8 +49,8 @@ internal interface CategoryDao : CategoryOrderDao {
     @Insert
     fun insert(category: CategoryEntity): Long
 
-    @Query("UPDATE categories SET name=:name, normalized_name=:normalized WHERE id=:id")
-    fun rename(id: Long, name: String, normalized: String): Int
+    @Update
+    fun update(category: CategoryEntity): Int
 
     @Query("UPDATE categories SET is_enabled=:enabled, sort_order=:position WHERE id=:id")
     fun setEnabled(id: Long, enabled: Boolean, position: Int): Int

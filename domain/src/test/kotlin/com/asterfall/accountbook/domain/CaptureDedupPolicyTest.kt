@@ -8,10 +8,14 @@ import com.asterfall.accountbook.domain.model.DedupDecision.SkipDuplicate
 import com.asterfall.accountbook.domain.model.DedupDecision.UpgradeMerchant
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.ProxyTarget
+import com.asterfall.accountbook.domain.model.TradeRefDigest
+import com.asterfall.accountbook.domain.model.TradeRefKind
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptureDedupPolicyTest {
@@ -41,18 +45,63 @@ class CaptureDedupPolicyTest {
 
     private fun ParsedCapture.candidate(id: String = "event") = DedupCandidate(
         id, timestampMillis, type, amountFen, channel, bankCode, normalizedName,
-        hasMerchantName, isThirdPartyProxy, proxyTarget, senderKey = senderKey
+        hasMerchantName, isThirdPartyProxy, proxyTarget, senderKey = senderKey,
+        tradeRefs = tradeRefs, isRefund = isRefund
     )
 
     private fun decide(current: ParsedCapture, previous: ParsedCapture) =
         CaptureDedupPolicy.decide(current, false, listOf(previous.candidate()))
 
     @Test
-    fun exactFingerprintWinsEvenWhenUpgradePossible() {
+    fun exactFingerprintOnlySkipsTheSameChannel() {
         assertEquals(
             SkipDuplicate,
+            CaptureDedupPolicy.decide(payment, true, listOf(payment.candidate()))
+        )
+        assertEquals(
+            UpgradeMerchant(proxy.candidate()),
             CaptureDedupPolicy.decide(payment, true, listOf(proxy.candidate()))
         )
+    }
+
+    @Test
+    fun tradeReferenceWinsOverMerchantAndConflictBlocksProxyAndUndo() {
+        val ref = TradeRefDigest(TradeRefKind.TRADE_NO, "a".repeat(64))
+        val order = ref.copy(kind = TradeRefKind.ORDER_NO)
+        val current = payment.copy(tradeRefs = setOf(order, ref))
+        val conflict = proxy.copy(tradeRefs = setOf(order, ref.copy(sha256 = "b".repeat(64))))
+        assertEquals(InsertNew, decide(current, conflict))
+        assertFalse(CaptureDedupPolicy.matchesUndone(current, conflict.candidate()))
+        val named = payment.copy(channel = CaptureChannel.BANK_APP_NOTIFICATION).candidate("named")
+        val strong = bank.copy(tradeRefs = setOf(ref)).candidate("strong")
+        assertEquals(
+            UpgradeMerchant(strong),
+            CaptureDedupPolicy.decide(current, false, listOf(named, strong))
+        )
+        assertTrue(CaptureDedupPolicy.matchesUndone(current, strong))
+        val same = bank.copy(tradeRefs = setOf(ref))
+        assertEquals(InsertNew, decide(current, same.copy(amountFen = 101)))
+        assertEquals(InsertNew, decide(current, same.copy(timestampMillis = 1)))
+    }
+
+    @Test
+    fun partialRefundsRequireDistinctRefundEvidenceNotAnOriginalOrder() {
+        val order = TradeRefDigest(TradeRefKind.ORDER_NO, "a".repeat(64))
+        val page = payment.copy(
+            type = TransactionType.INCOME,
+            channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
+            hasMerchantName = false,
+            isRefund = true,
+            tradeRefs = setOf(order)
+        )
+        val notice = page.copy(channel = CaptureChannel.ALIPAY_NOTIFICATION)
+        assertEquals(InsertNew, decide(page, notice))
+        val refund = order.copy(kind = TradeRefKind.REFUND_NO)
+        val first = page.copy(tradeRefs = setOf(refund))
+        val second = notice.copy(tradeRefs = setOf(refund.copy(sha256 = "b".repeat(64))))
+        assertEquals(InsertNew, decide(first, second))
+        val same = notice.copy(tradeRefs = setOf(refund))
+        assertEquals(MergeSkip(same.candidate()), decide(first, same))
     }
 
     @Test
@@ -104,7 +153,13 @@ class CaptureDedupPolicyTest {
         )
         assertEquals(InsertNew, decide(named, bank.copy(bankCode = "ABC")))
         assertEquals(InsertNew, decide(named, bank.copy(hasMerchantName = true)))
-        assertEquals(InsertNew, decide(named, named.copy(channel = CaptureChannel.BANK_SMS)))
+        val direct = named.copy(channel = CaptureChannel.BANK_SMS)
+        assertEquals(MergeSkip(direct.candidate()), decide(named, direct))
+        assertEquals(InsertNew, decide(named, direct.copy(bankCode = "ABC")))
+        assertEquals(InsertNew, decide(named, direct.copy(normalizedName = "other")))
+        val refs = setOf(TradeRefDigest(TradeRefKind.TRADE_NO, "a".repeat(64)))
+        val different = direct.copy(normalizedName = "other", tradeRefs = refs)
+        assertEquals(InsertNew, decide(named.copy(tradeRefs = refs), different))
     }
 
     @Test
@@ -112,6 +167,10 @@ class CaptureDedupPolicyTest {
         val direct = bank.copy(bankCode = null, senderKey = "12345")
         val notification = direct.copy(channel = CaptureChannel.BANK_SMS_NOTIFICATION)
         assertEquals(MergeSkip(direct.candidate()), decide(notification, direct))
+        val named = direct.copy(hasMerchantName = true, normalizedName = "shop")
+        val notice = named.copy(channel = CaptureChannel.BANK_SMS_NOTIFICATION)
+        assertEquals(MergeSkip(named.candidate()), decide(notice, named))
+        assertEquals(InsertNew, decide(notice, named.copy(senderKey = "12346")))
         assertEquals(InsertNew, decide(notification, direct.copy(senderKey = "12346")))
         assertEquals(InsertNew, decide(notification, direct.copy(bankCode = "CMB")))
         assertEquals(
@@ -133,12 +192,12 @@ class CaptureDedupPolicyTest {
     }
 
     @Test
-    fun rulePriorityThenRecencySelectsExactlyOneCandidate() {
+    fun ambiguousProxyCandidatesNeverSelectByRecency() {
         val named = payment.copy(channel = CaptureChannel.ALIPAY_NOTIFICATION).candidate("named")
         val recent = proxy.copy(timestampMillis = 99_999).candidate("recent")
         val old = proxy.copy(timestampMillis = 99_998).candidate("old")
         val decision = CaptureDedupPolicy.decide(payment, false, listOf(named, recent, old))
-        assertEquals(UpgradeMerchant(recent), decision)
+        assertEquals(InsertNew, decision)
     }
 
     @Test

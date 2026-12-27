@@ -4,6 +4,7 @@ import com.asterfall.accountbook.data.database.dao.CategoryDao
 import com.asterfall.accountbook.data.database.dao.CategoryPosition
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.CategoryRepository
@@ -53,53 +54,49 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
         handle: LedgerHandle,
         type: TransactionType,
         name: String,
-        iconKey: String
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode
     ) = manager.change(handle) {
-        if (iconKey !in CategoryIconKeys.selectable) throw Rejected(AppError.INVALID_ICON)
-        if (SystemCategories.isReservedName(name)) throw Rejected(AppError.CATEGORY_DUPLICATE)
-        val row = CategoryEntity(0, type, name, NameRules.normalize(name), iconKey, false, true)
+        val row = CategoryEntity(
+            0,
+            type,
+            name,
+            NameRules.normalize(name),
+            iconKey,
+            false,
+            true,
+            iconDisplayMode = CategoryIconKeys.normalizedMode(iconKey, iconDisplayMode)
+        )
         save(row, creating = true)
     }.outcome()
 
     override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
-        manager.change(handle) {
-            val row = editable(database.categories().find(id))
-            if (SystemCategories.isReservedName(name)) throw Rejected(AppError.CATEGORY_DUPLICATE)
-            if (name == row.name) {
-                CategorySaveResult.Saved(id)
-            } else {
-                save(row.copy(name = name, normalizedName = NameRules.normalize(name)))
-            }
-        }.outcome()
+        update(handle, id, name) { it }
 
-    private fun editable(row: CategoryEntity?): CategoryEntity {
-        if (row == null || SystemCategories.isSystemHidden(row.iconKey)) {
-            throw Rejected(AppError.INVALID_CATEGORY)
-        }
-        return row
+    override suspend fun update(
+        handle: LedgerHandle,
+        id: Long,
+        name: String,
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode
+    ) = update(handle, id, name) {
+        it.copy(
+            iconKey = iconKey,
+            iconDisplayMode = CategoryIconKeys.normalizedMode(iconKey, iconDisplayMode)
+        )
     }
 
-    private fun LedgerSession.save(
-        row: CategoryEntity,
-        creating: Boolean = false
-    ): CategorySaveResult {
-        val valid = NameRules.category(row.name)
-        if (valid is AppResult.Failure) throw Rejected(valid.error)
-        val dao = database.categories()
-        val match = dao.matching(row.type, row.normalizedName)
-        if (match != null && (creating || match.id != row.id)) {
-            return CategoryRules.duplicate(match.model())
-        }
-        val saved = if (creating) {
-            categoryIds.insert(this) { id ->
-                dao.insert(row.copy(id = id, sortOrder = dao.nextOrder(row.type)))
-            }.also { advance() }
-        } else {
-            advance(dao.rename(row.id, row.name, row.normalizedName))
-            row.id
-        }
-        return CategorySaveResult.Saved(saved)
-    }
+    // 同一写事务内取原值，兼容改名不会覆盖并发换图。
+    private suspend fun update(
+        handle: LedgerHandle,
+        id: Long,
+        name: String,
+        changeIcon: (CategoryEntity) -> CategoryEntity
+    ) = manager.change(handle) {
+        val row = editable(database.categories().find(id))
+        val next = changeIcon(row).copy(name = name, normalizedName = NameRules.normalize(name))
+        if (next == row) CategorySaveResult.Saved(id) else save(next)
+    }.outcome()
 
     override suspend fun setEnabled(handle: LedgerHandle, id: Long, enabled: Boolean) =
         manager.change(handle) {
@@ -113,6 +110,41 @@ class RoomCategoryRepository(private val manager: LedgerSessionManager) : Catego
                 advance(dao.setEnabled(id, enabled, order))
             }
         }
+}
+
+private fun editable(row: CategoryEntity?): CategoryEntity {
+    if (row == null || SystemCategories.isSystemHidden(row.iconKey)) {
+        throw Rejected(AppError.INVALID_CATEGORY)
+    }
+    return row
+}
+
+private fun validateName(name: String) {
+    if (SystemCategories.isReservedName(name)) throw Rejected(AppError.CATEGORY_DUPLICATE)
+    val valid = NameRules.category(name)
+    if (valid is AppResult.Failure) throw Rejected(valid.error)
+}
+
+private fun LedgerSession.save(row: CategoryEntity, creating: Boolean = false): CategorySaveResult {
+    val key = row.iconKey
+    val selectable = key in CategoryIconKeys.selectable ||
+        (CategoryIconKeys.isCustomKey(key) && database.customIcons().exists(key))
+    if (!selectable) throw Rejected(AppError.INVALID_ICON)
+    validateName(row.name)
+    val dao = database.categories()
+    val match = dao.matching(row.type, row.normalizedName)
+    if (match != null && (creating || match.id != row.id)) {
+        return CategoryRules.duplicate(match.model())
+    }
+    val saved = if (creating) {
+        categoryIds.insert(this) { id ->
+            dao.insert(row.copy(id = id, sortOrder = dao.nextOrder(row.type)))
+        }.also { advance() }
+    } else {
+        advance(dao.update(row))
+        row.id
+    }
+    return CategorySaveResult.Saved(saved)
 }
 
 private fun CategoryDao.writeOrder(ids: List<Long>) {
@@ -132,7 +164,8 @@ internal fun LedgerSession.insertUndefined(type: TransactionType): Long {
                 SystemCategories.UNDEFINED_ICON_KEY,
                 isPreset = true,
                 isEnabled = false,
-                sortOrder = dao.nextOrder(type)
+                sortOrder = dao.nextOrder(type),
+                originalIconKey = SystemCategories.UNDEFINED_ICON_KEY
             )
         )
     }

@@ -4,6 +4,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
+import com.asterfall.accountbook.data.database.RoomCustomIconRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
@@ -14,6 +15,7 @@ import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsReposi
 import com.asterfall.accountbook.data.storage.OpenPlan
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.TransactionType
@@ -44,6 +46,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -51,7 +54,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-private class LocalDocuments(private val root: File) : BackupDocuments {
+internal class LocalDocuments(private val root: File) : BackupDocuments {
     var corrupt = false
     var granted = true
     override fun available(tree: String) = granted
@@ -71,45 +74,45 @@ private class LocalDocuments(private val root: File) : BackupDocuments {
 
 private fun <T> AppResult<T>.success() = (this as AppResult.Success).data
 
-class BookTransfersTest {
+internal abstract class TransferFixture {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @get:Rule
     val temp = TemporaryFolder(context.cacheDir)
-    private val clock = Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
-    private val calendar = LedgerCalendar(clock)
-    private val entry =
+    protected val clock = Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
+    protected val calendar = LedgerCalendar(clock)
+    protected val entry =
         NewTransaction(Money(100), 1, TransactionType.EXPENSE, "测试", calendar.today())
     private val job = Job()
-    private val scope = CoroutineScope(job + Dispatchers.IO)
-    private val store by lazy {
+    protected val scope = CoroutineScope(job + Dispatchers.IO)
+    protected val store by lazy {
         ActiveLedgerStore(
             File(temp.root, "db/ledger.db"),
             File(temp.root, "files"),
             File(temp.root, "local")
         )
     }
-    private val manager by lazy { LedgerSessionManager(context, store) }
-    private val docs by lazy { LocalDocuments(temp.newFolder()) }
-    private val home by lazy { temp.newFolder() }
-    private val files by lazy { BookFiles({ home }, docs, calendar) }
-    private val records by lazy {
+    protected val manager by lazy { LedgerSessionManager(context, store) }
+    protected val docs by lazy { LocalDocuments(temp.newFolder()) }
+    protected val home by lazy { temp.newFolder() }
+    protected val files by lazy { BookFiles({ home }, docs, calendar) }
+    protected val records by lazy {
         PreferenceCopyRecords(scope) { File(temp.root, "copies.preferences_pb") }
     }
-    private val copies by lazy {
+    protected val copies by lazy {
         CopyCoordinator(LedgerCopySource(manager, files), records, scope, clock::millis)
     }
-    private val transfers by lazy { BookTransfers(manager, files, copies) }
-    private val sheets by lazy { SpreadsheetTransfers(manager, files, copies) }
+    protected val transfers by lazy { BookTransfers(manager, files, copies) }
+    protected val sheets by lazy { SpreadsheetTransfers(manager, files, copies) }
 
-    private fun csv(text: String) {
+    protected fun csv(text: String) {
         val file = temp.newFile().apply { writeText("日期,类别,名称,金额\n$text") }
         docs.write("sheet", file)
     }
-    private val transactions by lazy { RoomTransactionRepository(manager, calendar) }
-    private val access by lazy { RoomLedgerAccess(manager) }
+    protected val transactions by lazy { RoomTransactionRepository(manager, calendar) }
+    protected val access by lazy { RoomLedgerAccess(manager) }
 
-    private fun fixture(block: suspend (LedgerHandle) -> Unit) = runBlocking {
+    protected fun fixture(block: suspend (LedgerHandle) -> Unit) = runBlocking {
         try {
             val handle = access.open().success()
             manager.changed = { id, revision ->
@@ -124,7 +127,7 @@ class BookTransfersTest {
         }
     }
 
-    private suspend fun capture(): AutoCaptureOutcome.Saved {
+    protected suspend fun capture(): AutoCaptureOutcome.Saved {
         val settings = DataStoreAutoCaptureSettingsRepository(scope) {
             File(temp.root, "auto_capture.preferences_pb")
         }
@@ -142,6 +145,14 @@ class BookTransfersTest {
         return repository.ingest(signal) as AutoCaptureOutcome.Saved
     }
 
+    protected suspend fun replaceFrom(handle: LedgerHandle, uri: String?): LedgerHandle {
+        val preview = transfers.preview(handle, uri).success()
+        transfers.replace(handle, preview).success()
+        return (handle.events.first() as LedgerSessionEvent.Replaced).newHandle
+    }
+}
+
+internal class BookTransfersTest : TransferFixture() {
     @Test
     fun captureInvalidatesPreviewAndReplacementClearsLocalHistory() = fixture { handle ->
         csv("2026-12-19,餐饮,其他,-1\n2026-12-19,餐饮,测试店,-1")
@@ -311,8 +322,8 @@ class BookTransfersTest {
         val preview = sheets.previewImport(handle, "sheet").success()
         db.execSQL(
             """WITH RECURSIVE n(i) AS (VALUES(40) UNION ALL SELECT i+1 FROM n WHERE i<$MAX_CATEGORIES)
-                INSERT INTO categories(type,name,normalized_name,icon_key,is_preset,is_enabled)
-                SELECT 'INCOME','测试'||i,'测试'||i,'meal',0,1 FROM n"""
+                INSERT INTO categories(type,name,normalized_name,icon_key,original_icon_key,is_preset,is_enabled)
+                SELECT 'INCOME','测试'||i,'测试'||i,'meal','meal',0,1 FROM n"""
         )
         val before = db.versionInfo()
         val limit = AppResult.Failure(AppError.BACKUP_LIMIT)
@@ -421,7 +432,9 @@ class BookTransfersTest {
         }
         assertEquals(2L, transactions.add(handle, entry).success())
     }
+}
 
+internal class ArchiveTransfersTest : TransferFixture() {
     private suspend fun seedMappings(handle: LedgerHandle) {
         manager.write(handle.session) { db ->
             db.execSQL(
@@ -455,6 +468,65 @@ class BookTransfersTest {
         }
     }
 
+    private val red = "5249464624000000574542505650384c170000002fffc03f00" +
+        "0710fd8ffe070014e9ff7f8ae87fea7fff0100"
+
+    @Test
+    fun independentIconRevisionsRotateTwoCompleteCopies() = fixture { handle ->
+        val library = RoomCustomIconRepository(manager)
+        val bytes = red.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val mode = IconDisplayMode.ORIGINAL_COLOR
+        copies.configure("tree").success()
+        suspend fun synced(revision: Long) = withTimeout(15_000) {
+            copies.status.first { it.state == CopyState.CURRENT && it.syncedRevision == revision }
+        }
+        synced(0)
+        val icon = library.importIcon(handle, bytes, mode).success()
+        val reused = library.importIcon(handle, bytes, IconDisplayMode.FOLLOW_THEME).success()
+        assertEquals(icon, reused)
+        synced(1)
+        assertFalse(library.observeLibrary(handle).first().single().inUse)
+        library.deleteIcon(handle, icon.iconKey).success()
+        synced(2)
+        val record = records.read()
+        assertEquals(0L, files.verify(requireNotNull(record.latest)).counts.customIcons)
+        assertEquals(1L, files.verify(requireNotNull(record.previous)).counts.customIcons)
+    }
+
+    @Test
+    fun disabledOriginalSurvivesRenameAndRecoveryAndBlocksDeletion() = fixture { handle ->
+        val library = RoomCustomIconRepository(manager)
+        val categories = RoomCategoryRepository(manager)
+        val bytes = red.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val mode = IconDisplayMode.ORIGINAL_COLOR
+        val type = TransactionType.EXPENSE
+        transfers.export(handle, "empty").success()
+        val key = library.importIcon(handle, bytes, mode).success().iconKey
+        val created = categories.create(handle, type, "甲", key, mode) as CategorySaveResult.Saved
+        val id = created.id
+        val blocked = AppResult.Failure(AppError.ICON_IN_USE)
+        assertEquals(blocked, library.deleteIcon(handle, key))
+        categories.setEnabled(handle, id, false).success()
+        assertEquals(blocked, library.deleteIcon(handle, key))
+        assertEquals(created, categories.update(handle, id, "乙", "meal", mode))
+        assertEquals(created, categories.rename(handle, id, "丙"))
+        assertEquals(blocked, library.deleteIcon(handle, key))
+        val empty = replaceFrom(handle, "empty")
+        assertTrue(library.observeLibrary(empty).first().isEmpty())
+        val restored = replaceFrom(empty, null)
+        val row = categories.observeAll(restored).first().single { it.id == id }
+        assertEquals("丙", row.name)
+        assertFalse(row.isEnabled)
+        assertEquals("meal", row.iconKey)
+        assertEquals(IconDisplayMode.FOLLOW_THEME, row.iconDisplayMode)
+        assertEquals(key, row.originalIconKey)
+        assertEquals(mode, row.originalIconDisplayMode)
+        assertTrue(library.observeLibrary(restored).first().single().inUse)
+        assertArrayEquals(bytes, library.loadBytes(restored, key))
+        assertEquals(blocked, library.deleteIcon(restored, key))
+        assertEquals(created, categories.update(restored, id, "丙", key, mode))
+    }
+
     @Test
     fun mappingsSurviveAutomaticCopyAndRecoveryPointWithSequenceReset() = fixture { handle ->
         transfers.export(handle, "empty").success()
@@ -486,12 +558,6 @@ class BookTransfersTest {
         }
         val restored = replaceFrom(handle, "empty")
         assertEquals(1L, transactions.add(restored, entry).success())
-    }
-
-    private suspend fun replaceFrom(handle: LedgerHandle, uri: String?): LedgerHandle {
-        val preview = transfers.preview(handle, uri).success()
-        transfers.replace(handle, preview).success()
-        return (handle.events.first() as LedgerSessionEvent.Replaced).newHandle
     }
 
     private suspend fun importBoundary(handle: LedgerHandle): LedgerHandle {

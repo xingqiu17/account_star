@@ -3,7 +3,9 @@ package com.asterfall.accountbook.data.backup
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BookCounts
@@ -23,12 +25,18 @@ internal fun SupportSQLiteDatabase.versionInfo(): BookVersion =
 internal fun SupportSQLiteDatabase.counts(): BookCounts {
     val sql = """SELECT COUNT(CASE WHEN c.type='INCOME' THEN 1 END),
         COUNT(CASE WHEN c.type='EXPENSE' THEN 1 END), (SELECT COUNT(*) FROM categories),
-        (SELECT COUNT(*) FROM capture_mappings)
+        (SELECT COUNT(*) FROM capture_mappings), (SELECT COUNT(*) FROM custom_icons)
         FROM transactions t JOIN categories c ON c.id=t.category_id"""
     return query(sql).use {
         check(it.moveToFirst())
         var index = 0
-        BookCounts(it.getLong(index++), it.getLong(index++), it.getLong(index++), it.getLong(index))
+        BookCounts(
+            it.getLong(index++),
+            it.getLong(index++),
+            it.getLong(index++),
+            it.getLong(index++),
+            it.getLong(index)
+        )
     }
 }
 
@@ -43,6 +51,27 @@ internal class DatabaseSnapshot(
         return info
     }
 
+    override fun customIcons(accept: (CustomIconEntity) -> Unit) {
+        db.query("SELECT * FROM custom_icons ORDER BY icon_key").use { rows ->
+            val key = rows.getColumnIndexOrThrow("icon_key")
+            val hash = rows.getColumnIndexOrThrow("content_sha256")
+            val mode = rows.getColumnIndexOrThrow("default_display_mode")
+            val bytes = rows.getColumnIndexOrThrow("image_bytes")
+            val created = rows.getColumnIndexOrThrow("created_at")
+            while (rows.moveToNext()) {
+                context.ensureActive()
+                val row = CustomIconEntity(
+                    rows.getString(key),
+                    rows.getString(hash),
+                    IconDisplayMode.valueOf(rows.getString(mode)),
+                    rows.getBlob(bytes),
+                    rows.getLong(created)
+                )
+                accept(row)
+            }
+        }
+    }
+
     override fun categories(accept: (CategoryEntity) -> Unit) {
         db.query("SELECT * FROM categories ORDER BY id").use { cursor ->
             val id = cursor.getColumnIndexOrThrow("id")
@@ -53,6 +82,9 @@ internal class DatabaseSnapshot(
             val preset = cursor.getColumnIndexOrThrow("is_preset")
             val enabled = cursor.getColumnIndexOrThrow("is_enabled")
             val order = cursor.getColumnIndexOrThrow("sort_order")
+            val original = cursor.getColumnIndexOrThrow("original_icon_key")
+            val mode = cursor.getColumnIndexOrThrow("icon_display_mode")
+            val originalMode = cursor.getColumnIndexOrThrow("original_icon_display_mode")
             while (cursor.moveToNext()) {
                 context.ensureActive()
                 val row = CategoryEntity(
@@ -63,7 +95,10 @@ internal class DatabaseSnapshot(
                     cursor.getString(icon),
                     cursor.getInt(preset) == 1,
                     cursor.getInt(enabled) == 1,
-                    cursor.getInt(order)
+                    cursor.getInt(order),
+                    cursor.getString(original),
+                    IconDisplayMode.valueOf(cursor.getString(mode)),
+                    IconDisplayMode.valueOf(cursor.getString(originalMode))
                 )
                 accept(row)
             }

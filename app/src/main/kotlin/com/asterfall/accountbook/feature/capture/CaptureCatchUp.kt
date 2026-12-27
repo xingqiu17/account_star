@@ -6,7 +6,7 @@ import android.content.Intent
 import android.os.SystemClock
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
-import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy.MAX_CATCH_UP_SAVES_PER_SOURCE
 import kotlinx.coroutines.launch
@@ -37,12 +37,13 @@ internal class CatchUpCoordinator(private val elapsed: () -> Long) {
                 notificationsAt = null
                 smsAt = null
             }
-            if (!anchorOnly && due(notificationsAt)) {
+            if (!anchorOnly && cursor.hasNotificationSource() && due(notificationsAt)) {
                 if (runCatching { notifications(cursor) }.getOrDefault(false)) {
                     notificationsAt = elapsed()
                 }
             }
-            if (anchorOnly || due(smsAt)) {
+            val direct = cursor.since.keys.any { it.transport == CaptureSourceTransport.DIRECT_SMS }
+            if (direct && (anchorOnly || due(smsAt))) {
                 val success = runCatching { sms(cursor) }.getOrDefault(false)
                 if (success && !anchorOnly) smsAt = elapsed()
             }
@@ -54,19 +55,22 @@ internal class CatchUpCoordinator(private val elapsed: () -> Long) {
 
 private val coordinator = CatchUpCoordinator(SystemClock::elapsedRealtime)
 
-internal fun Context.requestCatchUp() {
+internal fun Context.requestCatchUp(generation: Long? = null) {
     if (!backgroundAllowed) return
     val context = applicationContext
-    captureScope.launch { context.catchUp() }
+    captureScope.launch { context.catchUp(generation = generation) }
 }
 
-internal suspend fun Context.catchUp(anchorOnly: Boolean = false) {
+internal suspend fun Context.catchUp(anchorOnly: Boolean = false, generation: Long? = null) {
     coordinator.run(
         backgroundAllowed,
         anchorOnly,
         {
             val dependencies = captureDependencies()
-            if (anchorOnly || dependencies.settings().currentConfig().masterEnabled) {
+            val current = BillNotificationListenerService.connection.generation
+            if (generation != null && generation != current) {
+                null
+            } else if (anchorOnly || dependencies.settings().currentConfig().masterEnabled) {
                 dependencies.repository().catchUpCursor()
             } else {
                 null
@@ -77,11 +81,13 @@ internal suspend fun Context.catchUp(anchorOnly: Boolean = false) {
     )
 }
 
+internal fun CaptureCatchUpCursor.hasNotificationSource() =
+    since.keys.any { it.transport == CaptureSourceTransport.NOTIFICATION }
+
 private suspend fun Context.catchUpNotifications(cursor: CaptureCatchUpCursor): Boolean {
     val connection = BillNotificationListenerService.connection
-    val service = connection.current
-    val active = service?.takeIf { cursor.since.keys.any { it != CaptureChannel.BANK_SMS } }
-        ?.activeNotifications ?: return false
+    val generation = connection.generation
+    val active = connection.current?.activeNotifications ?: return false
     val signals = active.flatMap { sbn ->
         val channel = notificationChannel(sbn) ?: return@flatMap emptyList()
         extractNotificationMessages(sbn, channel, cursor)
@@ -89,9 +95,15 @@ private suspend fun Context.catchUpNotifications(cursor: CaptureCatchUpCursor): 
     // 常驻通知即使已超过补读窗口，仍刷新已消费的哈希，但不再入账。
     val hashes = signals.mapNotNullTo(mutableSetOf()) { it.stableEventKey }
     val repository = captureDependencies().repository()
-    return connection.current === service && repository.touchActiveNotifications(cursor, hashes) &&
-        scanNotifications(signals.recentMessages()) { ingest(it, cursor.epoch) } &&
-        connection.current === service
+    return generation == connection.generation &&
+        repository.touchActiveNotifications(cursor, hashes) &&
+        scanNotifications(signals.recentMessages()) {
+            if (generation == connection.generation) {
+                ingest(it, cursor.epoch)
+            } else {
+                AutoCaptureOutcome.Ignored
+            }
+        } && generation == connection.generation
 }
 
 internal suspend fun scanNotifications(

@@ -1,5 +1,23 @@
 # 记账星 · 变更记录
 
+## [1.5.0] - 2026-12-27
+
+- **通知监听可靠性升级、本地投递测试与可清空脱敏自检（Task A）**：
+  - 在 vivo `V2571A`（Android 17 / API 37）保留断连现场完成只读 T0/T1/T2 对照，定位 OriginOS `single-cleaner` 强停清空保活任务并解绑监听服务的根因，确认无需高风险 `setComponentEnabledSetting` 组件重启。
+  - 引入 5 态监听状态机（未授权 / 正在连接 / 已连接 / 正在重新连接 / 连接异常，需检查系统设置），将授权、服务连接与最近测试结果独立展示；为 `ListenerConnection` 增加单调实例代次防止过期回调误伤，通过 `ListenerRebindController` 收口全部重绑入口（单飞行锁、自动重绑限 3 次退避 `2s/6s/15s` + `30s` 冷却、冷启与手动重连同步修复保活任务、保活关闭绝不入队周期任务）。
+  - 新增用户发起「测试通知监听」（`CaptureSelfTestCoordinator`）：发前校验通知权限与低打扰渠道，业务来源过滤前拦截自身测试标记通知、原子令牌结算并自动清理，零入账、零映射、不污染有效来源时间。
+  - 新增默认折叠的可清空本机脱敏诊断（`DataStoreCaptureDiagnosticsRepository`，存于 `noBackupFilesDir`，不进账本备份，遵循 Q72 7 天 / 2 MB 上限与 `clearEpoch` 防回写），仅保存连接/断开/有效来源/重连/测试时间、结果与近 24 小时断连次数。
+- **可选支付宝无障碍实时收付款记账与五源防重（Task B）**：
+  - 在自动记账总开关下新增默认关闭、独立授权的「支付宝无障碍记账」（新配置键 `alipay_a11y_v2_enabled` 与独立通道 `ALIPAY_ACCESSIBILITY_V2`，覆盖升级绝不复活 v1.4.0 历史配置；显式按 `CaptureSourceTransport` 隔离通知/短信/无障碍来源，互不阻塞）。
+  - 注册唯一受 `BIND_ACCESSIBILITY_SERVICE` 保护的 `AlipayAccessibilityService`（仅声明 `com.eg.android.AlipayGphone`，不申请 `flagRetrieveInteractiveWindows`、截屏或手势；限制节点数 160 / 单节点文本 160 / 总行 80，超限或遇输入框/密码/验证码整帧放弃，仅内存瞬时处理）。
+  - 在 `:domain` 实现结构化提取 `AlipayResultExtractor` 与 `AlipayAmounts`：支持扫码、被扫、商家消费、网购、收款码、个人转账收支与退款实际到账，精确处理原价/优惠/红包抵扣实付金额，严格排除历史账单列表/详情、失败/处理中、余额宝/本人互转/还款/理财/非本金金额与歧义金额；缺真实户名时使用 4 类兜底名称（不参与精确映射）。
+  - 本机防重库 `AutoCaptureStore` 无损升至 v7（冻结 v6 DDL，新增多类型 `TradeRefDigest`、`is_refund` 标志及历史撤销指纹时间校正），支持五来源（支付宝结果页、支付宝通知、银行 App 通知、银行动账短信、系统短信通知）60 秒跨源防重、同页异步补全安全归并、人工编辑保护、撤销不复活及普通通知复用 ID 防误吞。
+- **类别自定义图标与 `.accountbook` 完整备份 v4（Task C）**：
+  - 解除预设/自定义/已停用类别图标锁定（始终排除系统隐藏「未定义」），新增与内置/隐藏键隔离的稳定自定义键 `custom:<32hex>`（SHA-256 去重）与每类独立 `IconDisplayMode`（跟随主题 / 保留原色）；记录 `originalIconKey` 与 `originalIconDisplayMode` 支持一键「恢复原图」，删除「我的图标」前事务内校验全部启用与停用类别的当前引用与原图引用。
+  - 零第三方依赖实现系统选择器单次读取（不申请相册全库权限）、PNG/WebP/JPG（≤10 MB，拒动画与 EXIF 方向校正）及静态 SVG 安全白名单解析（≤1 MB，禁 DOCTYPE/script/foreignObject/外部引用，限元素/深度/路径复杂度）、方形等比裁剪与支出/收入/深浅色实时预览、256×256 无损 WebP（≤320 KiB，最多 300 个）规范化，并通过会话代次隔离的 64 项 `LruCache` 共享渲染组件保证滚动/横滑/拖动热路径零 IO。
+  - 主库 Room 无损升级至 v4（导出 `4.json`、`MIGRATION_3_4`、`custom_icons` 同库原子存储，独立增删图标同步递增 revision 触发自动副本）；`.accountbook` 升级至 v4（写 v4、兼容读 v1～v4，独立上限 `160/320 MiB` 不放宽 Excel `192 MiB`，`WebpIconValidator` 真解码校验，导出弹窗明示旧版 v1.4.6 及以下不支持 v4）。
+- **验证记录**：老法师三轮只读深度审查（Task A 与 Task C 全程零阻塞，累计 20 项自动记账阻塞全量闭环，R3 5 项经架构师逐项源码与单测终审放行）；因未执行真机截图跳过 `UI验收`；离线全量复检 `Verify-Offline.ps1 -Scope All` 通过（182 项，JVM **457/457**：`:domain` 91、`:data` 176、`:app` 190；ktlint、detekt、双模块 `lintDebug` 0 问题，Debug 与两份 androidTest APK 编译通过，含 300×320 KiB 图标 + 50 万笔账目往返边界测试）；离线 `:app:assembleRelease --rerun-tasks` 通过（93 项，3 分 03 秒，版本 `1.5.0 (17)`，零联网权限，10 项核心组件 R8 完整保留）；真机验收待执行（详见 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)）。
+
 ## [1.4.6] - 2026-12-27
 
 - **最高设计原则入档**：将「操作手感、操作体验永远优先」写入并置顶至 `AGENTS.md`、`docs/UI_DESIGN.md` 与 `ARCHITECTURE.md`，明确热路径流畅度硬约束与阻塞审查口径。

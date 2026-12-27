@@ -7,5 +7,16 @@ data class Category(
     val iconKey: String,
     val isPreset: Boolean,
     val isEnabled: Boolean,
-    val sortOrder: Int = 0
-)
+    val sortOrder: Int = 0,
+    val originalIconKey: String = iconKey,
+    val iconDisplayMode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME,
+    val originalIconDisplayMode: IconDisplayMode = iconDisplayMode
+) {
+    init {
+        require(iconDisplayMode == CategoryIconKeys.normalizedMode(iconKey, iconDisplayMode))
+        require(
+            originalIconDisplayMode ==
+                CategoryIconKeys.normalizedMode(originalIconKey, originalIconDisplayMode)
+        )
+    }
+}

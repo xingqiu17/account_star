@@ -6,15 +6,23 @@ import java.time.LocalDate
 enum class CaptureSourceRole { PAYMENT_APP, BANK }
 enum class ProxyTarget { NONE, WECHAT, ALIPAY, GENERIC }
 
+enum class CaptureSourceTransport { NOTIFICATION, DIRECT_SMS, ACCESSIBILITY }
+
 enum class CaptureChannel(
     val role: CaptureSourceRole,
-    val provider: ProxyTarget = ProxyTarget.NONE
+    val provider: ProxyTarget = ProxyTarget.NONE,
+    val transport: CaptureSourceTransport = CaptureSourceTransport.NOTIFICATION
 ) {
     WECHAT_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.WECHAT),
     ALIPAY_NOTIFICATION(CaptureSourceRole.PAYMENT_APP, ProxyTarget.ALIPAY),
     BANK_APP_NOTIFICATION(CaptureSourceRole.BANK),
-    BANK_SMS(CaptureSourceRole.BANK),
-    BANK_SMS_NOTIFICATION(CaptureSourceRole.BANK)
+    BANK_SMS(CaptureSourceRole.BANK, transport = CaptureSourceTransport.DIRECT_SMS),
+    BANK_SMS_NOTIFICATION(CaptureSourceRole.BANK),
+    ALIPAY_ACCESSIBILITY_V2(
+        CaptureSourceRole.PAYMENT_APP,
+        ProxyTarget.ALIPAY,
+        CaptureSourceTransport.ACCESSIBILITY
+    )
 }
 
 data class AutoCaptureConfig(
@@ -31,7 +39,8 @@ data class AutoCaptureConfig(
     val bankSmsNotificationEnabled: Boolean = false,
     val sourceRevision: Long = 0,
     val sourceSince: Map<CaptureChannel, Long> = emptyMap(),
-    val smsToggleGen: Long = 0
+    val smsToggleGen: Long = 0,
+    val alipayAccessibilityEnabled: Boolean = false
 ) {
     val hasSmsSource get() = bankSmsEnabled || bankSmsNotificationEnabled
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
@@ -46,6 +55,33 @@ data class BankPreset(
     val shortName: String
 )
 
+enum class TradeRefKind { TRADE_NO, ORDER_NO, REFUND_NO }
+
+data class TradeRefDigest(val kind: TradeRefKind, val sha256: String) {
+    init {
+        require(digest.matches(sha256))
+    }
+
+    private companion object {
+        val digest = Regex("[0-9a-f]{64}")
+    }
+}
+
+fun Set<TradeRefDigest>.conflictsWith(other: Set<TradeRefDigest>) =
+    any { ref -> other.any { it.kind == ref.kind && it != ref } }
+
+data class StructuredCapture(
+    val type: TransactionType,
+    val amountFen: Long,
+    val transactionDate: LocalDate,
+    val merchantName: String?,
+    val defaultName: String,
+    val tradeRefs: Set<TradeRefDigest> = emptySet(),
+    val isRefund: Boolean = false
+) {
+    override fun toString() = "StructuredCapture(type=$type)"
+}
+
 // 仅在内存中流转，不生成包含短信或通知正文的 toString。
 data class RawCaptureSignal(
     val channel: CaptureChannel,
@@ -58,7 +94,10 @@ data class RawCaptureSignal(
     val catchUp: CaptureCatchUpCursor? = null,
     val fallbackSmsDate: Boolean = false,
     val independentSender: Boolean = false,
-    val receivedAtMillis: Long? = null
+    val receivedAtMillis: Long? = null,
+    val structured: StructuredCapture? = null,
+    val tradeRefs: Set<TradeRefDigest> = emptySet(),
+    val notificationRepostKey: String? = null
 ) {
     override fun toString() = "RawCaptureSignal(channel=$channel)"
 }
@@ -78,7 +117,12 @@ data class ParsedCapture(
     val timestampMillis: Long,
     val stableEventKey: String? = null,
     val senderKey: String? = null,
-    val receivedAtMillis: Long = timestampMillis
+    val receivedAtMillis: Long = timestampMillis,
+    val tradeRefs: Set<TradeRefDigest> = emptySet(),
+    val isRefund: Boolean = false,
+    val refundSmsKey: String? = null,
+    val legacyNotificationKey: String? = null,
+    val legacyExactFingerprint: String? = null
 )
 
 data class DedupCandidate(
@@ -94,7 +138,9 @@ data class DedupCandidate(
     val proxyTarget: ProxyTarget,
     val mergedChannels: Set<CaptureChannel> = setOf(channel),
     val eventKeys: Set<String> = emptySet(),
-    val senderKey: String? = null
+    val senderKey: String? = null,
+    val tradeRefs: Set<TradeRefDigest> = emptySet(),
+    val isRefund: Boolean = false
 )
 
 sealed interface DedupDecision {
@@ -106,6 +152,7 @@ sealed interface DedupDecision {
     data class UpgradeMerchant(override val candidate: DedupCandidate) : Merge
     data class MergeSkip(override val candidate: DedupCandidate) : Merge
     data class ConsumeUndone(override val candidate: DedupCandidate) : Merge
+    data class Consolidate(val page: DedupCandidate, val reference: DedupCandidate) : DedupDecision
     data object InsertNew : DedupDecision
 }
 

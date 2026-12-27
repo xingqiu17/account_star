@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +57,7 @@ import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
 import com.asterfall.accountbook.feature.chart.ChartScreen
+import com.asterfall.accountbook.ui.component.IconList
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
@@ -167,10 +167,11 @@ internal fun LedgerList(
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
     MonthPullHint(feed.month, gesture)
-    LazyColumn(
+    IconList(
         Modifier.fillMaxSize().onPlaced { anchor.layout = it }
             .pullMonth(gesture, actions.pager),
         state = listState,
+        moving = { actions.pager?.busy == true || gesture.distance != 0f },
         overscrollEffect = null
     ) {
         val (rows, groups) = grouped.value

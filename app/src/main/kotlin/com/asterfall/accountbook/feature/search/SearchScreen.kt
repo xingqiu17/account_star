@@ -76,6 +76,7 @@ import com.asterfall.accountbook.feature.ledger.Load
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.feature.ledger.rememberGroupedRows
+import com.asterfall.accountbook.ui.component.IconList
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
@@ -247,7 +248,7 @@ internal fun Matches(
     val compact = width < 340.dp || density.fontScale > 1.2f
     val refresh = pages.loadState.refresh
     val append = pages.loadState.append
-    LazyColumn(Modifier.fillMaxSize()) {
+    IconList(Modifier.fillMaxSize()) {
         if (filters != null) item(key = "filters") { filters() }
         item(key = "summary") { SummaryBar(summary, feed::retrySummary) }
         val (rows, groups) = grouped.value

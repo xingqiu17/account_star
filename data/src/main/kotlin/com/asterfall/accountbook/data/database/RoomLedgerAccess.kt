@@ -65,8 +65,10 @@ internal fun LedgerSession.advance(affected: Int = 1) {
     if (database.metadata().advance(id) != 1) throw Rejected(AppError.REVISION_LIMIT)
 }
 
-internal fun CategoryEntity.model() =
-    Category(id, type, name, iconKey, isPreset, isEnabled, sortOrder)
+internal fun CategoryEntity.model() = Category(
+    id, type, name, iconKey, isPreset, isEnabled, sortOrder,
+    originalIconKey, iconDisplayMode, originalIconDisplayMode
+)
 
 internal fun LedgerProblem.error(): AppError = when (this) {
     LedgerProblem.INCOMPLETE, LedgerProblem.INVALID_LOCATOR -> AppError.LEDGER_INCOMPLETE

@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.CaptureDiagnostics
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
+import com.asterfall.accountbook.domain.repository.CaptureDiagnosticsRepository
 import com.asterfall.accountbook.domain.rule.BankCatalog
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -14,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -23,6 +26,7 @@ import kotlinx.coroutines.withContext
 
 internal enum class CapturePermissionRequest {
     NOTIFICATION_ACCESS,
+    ALIPAY_ACCESSIBILITY,
     RECEIVE_SMS,
     READ_SMS,
     POST_NOTIFICATIONS
@@ -72,17 +76,21 @@ internal fun AutoCaptureViewModel.finishActivePermission() = permissions.finishA
 internal fun AutoCaptureViewModel.consumePermission(option: CapturePermissionRequest) =
     permissions.consumePermission(option)
 
-internal fun AutoCaptureViewModel.retryReconnect() = refreshStatus(reconnect = true)
+internal fun AutoCaptureViewModel.retryReconnect() = refreshStatus(reconnect = true, manual = true)
 
 internal fun AutoCaptureViewModel.master(value: Boolean) = toggle(CaptureOption.MASTER, value)
+
+internal fun AutoCaptureViewModel.requestAlertPermission() =
+    permissions.enqueuePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
 
 @HiltViewModel
 internal class AutoCaptureViewModel(
     private val settings: AutoCaptureSettingsRepository,
-    private val sync: (AutoCaptureConfig) -> Unit,
+    private val sync: suspend (AutoCaptureConfig) -> Unit,
     private val readStatus: suspend () -> CaptureStatus,
-    private val reconnectListener: suspend () -> Unit,
-    private val syncSources: suspend () -> Unit = {}
+    private val reconnectListener: suspend (Boolean) -> Unit,
+    private val syncSources: suspend () -> Unit = {},
+    dependencies: CaptureDependencies? = null
 ) : ViewModel() {
     constructor(settings: AutoCaptureSettingsRepository, sync: (AutoCaptureConfig) -> Unit) :
         this(settings, sync, { error("Status reader required") }, {})
@@ -91,16 +99,38 @@ internal class AutoCaptureViewModel(
     constructor(settings: AutoCaptureSettingsRepository, @ApplicationContext context: Context) :
         this(
             settings,
-            { CaptureKeepAlive.sync(context, it) },
+            { withContext(Dispatchers.IO) { context.captureDependencies().keepAlive().sync() } },
             { withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) } },
-            { withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context) } },
-            { withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) } }
+            { manual ->
+                withContext(Dispatchers.IO) {
+                    context.captureDependencies().keepAlive().reconnect(manual)
+                }
+            },
+            { withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) } },
+            context.captureDependencies()
         )
 
     private var refreshToken = 0L
     private val latest = MutableStateFlow<CaptureStatus?>(null)
-    private val attempts = MutableStateFlow(0)
     val status = latest.asStateFlow()
+    val phase = dependencies?.keepAlive()?.phase ?: MutableStateFlow(RebindPhase.IDLE)
+    val testing = dependencies?.selfTest()?.running ?: MutableStateFlow(false)
+    private val records: CaptureDiagnosticsRepository? = dependencies?.diagnostics()
+    val diagnostics = records?.observe() ?: flowOf(CaptureDiagnostics())
+    val clearFailed = MutableStateFlow(false)
+
+    val testListener: () -> Unit = { dependencies?.selfTest()?.start() }
+
+    fun clearDiagnostics() {
+        viewModelScope.launch {
+            clearFailed.value = try {
+                records?.clear()
+                false
+            } catch (_: IOException) {
+                true
+            }
+        }
+    }
 
     fun permissionResult(granted: Boolean) {
         if (granted && activePermission.value == CapturePermissionRequest.READ_SMS) {
@@ -110,15 +140,10 @@ internal class AutoCaptureViewModel(
         refreshStatus(reconnect = false)
     }
 
-    val attempt = attempts.asStateFlow()
-
-    fun refreshStatus(reconnect: Boolean) {
+    fun refreshStatus(reconnect: Boolean, manual: Boolean = false) {
         val token = ++refreshToken
-        if (reconnect) {
-            attempts.value++
-            viewModelScope.launch { reconnectListener() }
-        }
         viewModelScope.launch {
+            if (reconnect) reconnectListener(manual)
             val result = readStatus()
             if (token == refreshToken) {
                 val justGranted = result.readSms && latest.value?.readSms != true
@@ -140,10 +165,6 @@ internal class AutoCaptureViewModel(
     val pendingPermissions = permissions.pendingPermissions
     val activePermission = permissions.activePermission
 
-    fun requestAlertPermission() {
-        permissions.enqueuePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
-    }
-
     private fun update(
         syncKeepAlive: Boolean = false,
         change: suspend AutoCaptureSettingsRepository.() -> Unit
@@ -152,8 +173,8 @@ internal class AutoCaptureViewModel(
             writes.withLock {
                 failed.value = try {
                     settings.change()
-                    syncSources()
                     if (syncKeepAlive) sync(settings.currentConfig())
+                    syncSources()
                     false
                 } catch (_: IOException) {
                     true
@@ -182,13 +203,18 @@ internal class AutoCaptureViewModel(
             if (value && !strictConfig().masterEnabled) return@update
             when (option) {
                 CaptureOption.LISTENER -> setNotificationListenerEnabled(value)
+                CaptureOption.ALIPAY_ACCESSIBILITY -> setAlipayAccessibilityEnabled(value)
                 CaptureOption.SMS -> setBankSmsEnabled(value)
                 else -> error("Not a capture source")
             }
             if (option == CaptureOption.SMS) {
                 permissions.smsPermissions(value, latest.value)
             } else {
-                val request = CapturePermissionRequest.NOTIFICATION_ACCESS
+                val request = if (option == CaptureOption.ALIPAY_ACCESSIBILITY) {
+                    CapturePermissionRequest.ALIPAY_ACCESSIBILITY
+                } else {
+                    CapturePermissionRequest.NOTIFICATION_ACCESS
+                }
                 if (value) permissions.enqueuePermission(request) else consumePermission(request)
             }
         }
@@ -206,7 +232,10 @@ internal class AutoCaptureViewModel(
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }
-        if (option == CaptureOption.MASTER && !value) permissions.smsPermissions(false, null)
+        if (option == CaptureOption.MASTER && !value) {
+            permissions.smsPermissions(false, null)
+            consumePermission(CapturePermissionRequest.ALIPAY_ACCESSIBILITY)
+        }
         if (option == CaptureOption.ALERT && !value) {
             consumePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
         }

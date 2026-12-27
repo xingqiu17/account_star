@@ -7,7 +7,6 @@ import androidx.core.content.ContextCompat
 import androidx.work.Configuration
 import com.asterfall.accountbook.data.backup.CopyWorkHost
 import com.asterfall.accountbook.data.backup.LedgerProtection
-import com.asterfall.accountbook.feature.capture.CaptureKeepAlive
 import com.asterfall.accountbook.feature.capture.CaptureUnlockReceiver
 import com.asterfall.accountbook.feature.capture.backgroundAllowed
 import com.asterfall.accountbook.feature.capture.captureDependencies
@@ -36,10 +35,10 @@ open class AccountBookApplication :
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             captureScope.launch {
+                captureDependencies().keepAlive().sync()
                 if (captureDependencies().settings().currentConfig().masterEnabled) {
                     catchUp(anchorOnly = true)
                 }
-                CaptureKeepAlive.reconnect(this@AccountBookApplication)
             }
         }
     }

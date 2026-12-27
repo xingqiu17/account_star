@@ -156,6 +156,7 @@ internal fun ColumnScope.SortableCategories(
     CategoryGrid(
         modifier = Modifier.weight(1f).fillMaxSize(),
         state = grid,
+        moving = { drag.active != null },
         gridModifier = Modifier.dragCategories(type, drag) { enabledCount },
         overlay = { drag.active?.let { DragOverlay(drag, it, enabled.size) } }
     ) {

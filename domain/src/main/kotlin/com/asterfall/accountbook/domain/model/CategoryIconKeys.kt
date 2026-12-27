@@ -10,4 +10,24 @@ object CategoryIconKeys {
     )
     val system = setOf("undefined")
     val all = selectable + system
+
+    const val CUSTOM_PREFIX = "custom:"
+    const val MAX_CUSTOM_ICONS = 300
+    const val MAX_CUSTOM_ICON_BYTES = 320 * 1024
+    const val MAX_CUSTOM_ICONS_TOTAL_BYTES = 96L * 1024 * 1024
+    private const val KEY_LENGTH = 32
+    private val shaPattern = Regex("[0-9a-f]{64}")
+    private val customPattern = Regex("$CUSTOM_PREFIX[0-9a-f]{$KEY_LENGTH}")
+
+    fun customKeyFromSha256(sha256: String): String {
+        require(shaPattern.matches(sha256))
+        return CUSTOM_PREFIX + sha256.take(KEY_LENGTH)
+    }
+
+    fun isCustomKey(key: String) = customPattern.matches(key)
+
+    fun isSelectableOrCustom(key: String) = key in selectable || isCustomKey(key)
+
+    fun normalizedMode(key: String, mode: IconDisplayMode) =
+        if (isCustomKey(key)) mode else IconDisplayMode.FOLLOW_THEME
 }

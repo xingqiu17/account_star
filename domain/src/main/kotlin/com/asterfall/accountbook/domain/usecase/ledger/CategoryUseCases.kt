@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.domain.usecase.ledger
 
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
@@ -26,20 +27,24 @@ class ReorderCategoriesUseCase(private val repository: CategoryRepository) {
 }
 
 class SaveCategoryUseCase(private val repository: CategoryRepository) {
+    // 保持旧调用的 id 参数位置，编辑时可额外指定当前图标的显示模式。
+    @Suppress("LongParameterList")
     suspend operator fun invoke(
         handle: LedgerHandle,
         type: TransactionType,
         name: String,
         iconKey: String,
-        id: Long? = null
+        id: Long? = null,
+        iconDisplayMode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME
     ): CategorySaveResult {
         val valid = NameRules.category(name)
+        val mode = CategoryIconKeys.normalizedMode(iconKey, iconDisplayMode)
         return when {
             valid is AppResult.Failure -> Failed(valid.error)
             SystemCategories.isReservedName(name) -> Failed(AppError.CATEGORY_DUPLICATE)
-            iconKey !in CategoryIconKeys.selectable -> Failed(AppError.INVALID_ICON)
-            id != null -> repository.rename(handle, id, name)
-            else -> repository.create(handle, type, name, iconKey)
+            !CategoryIconKeys.isSelectableOrCustom(iconKey) -> Failed(AppError.INVALID_ICON)
+            id != null -> repository.update(handle, id, name, iconKey, mode)
+            else -> repository.create(handle, type, name, iconKey, mode)
         }
     }
 }

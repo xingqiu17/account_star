@@ -28,7 +28,7 @@ internal class IsolatedRecovery(
         val token = UUID.randomUUID().toString()
         try {
             val hash = files.documents.open(uri).use { it.freeze(file) }
-            val info = readArchive(file, files.calendar.today())
+            val info = files.inspect(file)
             pending[token] = Snapshot(file, info, hash)
             return RecoveryPreview(token, info)
         } finally {
@@ -51,7 +51,7 @@ internal class IsolatedRecovery(
                         val binary = files.temporary()
                         try {
                             val stage = ImportStage(binary, fixed.info)
-                            stage.prepare(fixed.file, files.calendar.today())
+                            stage.prepare(fixed.file, files.calendar.today(), files.webp)
                             opener.recover(stage)
                         } finally {
                             binary.delete()

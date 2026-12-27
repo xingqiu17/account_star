@@ -10,18 +10,52 @@ import org.w3c.dom.Element
 
 class BackupRulesTest {
     @Test
-    fun manifestExcludesAccessibilityServiceAndForbiddenPermissions() {
+    fun manifestAllowsOnlyProtectedAlipayServiceAndExcludesForbiddenPermissions() {
         val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val manifest = parser.parse(File("src/main/AndroidManifest.xml"))
         val services = manifest.getElementsByTagName("service")
-        for (index in 0 until services.length) {
-            val service = services.item(index) as Element
-            val permission = service.getAttribute("android:permission")
-            assertFalse(permission == "android.permission.BIND_ACCESSIBILITY_SERVICE")
+        val binding = "android.permission.BIND_ACCESSIBILITY_SERVICE"
+        val action = "android.accessibilityservice.AccessibilityService"
+        val alipay = (0 until services.length).map {
+            services.item(it) as Element
+        }.single { service ->
+            val actions = service.getElementsByTagName("action")
+            service.getAttribute("android:permission") == binding || (0 until actions.length).any {
+                (actions.item(it) as Element).getAttribute("android:name") == action
+            }
+        }
+        assertEquals(
+            ".feature.capture.AlipayAccessibilityService",
+            alipay.getAttribute("android:name")
+        )
+        assertEquals("false", alipay.getAttribute("android:exported"))
+        assertEquals(binding, alipay.getAttribute("android:permission"))
+        val filter = alipay.getElementsByTagName("action").item(0) as Element
+        assertEquals(action, filter.getAttribute("android:name"))
+        val meta = alipay.getElementsByTagName("meta-data").item(0) as Element
+        assertEquals("@xml/alipay_accessibility_service", meta.getAttribute("android:resource"))
+        val xml = parser.parse(
+            File("src/main/res/xml/alipay_accessibility_service.xml")
+        ).documentElement
+        assertEquals("com.eg.android.AlipayGphone", xml.getAttribute("android:packageNames"))
+        assertEquals("flagReportViewIds", xml.getAttribute("android:accessibilityFlags"))
+        assertEquals("true", xml.getAttribute("android:canRetrieveWindowContent"))
+        for (key in listOf(
+            "canPerformGestures",
+            "canTakeScreenshot",
+            "canRequestFilterKeyEvents"
+        )) {
+            assertFalse(xml.hasAttribute("android:$key"))
         }
         assertFalse(File("src/main/res/xml/bill_accessibility_service.xml").exists())
         val permissions = manifest.getElementsByTagName("uses-permission")
-        val blocked = setOf("INTERNET", "ACCESS_NETWORK_STATE", "FOREGROUND_SERVICE")
+        val blocked =
+            setOf(
+                "INTERNET",
+                "ACCESS_NETWORK_STATE",
+                "FOREGROUND_SERVICE",
+                "BIND_ACCESSIBILITY_SERVICE"
+            )
         val sms = mutableSetOf<String>()
         for (index in 0 until permissions.length) {
             val permission = permissions.item(index) as Element

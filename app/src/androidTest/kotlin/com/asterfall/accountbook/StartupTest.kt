@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.asterfall.accountbook.feature.capture.AlipayAccessibilityService
 import com.asterfall.accountbook.feature.capture.BankSmsReceiver
 import com.asterfall.accountbook.feature.capture.BillNotificationListenerService
 import com.asterfall.accountbook.feature.capture.CaptureBootReceiver
@@ -37,11 +38,11 @@ class StartupTest {
             Manifest.permission.INTERNET,
             Manifest.permission.ACCESS_NETWORK_STATE,
             Manifest.permission.FOREGROUND_SERVICE,
-            Manifest.permission.READ_SMS,
             Manifest.permission.BIND_ACCESSIBILITY_SERVICE
         )
         assertTrue(permissions.intersect(forbidden).isEmpty())
         assertTrue(Manifest.permission.RECEIVE_SMS in permissions)
+        assertTrue(Manifest.permission.READ_SMS in permissions)
         assertTrue(Manifest.permission.POST_NOTIFICATIONS in permissions)
         assertTrue(Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in permissions)
         assertTrue(Manifest.permission.RECEIVE_BOOT_COMPLETED in permissions)
@@ -52,11 +53,12 @@ class StartupTest {
         assertEquals(Manifest.permission.BROADCAST_SMS, sms.permission)
         assertFalse(receivers.single { it.name == CaptureUndoReceiver::class.java.name }.exported)
         val services = info.services.orEmpty()
-        assertFalse(
-            services.any {
-                it.permission == Manifest.permission.BIND_ACCESSIBILITY_SERVICE
-            }
-        )
+        val alipay = services.single {
+            it.permission ==
+                Manifest.permission.BIND_ACCESSIBILITY_SERVICE
+        }
+        assertEquals(AlipayAccessibilityService::class.java.name, alipay.name)
+        assertFalse(alipay.exported)
         val listener = services.single {
             it.name == BillNotificationListenerService::class.java.name
         }
