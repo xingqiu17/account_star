@@ -258,7 +258,10 @@ internal fun SQLiteException.problem(default: LedgerProblem = LedgerProblem.UNAV
 private fun verifySeed(db: SupportSQLiteDatabase) {
     val sql = "SELECT revision FROM ledger_metadata WHERE id=1 AND recovery_key='' " +
         "AND NOT EXISTS(SELECT 1 FROM transactions) " +
-        "AND NOT EXISTS(SELECT 1 FROM capture_mappings)"
+        "AND NOT EXISTS(SELECT 1 FROM capture_mappings) " +
+        "AND NOT EXISTS(SELECT 1 FROM custom_icons) " +
+        "AND NOT EXISTS(SELECT 1 FROM categories WHERE original_icon_key<>icon_key " +
+        "OR icon_display_mode<>'FOLLOW_THEME' OR original_icon_display_mode<>'FOLLOW_THEME')"
     db.query(sql).use {
         if (!it.moveToFirst() || it.getLong(0) != 0L) throw LedgerFault(LedgerProblem.INCOMPLETE)
     }

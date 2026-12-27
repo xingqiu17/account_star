@@ -27,7 +27,7 @@ internal class SpreadsheetReader(
         token: String,
         matches: suspend (String, String) -> SheetMatches = { _, _ -> SheetMatches() }
     ): FrozenSheet {
-        bounded(source.length() <= MAX_ARCHIVE)
+        bounded(source.length() <= MAX_SPREADSHEET)
         val context = currentCoroutineContext()
         val raw = File.createTempFile("rows", null, target.parentFile)
         try {

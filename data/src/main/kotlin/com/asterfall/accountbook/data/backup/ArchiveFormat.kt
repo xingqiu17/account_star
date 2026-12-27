@@ -2,7 +2,9 @@ package com.asterfall.accountbook.data.backup
 
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BookCounts
 import java.io.File
@@ -15,12 +17,15 @@ import java.time.Instant
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-internal const val FORMAT_VERSION = 3L
+internal const val MAPPING_VERSION = 3L
+internal const val FORMAT_VERSION = 4L
+internal const val CUSTOM_ICONS = "custom_icons.json"
 internal const val MAPPINGS = "capture_mappings.json"
 internal const val MANIFEST = "manifest.json"
 internal const val CATEGORIES = "categories.json"
 internal const val TRANSACTIONS = "transactions.json"
-internal const val MAX_ARCHIVE = 128L * 1024 * 1024
+internal const val MAX_ARCHIVE = 160 * MIB
+internal const val MAX_ARCHIVE_UNCOMPRESSED = 320 * MIB
 internal const val MAX_CATEGORIES = 50_000
 internal const val MAX_ROWS = 500_000
 private const val HEX = "0123456789abcdef"
@@ -34,6 +39,7 @@ internal fun bounded(condition: Boolean) {
 }
 
 internal interface BookSource {
+    fun customIcons(accept: (CustomIconEntity) -> Unit)
     fun categories(accept: (CategoryEntity) -> Unit)
     fun transactions(accept: (TransactionEntity) -> Unit)
     fun mappings(accept: (CaptureMappingEntity) -> Unit)
@@ -46,7 +52,7 @@ internal fun MessageDigest.hex() = buildString {
     }
 }
 
-internal fun InputStream.freeze(file: File): String {
+internal fun InputStream.freeze(file: File, limit: Long = MAX_ARCHIVE): String {
     val hash = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
     var total = 0L
@@ -54,7 +60,7 @@ internal fun InputStream.freeze(file: File): String {
         var size = read(buffer)
         while (size >= 0) {
             total += size
-            bounded(total <= MAX_ARCHIVE)
+            bounded(total <= limit)
             hash.update(buffer, 0, size)
             output.write(buffer, 0, size)
             size = read(buffer)
@@ -78,14 +84,9 @@ internal fun File.sha256(): String {
 
 internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
     ZipOutputStream(file.outputStream().buffered()).use { zip ->
+        val icons = zip.writeIcons(source)
         val categories = zip.array(CATEGORIES) { emit ->
-            source.categories { row ->
-                emit(
-                    """{"id":${row.id},"type":"${row.type}","name":${row.name.quoted()},""" +
-                        """"iconKey":${row.iconKey.quoted()},"isPreset":${row.isPreset},""" +
-                        """"isEnabled":${row.isEnabled},"sortOrder":${row.sortOrder}}"""
-                )
-            }
+            source.categories { row -> emit(row.categoryJson()) }
         }
         val transactions = zip.array(TRANSACTIONS) { emit ->
             source.transactions { row ->
@@ -96,7 +97,7 @@ internal fun writeArchive(file: File, source: BookSource, info: BackupInfo) {
             source.mappings { row -> emit(row.backupJson()) }
         }
         zip.putNextEntry(ZipEntry(MANIFEST))
-        zip.write(info.manifest(categories, transactions, mappings).toByteArray())
+        zip.write(info.manifest(categories, transactions, mappings, icons).toByteArray())
         zip.closeEntry()
     }
     bounded(file.length() <= MAX_ARCHIVE)
@@ -111,7 +112,7 @@ internal fun TransactionEntity.backupJson() = """{"id":$id,"categoryId":$categor
     """"transactionDate":"$transactionDate",""" +
     """"createdAt":$createdAt,"updatedAt":$updatedAt}"""
 
-private fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit): String {
+internal fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit): String {
     putNextEntry(ZipEntry(name))
     val digest = MessageDigest.getInstance("SHA-256")
     val writer = OutputStreamWriter(DigestOutputStream(this, digest), Charsets.UTF_8).buffered()
@@ -128,19 +129,29 @@ private fun ZipOutputStream.array(name: String, rows: ((String) -> Unit) -> Unit
     return digest.hex()
 }
 
-private fun BackupInfo.manifest(categories: String, transactions: String, mappings: String) = """
+private fun BackupInfo.manifest(
+    categories: String,
+    transactions: String,
+    mappings: String,
+    icons: String
+) = """
     {"format":"accountbook","formatVersion":$FORMAT_VERSION,"exportedAt":"$exportedAt",
     "sourceRevision":$sourceRevision,"incomeCount":${counts.income},
     "expenseCount":${counts.expense},"categoryCount":${counts.categories},
-    "mappingCount":${counts.mappings},
-    "checksums":{"$CATEGORIES":"$categories","$TRANSACTIONS":"$transactions","$MAPPINGS":"$mappings"}}
+    "mappingCount":${counts.mappings},"customIconCount":${counts.customIcons},
+    "checksums":{"$CATEGORIES":"$categories","$TRANSACTIONS":"$transactions","$MAPPINGS":"$mappings","$CUSTOM_ICONS":"$icons"}}
 """.trimIndent()
 
 internal fun Fields.info(): BackupInfo {
     val version = field<Long>("formatVersion")
     require(version in 1L..FORMAT_VERSION && get("format") == "accountbook")
-    val hasMappings = version == FORMAT_VERSION
-    require(keys == if (hasMappings) MANIFEST_FIELDS + "mappingCount" else MANIFEST_FIELDS)
+    val hasMappings = version >= MAPPING_VERSION
+    val expected = MANIFEST_FIELDS.toMutableSet()
+    if (hasMappings) expected.add("mappingCount")
+    if (version == FORMAT_VERSION) expected.add("customIconCount")
+    require(keys == expected)
+    val icons = if (version == FORMAT_VERSION) field<Long>("customIconCount") else 0L
+    bounded(icons in 0L..CategoryIconKeys.MAX_CUSTOM_ICONS.toLong())
     val timestamp = field<String>("exportedAt")
     require(timestamp.endsWith('Z'))
     val mappings = if (hasMappings) field<Long>("mappingCount") else 0L
@@ -150,7 +161,8 @@ internal fun Fields.info(): BackupInfo {
         field("incomeCount"),
         field("expenseCount"),
         field("categoryCount"),
-        mappings
+        mappings,
+        icons
     )
     val revision = field<Long>("sourceRevision")
     require(revision >= 0 && counts.income >= 0 && counts.expense >= 0 && counts.categories >= 0)

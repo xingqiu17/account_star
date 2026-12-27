@@ -6,6 +6,7 @@ import com.asterfall.accountbook.domain.model.CategoryShare
 import com.asterfall.accountbook.domain.model.DailyExpense
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.ExpenseSummary
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.Transaction
@@ -87,7 +88,15 @@ interface CategoryRepository {
         handle: LedgerHandle,
         type: TransactionType,
         name: String,
-        iconKey: String
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME
+    ): CategorySaveResult
+    suspend fun update(
+        handle: LedgerHandle,
+        id: Long,
+        name: String,
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode
     ): CategorySaveResult
     suspend fun rename(handle: LedgerHandle, id: Long, name: String): CategorySaveResult
     suspend fun setEnabled(handle: LedgerHandle, id: Long, enabled: Boolean): AppResult<Unit>

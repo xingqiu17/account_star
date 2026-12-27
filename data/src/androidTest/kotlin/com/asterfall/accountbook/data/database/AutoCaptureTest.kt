@@ -136,8 +136,10 @@ class AutoCaptureTest {
         )
         for (signal in signals) {
             val entry = requireNotNull(parser.parse(signal))
-            assertTrue(history.exact(epoch, entry, clock.millis() + 60000))
-            assertFalse(history.exact(epoch, entry, clock.millis() + 60001))
+            val boundary = entry.copy(timestampMillis = entry.timestampMillis + 60000)
+            val late = entry.copy(timestampMillis = entry.timestampMillis + 60001)
+            assertEquals(event, history.fingerprintEvent(epoch, boundary))
+            assertNull(history.fingerprintEvent(epoch, late))
             assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(signal))
         }
         assertEquals(listOf(1L, 2L, 3L), revisions)
@@ -167,9 +169,9 @@ class AutoCaptureTest {
         val entry = requireNotNull(CaptureMessageParser(calendar).parse(sms.copy(bankCode = "CMB")))
         val boundary = entry.copy(timestampMillis = clock.millis() + 60000)
         val late = entry.copy(timestampMillis = clock.millis() + 60001)
-        assertFalse(history.exact("other|r", entry, clock.millis()))
-        assertTrue(history.exact(epoch, boundary, clock.millis()))
-        assertFalse(history.exact(epoch, late, clock.millis()))
+        assertNull(history.fingerprintEvent("other|r", entry))
+        assertEquals(saved.captureEventId, history.fingerprintEvent(epoch, boundary))
+        assertNull(history.fingerprintEvent(epoch, late))
         assertEquals(1, history.candidates(epoch, boundary).size)
         assertTrue(history.candidates(epoch, late).isEmpty())
         val end = clock.millis() + TimeUnit.DAYS.toMillis(7)
@@ -177,6 +179,6 @@ class AutoCaptureTest {
         assertEquals(saved.captureEventId, history.find(epoch, saved.captureEventId)?.eventId)
         history.prune(epoch, end + 1)
         assertNull(history.find(epoch, saved.captureEventId))
-        assertFalse(history.exact(epoch, entry, end + 1))
+        assertNull(history.fingerprintEvent(epoch, entry))
     }
 }

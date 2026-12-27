@@ -60,6 +60,7 @@ import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.ui.component.CategoryIcon
+import com.asterfall.accountbook.ui.component.IconList
 import com.asterfall.accountbook.ui.component.PillSwitch
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
@@ -128,7 +129,9 @@ internal fun ChartScreen(
 
                         page == 1 -> Trend(data, model, search)
 
-                        else -> Ranking(data, today, model, search)
+                        else -> Ranking(data, today, model, search) {
+                            pagerState.isScrollInProgress
+                        }
                     }
                 }
             }
@@ -171,9 +174,10 @@ private fun Ranking(
     state: ChartState,
     today: LocalDate,
     model: ChartViewModel,
-    search: (ExpenseFilter) -> Unit
+    search: (ExpenseFilter) -> Unit,
+    moving: () -> Boolean
 ) {
-    LazyColumn(Modifier.fillMaxSize()) {
+    IconList(Modifier.fillMaxSize(), moving = moving) {
         item {
             Column(
                 Modifier.fillMaxWidth().chartCard().padding(12.dp),

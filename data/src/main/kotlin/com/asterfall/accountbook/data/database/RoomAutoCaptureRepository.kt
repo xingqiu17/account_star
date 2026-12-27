@@ -5,6 +5,7 @@ import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.model.DedupDecision
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
@@ -13,6 +14,7 @@ import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.rule.AlipayResultExtractor
 import com.asterfall.accountbook.domain.rule.BankCatalog
 import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy
 import com.asterfall.accountbook.domain.rule.CaptureMessageParser
@@ -155,6 +157,9 @@ class RoomAutoCaptureRepository internal constructor(
         }
 
     private companion object {
+        fun AutoCaptureConfig.stillAllowed(signal: RawCaptureSignal, boundary: Long) =
+            (sourceSince[signal.channel] ?: 0L) == boundary && allowed(signal) != null
+
         suspend fun RoomAutoCaptureRepository.checkCursor(
             cursor: CaptureCatchUpCursor,
             action: CaptureProgress.() -> Unit
@@ -237,27 +242,72 @@ class RoomAutoCaptureRepository internal constructor(
         }
 }
 
-private fun AutoCaptureConfig.stillAllowed(signal: RawCaptureSignal, boundary: Long) =
-    (sourceSince[signal.channel] ?: 0L) == boundary && allowed(signal) != null
-
 private fun CaptureHistory.decide(
     epoch: String,
     consumption: Consumption,
     entry: ParsedCapture,
     boundary: Long
 ): DedupDecision? {
-    if (entry.receivedAtMillis < maxOf(boundary, progress.replacedAt(epoch))) return null
-    val matched = consumption.duplicate(progress, epoch) || exact(epoch, entry, consumption.at)
-    val rows = if (matched) emptyList() else candidates(epoch, entry).map { it.candidate }
-    val decision = CaptureDedupPolicy.decide(entry, matched, rows)
-    val undone = if (decision == DedupDecision.InsertNew) {
-        candidates(epoch, entry, CaptureState.UNDONE).firstOrNull {
-            CaptureDedupPolicy.matchesUndone(entry, it.candidate)
-        }
-    } else {
-        null
+    // 页面键只标识实例，户名和流水号可能稍后才出现，必须继续匹配原记录（含撤销）。
+    val page = entry.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+    return when {
+        entry.receivedAtMillis < maxOf(boundary, progress.replacedAt(epoch)) -> null
+        !page && consumption.duplicate(progress, epoch) -> DedupDecision.SkipDuplicate
+        fingerprintEvent(epoch, entry) != null -> DedupDecision.SkipDuplicate
+        else -> matchCandidates(epoch, entry)
     }
-    return undone?.let { DedupDecision.ConsumeUndone(it.candidate) } ?: decision
+}
+
+private fun CaptureHistory.matchCandidates(epoch: String, entry: ParsedCapture): DedupDecision {
+    fun resolve(current: ParsedCapture): DedupDecision {
+        val undone = candidates(epoch, current, CaptureState.UNDONE)
+        val records = undone + candidates(epoch, current)
+        val legacy = legacyNotification(epoch, current, records)
+        val decision = legacy?.let { DedupDecision.MergeSkip(it.candidate) }
+            ?: CaptureDedupPolicy.decide(current, false, records.map { it.candidate })
+        return if (decision is DedupDecision.Merge &&
+            undone.any { it.candidate == decision.candidate }
+        ) {
+            DedupDecision.ConsumeUndone(decision.candidate)
+        } else {
+            decision
+        }
+    }
+
+    val decision = resolve(entry)
+    if (entry.channel != CaptureChannel.ALIPAY_ACCESSIBILITY_V2 ||
+        entry.tradeRefs.isEmpty() || decision !is DedupDecision.Merge
+    ) {
+        return decision
+    }
+    // 补全帧可能晚于原付款一分钟；只允许原付款窗口内的强标识触发额外归并。
+    val original = decision.candidate
+    val samePage = entry.stableEventKey in original.eventKeys
+    return if (samePage && original.capturedAt != entry.timestampMillis) {
+        resolve(entry.copy(timestampMillis = original.capturedAt)) as? DedupDecision.Consolidate
+            ?: decision
+    } else {
+        decision
+    }
+}
+
+// v6 的无时间键只在原交易候选窗口内有效，不能用会被补读或撤销刷新的 seen_at 代替投递时间。
+private fun CaptureHistory.legacyNotification(
+    epoch: String,
+    entry: ParsedCapture,
+    records: List<CaptureRecord>
+): CaptureRecord? {
+    val key = entry.legacyNotificationKey ?: return null
+    val stored = records.find {
+        entry.channel in it.candidate.mergedChannels && key in it.candidate.eventKeys
+    }
+    val fingerprint = entry.legacyExactFingerprint
+    return if (stored != null || records.isEmpty() || fingerprint == null) {
+        stored
+    } else {
+        val event = fingerprintEvent(epoch, entry.copy(exactFingerprint = fingerprint))
+        records.find { it.eventId == event }
+    }
 }
 
 private suspend fun CaptureLedger.recoverUpgrade(record: CaptureRecord, now: Long) {
@@ -289,6 +339,40 @@ private suspend fun CaptureLedger.applyDecision(
     DedupDecision.InsertNew -> insertTwoPhase(epoch, entry, consumed)
 
     is DedupDecision.Merge -> merge(epoch, decision, entry, consumed)
+
+    is DedupDecision.Consolidate -> consolidate(epoch, decision, entry, consumed)
+}
+
+private suspend fun CaptureLedger.consolidate(
+    epoch: String,
+    decision: DedupDecision.Consolidate,
+    entry: ParsedCapture,
+    consumed: Consumption
+): AutoCaptureOutcome {
+    val (page, bank) = local(epoch) {
+        fun record(id: String) = find(epoch, id)
+            ?: requireNotNull(find(epoch, id, CaptureState.UNDONE))
+        record(decision.page.captureEventId) to record(decision.reference.captureEventId)
+    }
+    // 先选撤销快照或已有真实户名的记录；写锁内发现待删行被手改时，反向尝试归并。
+    var survivor = if (page.preferredOver(bank)) page else bank
+    var extra = if (survivor == page) bank else page
+    var result = if (extra.state == CaptureState.UNDONE) {
+        UndoCaptureResult.AlreadyRemoved
+    } else {
+        remove(extra)
+    }
+    if (result == UndoCaptureResult.AlreadyEdited && survivor.state == CaptureState.COMMITTED) {
+        val edited = extra
+        extra = survivor
+        survivor = edited
+        result = remove(extra)
+    }
+    if (result is UndoCaptureResult.Failed) return AutoCaptureOutcome.Failed(result.error)
+    val absorbed = extra.takeUnless { result == UndoCaptureResult.AlreadyEdited }
+    val updated = saveConsolidation(survivor, absorbed, entry, consumed)
+    if (result == UndoCaptureResult.Undone || updated != null) syncCopy()
+    return updated?.saved(true) ?: AutoCaptureOutcome.DuplicateSkipped
 }
 
 private suspend fun CaptureLedger.insertTwoPhase(
@@ -320,36 +404,16 @@ private suspend fun CaptureLedger.merge(
     } else {
         null
     }
-    val merged = updated ?: original.copy(
-        candidate = original.candidate.merged(
-            entry.channel,
-            entry.bankCode,
-            entry.senderKey,
-            entry.stableEventKey
-        )
-    )
+    val merged = updated ?: original.merged(entry)
     local(epoch) { save(merged, entry.fingerprint(), consumed) }
     if (updated != null) syncCopy()
     return if (updated != null) merged.saved(true) else AutoCaptureOutcome.DuplicateSkipped
 }
 
-private fun CaptureRecord.recovered(now: Long) =
-    Consumption(candidate.eventKeys.firstOrNull(::isSignalHash), pendingClaim, now)
-
-private fun CaptureRecord.saved(upgraded: Boolean) = AutoCaptureOutcome.Saved(
-    eventId,
-    transactionId,
-    candidate.type,
-    candidate.amountFen,
-    savedName,
-    upgraded,
-    editToken
-)
-
 private fun AutoCaptureConfig.allowedSmsNotification(signal: RawCaptureSignal): RawCaptureSignal? {
     val unknownSender = signal.independentSender &&
         BankCatalog.matchSmsNotification(signal.title, "", customSmsSenders) == null
-    if (!notificationListenerEnabled || !bankSmsNotificationEnabled || unknownSender) {
+    if (!bankSmsNotificationEnabled || unknownSender) {
         return null
     }
     return BankCatalog.matchSmsNotification(signal.title, signal.body, customSmsSenders)?.let {
@@ -358,8 +422,14 @@ private fun AutoCaptureConfig.allowedSmsNotification(signal: RawCaptureSignal): 
 }
 
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
-    if (!masterEnabled) return null
+    val notification = signal.channel.transport == CaptureSourceTransport.NOTIFICATION
+    if (!masterEnabled || (notification && !notificationListenerEnabled)) return null
     return when (signal.channel) {
+        CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> signal.copy(bankCode = null).takeIf {
+            alipayAccessibilityEnabled && signal.sourceKey == AlipayResultExtractor.PACKAGE &&
+                signal.structured != null && signal.catchUp == null
+        }
+
         CaptureChannel.BANK_SMS -> allowedSms(signal)
 
         CaptureChannel.BANK_SMS_NOTIFICATION -> allowedSmsNotification(signal)
@@ -367,16 +437,16 @@ private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSigna
         CaptureChannel.BANK_APP_NOTIFICATION -> {
             val bank = BankCatalog.matchPackage(signal.sourceKey)
             signal.copy(bankCode = bank?.code).takeIf {
-                notificationListenerEnabled && bankAppNotificationEnabled && bank != null
+                bankAppNotificationEnabled && bank != null
             }
         }
 
         CaptureChannel.WECHAT_NOTIFICATION -> signal.copy(bankCode = null).takeIf {
-            notificationListenerEnabled && wechatNotificationEnabled
+            wechatNotificationEnabled
         }
 
         CaptureChannel.ALIPAY_NOTIFICATION -> signal.copy(bankCode = null).takeIf {
-            notificationListenerEnabled && alipayNotificationEnabled
+            alipayNotificationEnabled
         }
     }
 }

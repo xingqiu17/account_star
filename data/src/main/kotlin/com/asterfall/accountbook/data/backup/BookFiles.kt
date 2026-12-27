@@ -7,6 +7,7 @@ import com.asterfall.accountbook.data.database.LedgerSession
 import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.Rejected
 import com.asterfall.accountbook.data.database.error
+import com.asterfall.accountbook.data.icon.WebpIconValidator
 import com.asterfall.accountbook.data.storage.LedgerFault
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.result.AppError
@@ -30,8 +31,11 @@ internal data class Snapshot(val file: File, val info: BackupInfo, val hash: Str
 internal class BookFiles(
     private val root: () -> File,
     val documents: BackupDocuments,
-    val calendar: LedgerCalendar
+    val calendar: LedgerCalendar,
+    val webp: WebpIconValidator = WebpIconValidator.android
 ) {
+    fun inspect(file: File) = readArchive(file, calendar.today(), webp = webp)
+
     private val scratch get() = File(root(), "staging").apply { mkdirs() }
     private val recovery get() = File(root(), "recovery").apply { mkdirs() }
 
@@ -49,7 +53,7 @@ internal class BookFiles(
         if (!file.isFile) throw Rejected(AppError.RECOVERY_MISSING)
         val digest = key.substringAfter('_')
         require(file.length() <= MAX_ARCHIVE && file.sha256() == digest)
-        val info = readArchive(file, calendar.today())
+        val info = inspect(file)
         return Snapshot(file, info, digest)
     }
 
@@ -69,7 +73,7 @@ internal class BookFiles(
     private suspend fun capture(session: LedgerSession, file: File): Snapshot {
         val source = DatabaseSnapshot(session.connection, currentCoroutineContext())
         val info = source.write(file, Instant.ofEpochMilli(calendar.nowMillis()))
-        require(readArchive(file, calendar.today()) == info)
+        require(inspect(file) == info)
         return Snapshot(file, info, file.sha256())
     }
 
@@ -101,7 +105,7 @@ internal class BookFiles(
         return try {
             val hash = documents.open(document.uri).use { it.freeze(local) }
             if (hash != document.hash) throw IOException()
-            readArchive(local, calendar.today())
+            inspect(local)
         } finally {
             local.delete()
         }

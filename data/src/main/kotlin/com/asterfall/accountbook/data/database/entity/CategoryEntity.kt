@@ -4,6 +4,7 @@ import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 
 @Entity(
@@ -24,5 +25,11 @@ internal data class CategoryEntity(
     @ColumnInfo(name = "icon_key") val iconKey: String,
     @ColumnInfo(name = "is_preset") val isPreset: Boolean,
     @ColumnInfo(name = "is_enabled") val isEnabled: Boolean,
-    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0,
+    @ColumnInfo(name = "original_icon_key", defaultValue = "''")
+    val originalIconKey: String = iconKey,
+    @ColumnInfo(name = "icon_display_mode", defaultValue = "'FOLLOW_THEME'")
+    val iconDisplayMode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME,
+    @ColumnInfo(name = "original_icon_display_mode", defaultValue = "'FOLLOW_THEME'")
+    val originalIconDisplayMode: IconDisplayMode = iconDisplayMode
 )

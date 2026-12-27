@@ -21,9 +21,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,9 +73,13 @@ import com.asterfall.accountbook.feature.settings.CaptureLink
 import com.asterfall.accountbook.feature.settings.CategoryScreen
 import com.asterfall.accountbook.feature.settings.SettingsScreen
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
+import com.asterfall.accountbook.ui.icon.IconHost
+import com.asterfall.accountbook.ui.icon.LocalCustomIconLoader
 import java.time.LocalDate
 import java.time.YearMonth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -105,7 +112,16 @@ internal fun AppNavHost(
                 LaunchedEffect(state.sessionEpoch) {
                     withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) }
                 }
-                MainRoutes(model, state.handle, mode, applyTheme, actions)
+                val host: IconHost = hiltViewModel()
+                val loader = remember(state) { host.cache.bind(state.handle, state.sessionEpoch) }
+                DisposableEffect(loader) { onDispose { host.cache.release(loader) } }
+                LaunchedEffect(loader) {
+                    val categories = model.enabledCategories.filterNotNull().first()
+                    withContext(Dispatchers.Default) { loader.warm(categories) }
+                }
+                CompositionLocalProvider(LocalCustomIconLoader provides loader) {
+                    MainRoutes(model, state.handle, mode, applyTheme, actions)
+                }
             }
         }
     }

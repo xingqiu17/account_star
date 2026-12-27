@@ -3,11 +3,14 @@ package com.asterfall.accountbook.data.database
 import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
+import com.asterfall.accountbook.domain.model.TradeRefDigest
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
@@ -37,7 +40,8 @@ internal data class PendingUpgrade(
     val bankCode: String?,
     val senderKey: String?,
     val eventKey: String?,
-    val fingerprint: CaptureFingerprint
+    val fingerprint: CaptureFingerprint,
+    val tradeRefs: Set<TradeRefDigest> = emptySet()
 )
 
 internal data class CaptureRecord(
@@ -61,6 +65,36 @@ internal data class CaptureRecord(
         row.updatedAt == savedUpdatedAt && row.amountFen == candidate.amountFen &&
         row.name == savedName && row.categoryId == savedCategoryId
 
+    fun preferredOver(other: CaptureRecord) = when {
+        state == CaptureState.UNDONE -> true
+        other.state == CaptureState.UNDONE -> false
+        else -> candidate.hasMerchantName
+    }
+
+    fun merged(entry: ParsedCapture, absorbed: CaptureRecord? = null): CaptureRecord {
+        val combined = candidate.merged(
+            entry.channel,
+            entry.bankCode,
+            entry.senderKey,
+            entry.stableEventKey,
+            entry.tradeRefs
+        ).copy(isRefund = candidate.isRefund || entry.isRefund)
+        return copy(candidate = absorbed?.let { combined.absorb(it.candidate) } ?: combined)
+    }
+
+    fun recovered(now: Long) =
+        Consumption(candidate.eventKeys.firstOrNull(::isSignalHash), pendingClaim, now)
+
+    fun saved(upgraded: Boolean) = AutoCaptureOutcome.Saved(
+        eventId,
+        transactionId,
+        candidate.type,
+        candidate.amountFen,
+        savedName,
+        upgraded,
+        editToken
+    )
+
     fun committed() =
         copy(state = CaptureState.COMMITTED, pendingUpgrade = null, pendingClaim = null)
 
@@ -70,7 +104,8 @@ internal data class CaptureRecord(
             target.channel,
             target.bankCode,
             target.senderKey,
-            target.eventKey
+            target.eventKey,
+            target.tradeRefs
         )
         return committed().copy(
             candidate = merged.copy(
@@ -85,16 +120,26 @@ internal data class CaptureRecord(
     }
 }
 
-internal fun DedupCandidate.merged(
+private fun DedupCandidate.merged(
     source: CaptureChannel,
     bank: String?,
     sender: String?,
-    key: String?
+    key: String?,
+    references: Set<TradeRefDigest>
 ) = copy(
+    tradeRefs = tradeRefs + references,
     bankCode = bankCode ?: bank,
     senderKey = senderKey ?: sender,
     mergedChannels = mergedChannels + source,
     eventKeys = eventKeys + setOfNotNull(key)
+)
+
+private fun DedupCandidate.absorb(other: DedupCandidate) = copy(
+    tradeRefs = tradeRefs + other.tradeRefs,
+    bankCode = bankCode ?: other.bankCode,
+    senderKey = senderKey ?: other.senderKey,
+    mergedChannels = mergedChannels + other.mergedChannels,
+    eventKeys = eventKeys + other.eventKeys
 )
 
 internal fun ParsedCapture.pendingRecord(
@@ -106,7 +151,8 @@ internal fun ParsedCapture.pendingRecord(
     DedupCandidate(
         UUID.randomUUID().toString(), timestampMillis, type, amountFen, channel, bankCode,
         normalizedName, hasMerchantName, isThirdPartyProxy, proxyTarget, setOf(channel),
-        setOfNotNull(stableEventKey), senderKey = senderKey
+        setOfNotNull(stableEventKey, refundSmsKey), senderKey = senderKey, tradeRefs = tradeRefs,
+        isRefund = isRefund
     ),
     epoch,
     0L,
@@ -128,7 +174,7 @@ internal fun CaptureRecord.prepareUpgrade(
     state = CaptureState.PENDING_UPGRADE,
     pendingUpgrade = PendingUpgrade(
         name, categoryId, maxOf(now, savedUpdatedAt + 1), entry.normalizedName, entry.channel,
-        entry.bankCode, entry.senderKey, entry.stableEventKey, entry.fingerprint()
+        entry.bankCode, entry.senderKey, entry.stableEventKey, entry.fingerprint(), entry.tradeRefs
     )
 )
 
@@ -189,8 +235,9 @@ internal data class Consumption(
 
 internal fun RawCaptureSignal.consumption(now: Long): Consumption {
     val event = stableEventKey?.takeIf(::isSignalHash)
-    val preciseInbox = channel == CaptureChannel.BANK_SMS && catchUp != null && !fallbackSmsDate
-    val claim = if (channel == CaptureChannel.BANK_SMS && !preciseInbox) {
+    val directSms = channel.transport == CaptureSourceTransport.DIRECT_SMS
+    val preciseInbox = directSms && catchUp != null && !fallbackSmsDate
+    val claim = if (directSms && !preciseInbox) {
         val source = if (catchUp == null) SmsSource.BROADCAST else SmsSource.INBOX
         val time = receivedAtMillis ?: timestampMillis
         SmsClaim(CaptureCatchUpPolicy.smsBodySeenHash(sourceKey, body), time, source, event)
@@ -219,6 +266,26 @@ internal interface CaptureLedger {
     ): CaptureRecord?
     suspend fun remove(record: CaptureRecord): UndoCaptureResult
     suspend fun syncCopy()
+
+    suspend fun saveConsolidation(
+        survivor: CaptureRecord,
+        absorbed: CaptureRecord?,
+        entry: ParsedCapture,
+        consumed: Consumption
+    ): CaptureRecord? {
+        val combined = survivor.merged(entry, absorbed)
+        val needsMerchant = survivor.state == CaptureState.COMMITTED && entry.hasMerchantName &&
+            !survivor.candidate.hasMerchantName && absorbed?.candidate?.hasMerchantName == false
+        if (!needsMerchant) {
+            local(survivor.epoch) { save(combined, entry.fingerprint(), consumed, absorbed) }
+            return null
+        }
+        // 先归并旧凭据，再走可恢复的两阶段映射；升级完成前不消费补全帧指纹。
+        local(survivor.epoch) { save(combined, absorbed = absorbed) }
+        val updated = upgrade(combined, entry, consumed)
+        local(survivor.epoch) { save(updated ?: combined, entry.fingerprint(), consumed) }
+        return updated
+    }
 }
 
 internal class RoomCaptureLedger(

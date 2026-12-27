@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -48,6 +47,7 @@ import com.asterfall.accountbook.ui.component.CategoryGrid
 import com.asterfall.accountbook.ui.component.CategoryGridTile
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.component.DialogAction
+import com.asterfall.accountbook.ui.component.IconList
 
 @Composable
 internal fun CaptureMappingScreen(
@@ -65,7 +65,7 @@ internal fun CaptureMappingScreen(
     LaunchedEffect(error) { error?.let(fault) }
     Column(Modifier.safeDrawingPadding()) {
         CategoryBar(type, back, { model.type.value = it }, R.string.mapping_new) { model.edit() }
-        LazyColumn(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        IconList(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (rows.isEmpty()) item { Text(stringResource(R.string.mapping_empty)) }
             items(rows, key = { it.id }) { row ->
                 MappingRow(row, all[row.targetCategoryId]) { model.edit(row) }

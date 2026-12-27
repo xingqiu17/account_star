@@ -3,9 +3,13 @@ package com.asterfall.accountbook.feature.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
+import com.asterfall.accountbook.domain.model.CustomIconEntry
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CustomIconRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
@@ -27,8 +31,19 @@ internal data class CategoryEditor(
     val transactionCount: Int? = null,
     val saving: Boolean = false,
     val duplicate: Long? = null,
-    val error: AppError? = null
-)
+    val error: AppError? = null,
+    val iconKey: String = item?.iconKey.orEmpty(),
+    val mode: IconDisplayMode = item?.iconDisplayMode ?: IconDisplayMode.FOLLOW_THEME
+) {
+    val canRestore get() = item != null &&
+        (iconKey != item.originalIconKey || mode != item.originalIconDisplayMode)
+
+    fun restored() = copy(
+        iconKey = item?.originalIconKey.orEmpty(),
+        mode = item?.originalIconDisplayMode ?: IconDisplayMode.FOLLOW_THEME,
+        error = null
+    )
+}
 
 internal fun List<Category>.matchesActive(active: List<Category>) =
     mapTo(mutableSetOf()) { it.id } == active.mapTo(mutableSetOf()) { it.id }
@@ -38,11 +53,13 @@ private fun List<Category>.enabledFor(type: TransactionType) = filter {
 }
 
 @HiltViewModel
+@Suppress("TooManyFunctions") // 排序、类别保存和图标库操作共享同一编辑草稿与会话。
 internal class CategoryViewModel @Inject constructor(
     private val categories: CategoryRepository,
     private val save: SaveCategoryUseCase,
     private val enable: SetCategoryEnabledUseCase,
-    private val reorder: ReorderCategoriesUseCase
+    private val reorder: ReorderCategoriesUseCase,
+    private val icons: CustomIconRepository
 ) : ViewModel() {
     val items = MutableStateFlow<List<Category>?>(null)
     val preview = MutableStateFlow<List<Category>?>(null)
@@ -117,10 +134,11 @@ internal class CategoryViewModel @Inject constructor(
     }
 
     fun edit(type: TransactionType, item: Category? = null) {
+        if (item != null && SystemCategories.isSystemHidden(item)) return
         countJob?.cancel()
         editor.value = CategoryEditor(type, item)
-        if (item == null) return
-        val handle = session ?: return
+        val handle = session
+        if (item == null || handle == null) return
         countJob = viewModelScope.launch {
             flow { emit(categories.transactionCount(handle, item.id)) }
                 .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
@@ -141,8 +159,58 @@ internal class CategoryViewModel @Inject constructor(
         }
     }
 
-    fun submit(name: String, icon: String) = write { handle, current ->
-        save(handle, current.type, name, icon, current.item?.id)
+    fun submit(name: String) = write { handle, current ->
+        save(handle, current.type, name, current.iconKey, current.item?.id, current.mode)
+    }
+
+    fun library() = icons.observeLibrary(requireNotNull(session))
+        .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
+
+    fun selectIcon(key: String, mode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME) {
+        val current = editor.value ?: return
+        if (!current.saving) {
+            editor.value = current.copy(
+                iconKey = key,
+                mode = CategoryIconKeys.normalizedMode(key, mode),
+                error = null
+            )
+        }
+    }
+
+    fun restoreIcon() {
+        val current = editor.value ?: return
+        if (!current.saving) editor.value = current.restored()
+    }
+
+    fun invalidIcon() {
+        editor.value = editor.value?.copy(error = AppError.INVALID_ICON_FILE)
+    }
+
+    fun importIcon(bytes: ByteArray, default: IconDisplayMode, selected: IconDisplayMode) =
+        changeLibrary { handle, draft ->
+            when (val result = icons.importIcon(handle, bytes, default)) {
+                is AppResult.Success -> draft.copy(iconKey = result.data.iconKey, mode = selected)
+                is AppResult.Failure -> failure(draft, result.error)
+            }
+        }
+
+    fun deleteIcon(entry: CustomIconEntry) = changeLibrary { handle, draft ->
+        val key = entry.meta.iconKey
+        if (entry.inUse) return@changeLibrary draft.copy(error = AppError.ICON_IN_USE)
+        when (val result = icons.deleteIcon(handle, key)) {
+            is AppResult.Success -> if (draft.iconKey == key) draft.restored() else draft
+            is AppResult.Failure -> failure(draft, result.error)
+        }
+    }
+
+    private fun changeLibrary(change: suspend (LedgerHandle, CategoryEditor) -> CategoryEditor?) {
+        val current = editor.value ?: return
+        if (current.saving) return
+        editor.value = current.copy(saving = true, error = null)
+        viewModelScope.launch {
+            val next = change(requireNotNull(session), current.copy(error = null))
+            editor.value = next?.copy(transactionCount = editor.value?.transactionCount)
+        }
     }
 
     fun setEnabled(enabled: Boolean) = write { handle, current ->
@@ -176,6 +244,7 @@ internal class CategoryViewModel @Inject constructor(
     private fun failure(current: CategoryEditor, error: AppError): CategoryEditor? = when (error) {
         AppError.NAME_TOO_LONG, AppError.EMPTY_NAME, AppError.INVALID_NAME_CHARACTER,
         AppError.INVALID_ICON, AppError.CATEGORY_DUPLICATE, AppError.LAST_ENABLED_CATEGORY,
+        AppError.ICON_IN_USE, AppError.ICON_LIMIT_REACHED, AppError.INVALID_ICON_FILE,
         AppError.INVALID_CATEGORY, AppError.WRITE_FAILED, AppError.NO_SPACE ->
             current.copy(duplicate = null, error = error)
 

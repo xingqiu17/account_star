@@ -2,9 +2,13 @@ package com.asterfall.accountbook.data.backup
 
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.data.database.requireIconPair
+import com.asterfall.accountbook.data.icon.WebpIconValidator
 import com.asterfall.accountbook.domain.model.CaptureMappingDraft
 import com.asterfall.accountbook.domain.model.CategoryIconKeys
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
@@ -28,13 +32,14 @@ import java.util.zip.ZipFile
 internal const val MAX_RECORD_ID = Long.MAX_VALUE - 1
 
 internal const val MIB = 1024L * 1024
-internal const val MAX_TOTAL = 192 * MIB
+private const val MIN_ENTRIES = 3
 internal const val MAX_TRANSACTIONS_BYTES = 180 * MIB
 private val limits = mapOf(
     MANIFEST to 16384L,
     CATEGORIES to 16 * MIB,
     TRANSACTIONS to MAX_TRANSACTIONS_BYTES,
-    MAPPINGS to MAX_TOTAL
+    MAPPINGS to 192 * MIB,
+    CUSTOM_ICONS to MIB
 )
 private val mappingKeys = setOf("id", "type", "sourceName", "targetName", "targetCategoryId")
 private val categoryKeys = setOf("id", "type", "name", "iconKey", "isPreset", "isEnabled")
@@ -49,27 +54,56 @@ private val transactionKeys = setOf(
 )
 
 internal interface BookSink {
+    fun customIcon(row: CustomIconEntity) = Unit
     fun category(row: CategoryEntity)
     fun transaction(row: TransactionEntity)
     fun mapping(row: CaptureMappingEntity)
 }
 
-internal fun readArchive(file: File, today: LocalDate, sink: BookSink? = null): BackupInfo {
+private fun ZipFile.checkedNames(): Set<String> {
+    require(size() in MIN_ENTRIES..(limits.size + CategoryIconKeys.MAX_CUSTOM_ICONS))
+    val names = mutableSetOf<String>()
+    var total = 0L
+    for (entry in entries()) {
+        require(names.add(entry.name))
+        val limit = limits[entry.name] ?: CategoryIconKeys.MAX_CUSTOM_ICON_BYTES.toLong()
+        bounded(entry.size in 0L..limit)
+        total += entry.size
+        bounded(total <= MAX_ARCHIVE_UNCOMPRESSED)
+    }
+    require(MANIFEST in names)
+    return names
+}
+
+internal fun readArchive(
+    file: File,
+    today: LocalDate,
+    sink: BookSink? = null,
+    webp: WebpIconValidator = WebpIconValidator()
+): BackupInfo {
     bounded(file.length() <= MAX_ARCHIVE)
     return ZipFile(file).use { zip ->
-        require(zip.size() in (limits.size - 1)..limits.size)
-        val entries = zip.entries().asSequence().toList()
-        val names = entries.map { it.name }.toSet()
-        require(names.size == zip.size() && MANIFEST in names && limits.keys.containsAll(names))
-        entries.forEach { bounded(it.size in 0..limits.getValue(it.name)) }
-        bounded(entries.sumOf { it.size } <= MAX_TOTAL)
+        val names = zip.checkedNames()
         val manifest = zip.parse(MANIFEST, null) { it.fields(manifest = true) }
         val info = manifest.info()
         val hashes = manifest.field<Fields>("checksums")
         val version = manifest.field<Long>("formatVersion")
-        val expected = if (version == FORMAT_VERSION) limits.keys else limits.keys - MAPPINGS
-        require(names == expected && hashes.keys == expected - MANIFEST)
-        val validator = RecordValidator(today, sink, version == 1L)
+        val expected = mutableSetOf(MANIFEST, CATEGORIES, TRANSACTIONS)
+        if (version >= MAPPING_VERSION) expected.add(MAPPINGS)
+        if (version == FORMAT_VERSION) expected.add(CUSTOM_ICONS)
+        require(hashes.keys == expected - MANIFEST)
+        val icons = if (CUSTOM_ICONS in expected) {
+            zip.iconIndex(hashes.field(CUSTOM_ICONS))
+        } else {
+            emptyMap()
+        }
+        require(names == expected + icons.keys && icons.size.toLong() == info.counts.customIcons)
+        for (meta in icons.values) {
+            val icon = zip.readIcon(meta, webp)
+            sink?.customIcon(icon)
+        }
+        val keys = icons.values.mapTo(mutableSetOf()) { it.iconKey }
+        val validator = RecordValidator(today, sink, version, keys)
         zip.parse(CATEGORIES, hashes.field<String>(CATEGORIES)) { it.array(validator::category) }
         validator.finishCategories()
         zip.parse(TRANSACTIONS, hashes.field<String>(TRANSACTIONS)) {
@@ -83,16 +117,19 @@ internal fun readArchive(file: File, today: LocalDate, sink: BookSink? = null): 
     }
 }
 
-private fun <T> ZipFile.parse(name: String, expected: String?, parse: (BackupJson) -> T): T {
+internal fun <T> ZipFile.parse(name: String, expected: String?, parse: (BackupJson) -> T): T =
+    checked(name, expected) { stream ->
+        val json = BackupJson(InputStreamReader(stream, Charsets.UTF_8.newDecoder()).buffered())
+        parse(json).also { json.finish() }
+    }
+
+internal fun <T> ZipFile.checked(name: String, expected: String?, read: (InputStream) -> T): T {
     val entry = requireNotNull(getEntry(name))
     val digest = MessageDigest.getInstance("SHA-256")
     val raw = SizedInput(getInputStream(entry), entry.size)
     val checked = CheckedInputStream(raw, CRC32())
-    val stream = DigestInputStream(checked, digest)
-    return InputStreamReader(stream, Charsets.UTF_8.newDecoder()).buffered().use {
-        val json = BackupJson(it)
-        val value = parse(json)
-        json.finish()
+    return DigestInputStream(checked, digest).use {
+        val value = read(it)
         require(raw.remaining == 0L && checked.checksum.value == entry.crc)
         if (expected != null) require(expected == digest.hex())
         value
@@ -118,9 +155,23 @@ private class SizedInput(input: InputStream, var remaining: Long) : FilterInputS
 private class RecordValidator(
     private val today: LocalDate,
     private val sink: BookSink?,
-    private val legacy: Boolean
+    version: Long,
+    private val icons: Set<String>
 ) {
-    private val fields = if (legacy) categoryKeys else categoryKeys + "sortOrder"
+    private val legacy = version == 1L
+    private val withIcons = version == FORMAT_VERSION
+    private val fields = when {
+        legacy -> categoryKeys
+
+        withIcons -> categoryKeys + setOf(
+            "sortOrder",
+            "originalIconKey",
+            "iconDisplayMode",
+            "originalIconDisplayMode"
+        )
+
+        else -> categoryKeys + "sortOrder"
+    }
     private val legacyRows = mutableListOf<CategoryEntity>()
     private val categories = mutableMapOf<Long, TransactionType>()
     private val names = mutableSetOf<Pair<TransactionType, String>>()
@@ -152,15 +203,23 @@ private class RecordValidator(
             hidden.add(id)
         } else {
             require(normalized != SystemCategories.UNDEFINED_NORMALIZED)
-            require(icon in CategoryIconKeys.selectable)
             if (active) enabled.add(type)
         }
+        val original = if (withIcons) values.field<String>("originalIconKey") else icon
+        val mode = values.mode("iconDisplayMode")
+        val originalMode = values.mode("originalIconDisplayMode")
+        icons.requireIconPair(icon, original, mode, originalMode)
         if (sink != null) {
-            val row =
-                CategoryEntity(id, type, name, normalized, icon, preset, active, order.toInt())
+            val row = CategoryEntity(
+                id, type, name, normalized, icon, preset, active, order.toInt(),
+                original, mode, originalMode
+            )
             if (legacy) legacyRows.add(row) else sink.category(row)
         }
     }
+
+    private fun Fields.mode(name: String) =
+        if (withIcons) IconDisplayMode.valueOf(field(name)) else IconDisplayMode.FOLLOW_THEME
 
     fun finishCategories() {
         val comparator = compareByDescending<CategoryEntity> { it.isPreset }.thenBy { it.id }
@@ -227,7 +286,8 @@ private class RecordValidator(
             income,
             ids.size - income,
             categories.size.toLong(),
-            mappingIds.size.toLong()
+            mappingIds.size.toLong(),
+            icons.size.toLong()
         )
     }
 }

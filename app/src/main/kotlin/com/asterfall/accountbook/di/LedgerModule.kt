@@ -6,15 +6,19 @@ import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.data.database.RoomCaptureMappingRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
+import com.asterfall.accountbook.data.database.RoomCustomIconRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomStatisticsRepository
 import com.asterfall.accountbook.data.database.RoomTransactionRepository
 import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsRepository
+import com.asterfall.accountbook.data.storage.DataStoreCaptureDiagnosticsRepository
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
+import com.asterfall.accountbook.domain.repository.CaptureDiagnosticsRepository
 import com.asterfall.accountbook.domain.repository.CaptureMappingRepository
 import com.asterfall.accountbook.domain.repository.CategoryRepository
+import com.asterfall.accountbook.domain.repository.CustomIconRepository
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.SettingsRepository
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
@@ -70,6 +74,11 @@ object ProtectionModule {
 object CaptureModule {
     @Provides
     @Singleton
+    fun captureDiagnostics(@ApplicationContext context: Context): CaptureDiagnosticsRepository =
+        DataStoreCaptureDiagnosticsRepository(context)
+
+    @Provides
+    @Singleton
     fun captureSettings(@ApplicationContext context: Context): AutoCaptureSettingsRepository =
         DataStoreAutoCaptureSettingsRepository(context)
 
@@ -119,6 +128,10 @@ object LedgerModule {
     @Provides
     fun categories(manager: LedgerSessionManager): CategoryRepository =
         RoomCategoryRepository(manager)
+
+    @Provides
+    fun customIcons(manager: LedgerSessionManager): CustomIconRepository =
+        RoomCustomIconRepository(manager)
 
     @Provides
     fun transactions(

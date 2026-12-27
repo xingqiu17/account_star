@@ -1,5 +1,6 @@
 package com.asterfall.accountbook.domain
 
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
@@ -28,7 +29,15 @@ class ReorderCategoriesUseCaseTest {
                 handle: LedgerHandle,
                 type: TransactionType,
                 name: String,
-                iconKey: String
+                iconKey: String,
+                iconDisplayMode: IconDisplayMode
+            ) = error("unexpected")
+            override suspend fun update(
+                handle: LedgerHandle,
+                id: Long,
+                name: String,
+                iconKey: String,
+                iconDisplayMode: IconDisplayMode
             ) = error("unexpected")
             override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
                 error("unexpected")

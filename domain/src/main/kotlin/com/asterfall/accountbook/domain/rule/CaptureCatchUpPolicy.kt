@@ -1,6 +1,7 @@
 package com.asterfall.accountbook.domain.rule
 
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import java.security.MessageDigest
 
@@ -11,6 +12,14 @@ fun AutoCaptureConfig.allowedSms(signal: RawCaptureSignal): RawCaptureSignal? {
     val custom = BankCatalog.isValidCustomSender(sender) &&
         customSmsSenders.any { BankCatalog.normalizeSender(it) == sender }
     return signal.copy(bankCode = code).takeIf { custom || code in selectedBankCodes }
+}
+
+// 仅作短信双通道的正文证据，不作为可独立消费的事件摘要。
+internal fun RawCaptureSignal.refundSmsKey() = when (channel) {
+    CaptureChannel.BANK_SMS, CaptureChannel.BANK_SMS_NOTIFICATION ->
+        "refund-sms:${sha256(body.trim())}"
+
+    else -> null
 }
 
 object CaptureCatchUpPolicy {
@@ -42,12 +51,33 @@ object CaptureCatchUpPolicy {
     fun smsBodySeenHash(sender: String, body: String) =
         hash("SMS_BODY|${BankCatalog.normalizeSender(sender)}|$body")
 
+    // 补读认领按投递时间区分；无消息列表的重发只在普通 60 秒指纹窗口内匹配。
+    fun identifyNotification(
+        signal: RawCaptureSignal,
+        key: String,
+        messaging: Boolean
+    ): RawCaptureSignal {
+        val legacyNotificationSeenHash = if (messaging) {
+            null
+        } else {
+            hash(notificationContent(signal, key))
+        }
+        return signal.copy(
+            stableEventKey = notificationSeenHash(signal, key, messaging),
+            notificationRepostKey = legacyNotificationSeenHash
+        )
+    }
+
+    private fun notificationContent(signal: RawCaptureSignal, key: String) = with(signal) {
+        "NOTIF|$sourceKey|$channel|$key|$title|$body"
+    }
+
     fun notificationSeenHash(signal: RawCaptureSignal, key: String, messaging: Boolean) =
         with(signal) {
             if (messaging) {
                 hash("MSG|$sourceKey|$channel|$timestampMillis|$body")
             } else {
-                hash("NOTIF|$sourceKey|$channel|$key|$title|$body")
+                hash("${notificationContent(signal, key)}|$timestampMillis")
             }
         }
 

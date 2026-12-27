@@ -1,10 +1,14 @@
 package com.asterfall.accountbook.feature.settings
 
 import com.asterfall.accountbook.domain.model.Category
+import com.asterfall.accountbook.domain.model.CustomIconEntry
+import com.asterfall.accountbook.domain.model.CustomIconMeta
+import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CustomIconRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
@@ -52,8 +56,21 @@ internal class FakeCategories : CategoryRepository {
         handle: LedgerHandle,
         type: TransactionType,
         name: String,
-        iconKey: String
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode
     ) = CategorySaveResult.DuplicateDisabled(4)
+
+    var submitted: Pair<String, IconDisplayMode>? = null
+    override suspend fun update(
+        handle: LedgerHandle,
+        id: Long,
+        name: String,
+        iconKey: String,
+        iconDisplayMode: IconDisplayMode
+    ): CategorySaveResult {
+        submitted = iconKey to iconDisplayMode
+        return rename(handle, id, name)
+    }
 
     override suspend fun rename(handle: LedgerHandle, id: Long, name: String) =
         CategorySaveResult.Failed(AppError.CATEGORY_DUPLICATE)
@@ -67,8 +84,94 @@ internal class FakeCategories : CategoryRepository {
         }
 }
 
+internal class FakeIcons : CustomIconRepository {
+    val meta =
+        CustomIconMeta(
+            "custom:" + "a".repeat(32),
+            "a".repeat(64),
+            IconDisplayMode.FOLLOW_THEME,
+            1,
+            1
+        )
+    val library = MutableStateFlow(emptyList<CustomIconEntry>())
+    var deletes = 0
+    override fun observeLibrary(handle: LedgerHandle) = library
+    override suspend fun loadBytes(handle: LedgerHandle, iconKey: String): ByteArray? = null
+    override suspend fun importIcon(
+        handle: LedgerHandle,
+        webpBytes: ByteArray,
+        defaultDisplayMode: IconDisplayMode
+    ): AppResult<CustomIconMeta> {
+        if (library.value.isEmpty()) library.value = listOf(CustomIconEntry(meta, false))
+        return AppResult.Success(meta)
+    }
+
+    override suspend fun deleteIcon(handle: LedgerHandle, iconKey: String): AppResult<Unit> {
+        deletes++
+        library.value = emptyList()
+        return AppResult.Success(Unit)
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryViewModelTest {
+    @Test
+    fun editModeRestoreAndLibraryChangesStayInDraft() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo),
+                icons
+            )
+            val type = TransactionType.INCOME
+            val key = "custom:" + "b".repeat(32)
+            val original = IconDisplayMode.ORIGINAL_COLOR
+            val theme = IconDisplayMode.FOLLOW_THEME
+            val item = Category(1, type, "测试", key, false, false, iconDisplayMode = original)
+            repo.rows = listOf(CategoryItem(item, 1))
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            model.edit(type, item)
+            model.selectIcon(key, theme)
+            assertEquals(true, model.editor.value?.canRestore)
+            model.restoreIcon()
+            assertEquals(original, model.editor.value?.mode)
+            assertEquals(false, model.editor.value?.canRestore)
+            model.selectIcon("meal")
+            model.submit(item.name)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals("meal" to theme, repo.submitted)
+            repeat(2) {
+                model.importIcon(byteArrayOf(1), theme, original)
+                dispatcher.scheduler.advanceUntilIdle()
+            }
+            val entry = icons.library.value.single()
+            assertEquals(entry.meta.iconKey, model.editor.value?.iconKey)
+            assertEquals(original, model.editor.value?.mode)
+            model.submit(item.name)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(entry.meta.iconKey to original, repo.submitted)
+            model.deleteIcon(entry.copy(inUse = true))
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(AppError.ICON_IN_USE, model.editor.value?.error)
+            assertEquals(0, icons.deletes)
+            model.deleteIcon(entry)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(key, model.editor.value?.iconKey)
+            assertEquals(original, model.editor.value?.mode)
+            assertEquals(1, icons.deletes)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun warmRowsGiveWayToAllRowsAndOnlyCurrentEditorReceivesCount() {
         val dispatcher = StandardTestDispatcher()
@@ -83,7 +186,8 @@ class CategoryViewModelTest {
                 repo,
                 SaveCategoryUseCase(repo),
                 SetCategoryEnabledUseCase(repo),
-                ReorderCategoriesUseCase(repo)
+                ReorderCategoriesUseCase(repo),
+                FakeIcons()
             )
             val handle = object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
@@ -130,7 +234,8 @@ class CategoryViewModelTest {
                 repo,
                 SaveCategoryUseCase(repo),
                 SetCategoryEnabledUseCase(repo),
-                ReorderCategoriesUseCase(repo)
+                ReorderCategoriesUseCase(repo),
+                FakeIcons()
             )
             model.attach(object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
@@ -179,7 +284,8 @@ class CategoryViewModelTest {
                     repo,
                     SaveCategoryUseCase(repo),
                     SetCategoryEnabledUseCase(repo),
-                    ReorderCategoriesUseCase(repo)
+                    ReorderCategoriesUseCase(repo),
+                    FakeIcons()
                 )
             model.attach(object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
@@ -220,7 +326,8 @@ class CategoryViewModelTest {
                 repo,
                 SaveCategoryUseCase(repo),
                 SetCategoryEnabledUseCase(repo),
-                ReorderCategoriesUseCase(repo)
+                ReorderCategoriesUseCase(repo),
+                FakeIcons()
             )
             model.attach(object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
@@ -232,18 +339,21 @@ class CategoryViewModelTest {
             model.setEnabled(false)
             dispatcher.scheduler.runCurrent()
             assertEquals(AppError.LAST_ENABLED_CATEGORY, model.editor.value?.error)
-            model.submit("重复", "meal")
+            model.submit("重复")
             dispatcher.scheduler.runCurrent()
             assertEquals(AppError.CATEGORY_DUPLICATE, model.editor.value?.error)
             model.edit(type)
-            model.submit(" 未定义 ", "meal")
+            model.selectIcon("meal")
+            model.submit(" 未定义 ")
             dispatcher.scheduler.runCurrent()
             assertEquals(AppError.CATEGORY_DUPLICATE, model.editor.value?.error)
             assertNull(model.editor.value?.duplicate)
-            model.submit("测试", "undefined")
+            model.selectIcon("undefined")
+            model.submit("测试")
             dispatcher.scheduler.runCurrent()
             assertEquals(AppError.INVALID_ICON, model.editor.value?.error)
-            model.submit("重复", "meal")
+            model.selectIcon("meal")
+            model.submit("重复")
             dispatcher.scheduler.runCurrent()
             assertEquals(4L, model.editor.value?.duplicate)
             model.setEnabled(true)

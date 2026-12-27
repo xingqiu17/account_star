@@ -12,7 +12,8 @@ data class BookCounts(
     val income: Long,
     val expense: Long,
     val categories: Long,
-    val mappings: Long = 0L
+    val mappings: Long = 0L,
+    val customIcons: Long = 0L
 )
 
 data class BackupInfo(val exportedAt: Instant, val sourceRevision: Long, val counts: BookCounts)

@@ -58,6 +58,12 @@ internal enum class CaptureOption(
         R.string.capture_keep_alive_use,
         R.string.capture_keep_alive_risk
     ),
+    ALIPAY_ACCESSIBILITY(
+        R.string.capture_a11y,
+        R.string.capture_a11y_hint,
+        R.string.capture_a11y_use,
+        R.string.capture_a11y_risk
+    ),
     SMS(
         R.string.capture_sms,
         R.string.capture_sms_hint,

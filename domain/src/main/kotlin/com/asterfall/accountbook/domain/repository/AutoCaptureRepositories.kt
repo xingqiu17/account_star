@@ -8,17 +8,23 @@ import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 
-interface AutoCaptureSettingsRepository : BankSmsSources {
+interface AutoCaptureSettingsRepository :
+    BankSmsSources,
+    PaymentAppSources {
     fun observeConfig(): Flow<AutoCaptureConfig>
     suspend fun currentConfig(): AutoCaptureConfig = observeConfig().first()
     suspend fun strictConfig(): AutoCaptureConfig = currentConfig()
     suspend fun setMasterEnabled(enabled: Boolean)
     suspend fun setNotificationListenerEnabled(enabled: Boolean)
     suspend fun setKeepAliveEnabled(enabled: Boolean)
-    suspend fun setWechatNotificationEnabled(enabled: Boolean)
-    suspend fun setAlipayNotificationEnabled(enabled: Boolean)
     suspend fun setBankAppNotificationEnabled(enabled: Boolean)
     suspend fun setCaptureAlertEnabled(enabled: Boolean)
+}
+
+interface PaymentAppSources {
+    suspend fun setWechatNotificationEnabled(enabled: Boolean)
+    suspend fun setAlipayNotificationEnabled(enabled: Boolean)
+    suspend fun setAlipayAccessibilityEnabled(enabled: Boolean)
 }
 
 interface BankSmsSources {

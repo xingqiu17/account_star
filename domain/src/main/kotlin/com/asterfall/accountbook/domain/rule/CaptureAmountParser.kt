@@ -4,9 +4,9 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.result.AppResult
 
 internal object CaptureAmountParser {
-    data class Movement(val type: TransactionType, val amountFen: Long)
+    data class Movement(val type: TransactionType, val amountFen: Long, val isRefund: Boolean)
 
-    private val foreign = Regex(
+    internal val foreign = Regex(
         "USD|HKD|EUR|JPY|GBP|AUD|CAD|SGD|KRW|CHF|THB|MOP|TWD|NZD|外币|美元|美金|港币|港元|欧元|日元|" +
             "日币|英镑|澳元|澳币|加元|新加坡元|韩元|韩币|法郎|泰铢|澳门元|台币|[$＄€£₩]",
         RegexOption.IGNORE_CASE
@@ -47,7 +47,11 @@ internal object CaptureAmountParser {
         return choose(options(context))?.let { chosen ->
             val money = AmountRules.parse(chosen.number) as? AppResult.Success
             val type = type(context, chosen)
-            if (money != null && type != null) Movement(type, money.data.fen) else null
+            if (money != null && type != null) {
+                Movement(type, money.data.fen, refund.containsMatchIn(cleaned))
+            } else {
+                null
+            }
         }
     }
 

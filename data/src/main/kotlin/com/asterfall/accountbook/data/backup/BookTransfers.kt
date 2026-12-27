@@ -88,7 +88,7 @@ internal class BookTransfers(
                     files.documents.open(uri).use { it.freeze(file) }
                 }
             }
-            val info = readArchive(file, files.calendar.today())
+            val info = files.inspect(file)
             val preview = manager.exclusive(session) {
                 val db = session.connection
                 val version = db.versionInfo()
@@ -125,7 +125,7 @@ internal class BookTransfers(
         try {
             require(fixed.file.length() <= MAX_ARCHIVE && fixed.file.sha256() == fixed.hash)
             val stage = ImportStage(file, preview.source)
-            stage.prepare(fixed.file, files.calendar.today())
+            stage.prepare(fixed.file, files.calendar.today(), files.webp)
             currentCoroutineContext().ensureActive()
             coordinator.paused { commit(session, preview, stage) }
             withContext(NonCancellable) {

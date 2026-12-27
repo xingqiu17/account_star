@@ -23,7 +23,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,10 +44,7 @@ import com.asterfall.accountbook.feature.settings.SettingRow
 import com.asterfall.accountbook.feature.settings.SettingSwitchRow
 import com.asterfall.accountbook.feature.settings.SettingsCard
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-
-private const val CONNECTION_GRACE = 2_000L
 
 @Composable
 internal fun AutoCaptureScreen(
@@ -59,17 +55,22 @@ internal fun AutoCaptureScreen(
 ) {
     val config by model.config.collectAsStateWithLifecycle()
     val system by model.status.collectAsStateWithLifecycle()
-    val attempt by model.attempt.collectAsStateWithLifecycle()
+    val phase by model.phase.collectAsStateWithLifecycle()
     val connected by BillNotificationListenerService.connected.collectAsStateWithLifecycle()
+    val alipayConnected by AlipayAccessibilityService.connected.collectAsStateWithLifecycle()
     var dialog by rememberSaveable { mutableStateOf<CaptureOption?>(null) }
     LifecycleResumeEffect(model) {
         model.refreshStatus(reconnect = true)
         onPauseOrDispose { }
     }
-    val waiting = config.masterEnabled && config.notificationListenerEnabled &&
-        system?.access == true && !connected
-    val buffering = reconnecting(waiting, attempt)
-    val status = system?.copy(connected = connected, reconnecting = buffering)
+    LaunchedEffect(connected, phase, alipayConnected) {
+        if (system != null || phase == RebindPhase.NO_ACCESS) model.refreshStatus(reconnect = false)
+    }
+    val status = system?.copy(
+        connected = connected,
+        phase = phase,
+        alipayAccessibilityConnected = alipayConnected
+    )
     dialog?.let { option ->
         val close = { dialog = null }
         when (option) {
@@ -117,6 +118,7 @@ private fun AutoCaptureConfig.CaptureCards(
             if (failed) Warning(R.string.capture_failed)
         }
         item(key = "listener") { ListenerCard(config, status, model, show) }
+        item(key = "alipay-page") { AlipayCard(config, status, model, show) }
         item(key = "sms") { SmsCard(config, status, model, show) }
         item(key = "mappings") {
             SectionTitle(R.string.mapping_group)
@@ -129,20 +131,8 @@ private fun AutoCaptureConfig.CaptureCards(
             }
         }
         item(key = "alert") { AlertCard(config, status, model, show, request) }
-        item(key = "status") { StatusCard(status, config) }
+        item(key = "status") { StatusCard(status, config, model) }
     }
-}
-
-@Composable
-private fun reconnecting(waiting: Boolean, attempt: Int): Boolean {
-    var buffering by remember(waiting, attempt) { mutableStateOf(waiting) }
-    LaunchedEffect(waiting, attempt) {
-        if (waiting) {
-            delay(CONNECTION_GRACE)
-            buffering = false
-        }
-    }
-    return buffering
 }
 
 @Composable
@@ -159,11 +149,16 @@ private fun SourceConsent(model: AutoCaptureViewModel, requestPermission: (Strin
         if (current == null) return@LaunchedEffect
         val status = withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) }
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+        if (current == CapturePermissionRequest.ALIPAY_ACCESSIBILITY &&
+            !status.alipayAccessibilityAccess
+        ) {
+            context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        }
         if (current == CapturePermissionRequest.NOTIFICATION_ACCESS) {
             if (!status.access) {
                 context.settings(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
             } else {
-                withContext(Dispatchers.IO) { CaptureKeepAlive.reconnect(context, onEnable = true) }
+                model.refreshStatus(reconnect = true)
             }
         }
         val request = status.runtimePermission(current)
@@ -198,13 +193,15 @@ private fun ListenerCard(
         ) {
             model.request(CaptureOption.LISTENER, it)
         }
-        if (status?.reconnecting == true) {
-            Text(stringResource(R.string.capture_reconnecting), Modifier.padding(16.dp, 8.dp))
-        }
+        if (enabled && status != null) ListenerDetails(status, model)
         status.listenerWarning(config)?.let { message ->
             Warning(message)
             if (status?.access == true) {
-                TextButton(onClick = model::retryReconnect, modifier = Modifier.fillMaxWidth()) {
+                TextButton(
+                    onClick = model::retryReconnect,
+                    enabled = status.phase != RebindPhase.COOLDOWN,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(stringResource(R.string.capture_retry))
                 }
             }
@@ -233,6 +230,32 @@ private fun ListenerCard(
         SettingDivider()
         CaptureSwitch(show, CaptureOption.KEEP_ALIVE, config.keepAliveEnabled, enabled) {
             model.toggle(CaptureOption.KEEP_ALIVE, it)
+        }
+    }
+}
+
+@Composable
+private fun AlipayCard(
+    config: AutoCaptureConfig,
+    status: CaptureStatus?,
+    model: AutoCaptureViewModel,
+    show: (CaptureOption) -> Unit
+) {
+    val context = LocalContext.current
+    val option = CaptureOption.ALIPAY_ACCESSIBILITY
+    SectionTitle(R.string.capture_a11y_group)
+    SettingsCard {
+        CaptureSwitch(show, option, config.alipayAccessibilityEnabled, config.masterEnabled) {
+            model.request(option, it)
+        }
+        if (config.alipayAccessibilityEnabled || status?.alipayAccessibilityAccess == true) {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                AlipayChecks(status)
+                TextButton(
+                    onClick = { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(stringResource(R.string.capture_a11y_settings)) }
+            }
         }
     }
 }
@@ -289,8 +312,11 @@ private fun AlertCard(
     }
 }
 
-private fun Context.settings(action: String) {
+internal fun Context.settings(action: String) {
     val intent = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+    if (action == Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS) {
+        intent.putExtra(Settings.EXTRA_CHANNEL_ID, TEST_CHANNEL)
+    }
     if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS) {
         intent.data = Uri.fromParts("package", packageName, null)
     }
@@ -323,41 +349,20 @@ private fun Context.requestBatteryExemption() {
 }
 
 @Composable
-private fun StatusCard(status: CaptureStatus?, config: AutoCaptureConfig) {
+private fun StatusCard(
+    status: CaptureStatus?,
+    config: AutoCaptureConfig,
+    model: AutoCaptureViewModel
+) {
     val context = LocalContext.current
+    var expanded by rememberSaveable { mutableStateOf(false) }
     SectionTitle(R.string.capture_check)
     SettingsCard {
-        Column(Modifier.padding(16.dp)) {
-            val checks = listOf(
-                R.string.capture_access to status?.access,
-                R.string.capture_connection to status?.connected,
-                R.string.capture_sms_permission to status?.sms,
-                R.string.capture_read_sms_permission to status?.readSms,
-                R.string.capture_post to status?.post,
-                R.string.capture_system to status?.notifications,
-                R.string.capture_channel to status?.channel,
-                R.string.capture_battery to status?.ignoringBattery
-            )
-            checks.forEach { (label, ok) ->
-                val value = when {
-                    status == null -> R.string.capture_checking
-
-                    ok == true -> R.string.capture_ok
-
-                    label == R.string.capture_connection && status.reconnecting ->
-                        R.string.capture_reconnecting
-
-                    else -> R.string.capture_unavailable
-                }
-                Text(
-                    stringResource(
-                        R.string.capture_check_line,
-                        stringResource(label),
-                        stringResource(value)
-                    )
-                )
-            }
+        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(stringResource(if (expanded) R.string.capture_fold else R.string.capture_expand))
         }
+        if (!expanded) return@SettingsCard
+        DiagnosticsPanel(status, model, config.masterEnabled && config.notificationListenerEnabled)
         if (config.shouldKeepAlive && status?.ignoringBattery == false) {
             Text(
                 stringResource(R.string.capture_battery_hint),

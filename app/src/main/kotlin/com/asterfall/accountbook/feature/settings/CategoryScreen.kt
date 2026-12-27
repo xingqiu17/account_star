@@ -8,11 +8,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -35,21 +33,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.Category
-import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.rule.SystemCategories
 import com.asterfall.accountbook.ui.component.AccountBookBottomSheet
 import com.asterfall.accountbook.ui.component.AccountBookDialog
-import com.asterfall.accountbook.ui.component.CategoryChoice
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.component.TypeSwitch
@@ -148,24 +142,38 @@ private fun Action(label: Int, click: () -> Unit) {
 private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
     val category = editor.item
     var name by rememberSaveable { mutableStateOf(category?.name.orEmpty()) }
-    var icon by rememberSaveable { mutableStateOf(category?.iconKey.orEmpty()) }
     var disabling by rememberSaveable { mutableStateOf(false) }
     AccountBookBottomSheet(model::dismiss, stringResource(editor.type.label)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-            OutlinedTextField(
-                name,
-                { name = it },
-                label = { Text(stringResource(R.string.category_name)) },
-                enabled = !editor.saving,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (category == null) {
-                Text(stringResource(R.string.category_lock))
-                IconPicker(editor.type, icon) { icon = it }
-            } else {
-                CategoryIcon(category)
-                editor.transactionCount?.let { Text(stringResource(R.string.category_detail, it)) }
+        Column(Modifier.imePadding().padding(horizontal = 16.dp)) {
+            IconPicker(editor, model, Modifier.weight(1f, fill = false)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CategoryIcon(editor.iconKey, editor.type, editor.mode, large = true)
+                    OutlinedTextField(
+                        name,
+                        { name = it },
+                        label = { Text(stringResource(R.string.category_name)) },
+                        enabled = !editor.saving,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).padding(start = 12.dp)
+                    )
+                }
+                if (category == null) {
+                    Text(stringResource(R.string.category_lock))
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) {
+                            editor.transactionCount?.let {
+                                Text(stringResource(R.string.category_detail, it))
+                            }
+                        }
+                        TextButton(
+                            onClick = model::restoreIcon,
+                            enabled = editor.canRestore && !editor.saving
+                        ) {
+                            Text(stringResource(R.string.icon_restore))
+                        }
+                    }
+                }
             }
             editor.error?.let { CategoryError(it, editor.type) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -175,8 +183,8 @@ private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
                 } else if (category != null) {
                     Action(R.string.enable_again) { model.setEnabled(true) }
                 }
-                Button(onClick = { model.submit(name, icon) }, enabled = !editor.saving) {
-                    Text(stringResource(if (category == null) R.string.save else R.string.rename))
+                Button(onClick = { model.submit(name) }, enabled = !editor.saving) {
+                    Text(stringResource(R.string.save))
                 }
             }
         }
@@ -206,23 +214,6 @@ private fun ConfirmCategory(editor: CategoryEditor, model: CategoryViewModel, cl
 }
 
 @Composable
-private fun IconPicker(type: TransactionType, icon: String, select: (String) -> Unit) {
-    CategoryIconKeys.selectable.chunked(5).forEachIndexed { row, keys ->
-        Row(Modifier.fillMaxWidth()) {
-            keys.forEachIndexed { column, key ->
-                val label = stringResource(R.string.category_icon, row * 5 + column + 1)
-                CategoryChoice(
-                    Modifier.weight(1f).padding(2.dp).heightIn(min = 48.dp)
-                        .semantics { contentDescription = label },
-                    key == icon,
-                    { select(key) }
-                ) { CategoryIcon(key, type) }
-            }
-        }
-    }
-}
-
-@Composable
 private fun CategoryError(error: AppError, type: TransactionType) {
     val text = when (error) {
         AppError.LAST_ENABLED_CATEGORY -> stringResource(
@@ -233,6 +224,12 @@ private fun CategoryError(error: AppError, type: TransactionType) {
         AppError.CATEGORY_DUPLICATE -> stringResource(R.string.duplicate_category)
 
         AppError.INVALID_ICON -> stringResource(R.string.choose_icon)
+
+        AppError.ICON_IN_USE -> stringResource(R.string.icon_in_use)
+
+        AppError.ICON_LIMIT_REACHED -> stringResource(R.string.icon_limit)
+
+        AppError.INVALID_ICON_FILE -> stringResource(R.string.icon_invalid)
 
         AppError.NAME_TOO_LONG -> stringResource(R.string.category_limit)
 

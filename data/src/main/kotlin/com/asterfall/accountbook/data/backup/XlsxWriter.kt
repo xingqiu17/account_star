@@ -86,7 +86,7 @@ internal class XlsxWriter(private val output: Writer) {
                 bounded(sheet.size <= MAX_TRANSACTIONS_BYTES)
                 writer.rows
             }
-            bounded(file.length() <= MAX_ARCHIVE)
+            bounded(file.length() <= MAX_SPREADSHEET)
             return rows
         }
     }

@@ -11,6 +11,8 @@ import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.ProxyTarget
+import com.asterfall.accountbook.domain.model.TradeRefDigest
+import com.asterfall.accountbook.domain.model.TradeRefKind
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
 import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy.WINDOW_MILLIS
@@ -24,8 +26,18 @@ internal fun captureCutoff(now: Long) = now - retentionMillis
 
 internal fun captureWindow(at: Long) = (at - WINDOW_MILLIS)..(at + WINDOW_MILLIS)
 
-internal fun fingerprintActive(stored: Long, undone: Boolean, at: Long, now: Long) =
-    if (undone) stored in (now - WINDOW_MILLIS)..now else stored in captureWindow(at)
+internal fun fingerprintActive(
+    stored: Long,
+    at: Long,
+    undoneEventAt: Long? = null,
+    sameEvent: Boolean = false
+): Boolean {
+    val window = captureWindow(at)
+    if (stored !in window) return false
+    // 跨源补全可能恰在第 60 秒。超出原窗口只认同一事件键且投递本身在原窗口内的刷新。
+    return undoneEventAt == null || undoneEventAt in window ||
+        (sameEvent && stored in captureWindow(undoneEventAt))
+}
 
 internal interface CaptureProgress {
     fun cursor(epoch: String): CaptureCatchUpCursor?
@@ -42,7 +54,7 @@ internal interface CaptureHistory {
     val progress: CaptureProgress
     fun prune(epoch: String, now: Long)
     fun pending(epoch: String): List<CaptureRecord>
-    fun exact(epoch: String, entry: ParsedCapture, now: Long): Boolean
+    fun fingerprintEvent(epoch: String, entry: ParsedCapture): String?
     fun candidates(
         epoch: String,
         entry: ParsedCapture,
@@ -56,21 +68,45 @@ internal interface CaptureHistory {
     fun save(
         record: CaptureRecord,
         fingerprint: CaptureFingerprint? = null,
-        consumed: Consumption? = null
+        consumed: Consumption? = null,
+        absorbed: CaptureRecord? = null
     )
     fun discard(record: CaptureRecord)
     fun undo(record: CaptureRecord, now: Long)
 }
 
-private const val STORE_VERSION = 6
+private const val V6 = 6
+private const val V7 = 7
+private const val STORE_VERSION = V7
 private const val SENDER_VERSION = 5
-private val sinceColumns = mapOf(
+private val v6SinceColumns = mapOf(
     CaptureChannel.BANK_SMS to "sms_since",
     CaptureChannel.WECHAT_NOTIFICATION to "wechat_since",
     CaptureChannel.ALIPAY_NOTIFICATION to "alipay_since",
     CaptureChannel.BANK_APP_NOTIFICATION to "bank_app_since",
     CaptureChannel.BANK_SMS_NOTIFICATION to "bank_sms_notif_since"
 )
+
+private const val A11Y_SINCE = "alipay_a11y_v2_since"
+private val sinceColumns = v6SinceColumns + (CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to A11Y_SINCE)
+
+internal object CaptureStoreV7 {
+    fun migrateFromV6(execute: (String) -> Unit) {
+        for (prefix in listOf("", "upgrade_")) {
+            execute("ALTER TABLE capture_records ADD COLUMN ${prefix}trade_ref_hash TEXT")
+            execute("ALTER TABLE capture_records ADD COLUMN ${prefix}trade_ref_kind TEXT")
+        }
+        execute("ALTER TABLE capture_records ADD COLUMN is_refund INTEGER NOT NULL DEFAULT 0")
+        // v6 撤销曾将指纹改为撤销时间，恢复原交易窗口，不改已提交记录的各通道投递时间。
+        execute(
+            """UPDATE capture_fingerprints SET captured_at=(SELECT r.captured_at
+                FROM capture_records r WHERE r.event_id=capture_fingerprints.event_id)
+                WHERE event_id IN (SELECT event_id FROM capture_records
+                WHERE state='UNDONE' AND captured_at IS NOT NULL)"""
+        )
+        execute("ALTER TABLE capture_watermark ADD COLUMN $A11Y_SINCE INTEGER NOT NULL DEFAULT 0")
+    }
+}
 
 internal object CaptureStoreV6 {
     fun SQLiteDatabase.markHash(epoch: String, hash: String, kind: String, now: Long) {
@@ -128,7 +164,7 @@ internal object CaptureStoreV6 {
                 body_hash TEXT NOT NULL,event_time INTEGER NOT NULL,source TEXT NOT NULL,
                 paired INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,signal_hash TEXT)"""
         )
-        val fields = sinceColumns.values.joinToString { "$it INTEGER NOT NULL DEFAULT 0" }
+        val fields = v6SinceColumns.values.joinToString { "$it INTEGER NOT NULL DEFAULT 0" }
         execute(
             """CREATE TABLE capture_watermark(id INTEGER PRIMARY KEY CHECK(id=1),
                 ledger_epoch TEXT NOT NULL,config_generation INTEGER NOT NULL,
@@ -186,6 +222,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         db.execSQL(META)
         db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
         CaptureStoreV6.migrateFromV5(db::execSQL)
+        CaptureStoreV7.migrateFromV6(db::execSQL)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -238,7 +275,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             db.delete("capture_fingerprints", ORPHAN, null)
         }
         if (oldVersion < SENDER_VERSION) CaptureStoreV5.migrateFromV4(db::execSQL)
-        if (oldVersion < STORE_VERSION) CaptureStoreV6.migrateFromV5(db::execSQL)
+        if (oldVersion < V6) CaptureStoreV6.migrateFromV5(db::execSQL)
+        if (oldVersion < V7) CaptureStoreV7.migrateFromV6(db::execSQL)
     }
 
     override fun prune(epoch: String, now: Long) = checkedUpdate(epoch) {
@@ -246,19 +284,34 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         execSQL("UPDATE capture_meta SET pending_clear=0 WHERE id=1 AND pending_clear=1")
     }
 
-    override fun exact(epoch: String, entry: ParsedCapture, now: Long): Boolean {
-        val sql = """SELECT f.captured_at,r.state FROM capture_fingerprints f
+    override fun fingerprintEvent(epoch: String, entry: ParsedCapture): String? {
+        val sql = """SELECT f.captured_at,r.state,r.event_id,r.captured_at AS event_at,
+            r.stable_event_keys
+            FROM capture_fingerprints f
             JOIN capture_records r USING(event_id) WHERE r.ledger_epoch=? AND f.fingerprint=?
-            AND r.state IN ('COMMITTED','UNDONE')"""
-        val args = arrayOf(epoch, entry.exactFingerprint)
+            AND r.state IN ('COMMITTED','UNDONE')
+            AND (r.channel=? OR instr(',' || r.merged_channels || ',', ?) > 0)"""
+        val args =
+            arrayOf(epoch, entry.exactFingerprint, entry.channel.name, ",${entry.channel.name},")
         return checkedDatabase(epoch).rawQuery(sql, args).use { rows ->
+            val eventAt = rows.getColumnIndexOrThrow("event_at")
+            val keys = rows.getColumnIndexOrThrow("stable_event_keys")
             while (rows.moveToNext()) {
                 val undone = rows.getString(1) == "UNDONE"
-                if (fingerprintActive(rows.getLong(0), undone, entry.timestampMillis, now)) {
-                    return@use true
+                val stored = rows.getLong(0)
+                // 无稳定事件键时分钟桶只缩小查询范围，不能证明同额的两次动账是同一笔。
+                if (!undone && entry.stableEventKey == null &&
+                    stored != entry.timestampMillis
+                ) {
+                    continue
+                }
+                val original = if (undone) rows.getLong(eventAt) else null
+                val sameEvent = undone && entry.stableEventKey in rows.getString(keys).lines()
+                if (fingerprintActive(stored, entry.timestampMillis, original, sameEvent)) {
+                    return@use rows.getString(2)
                 }
             }
-            false
+            null
         }
     }
 
@@ -268,9 +321,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         state: CaptureState
     ): List<CaptureRecord> {
         val window = captureWindow(entry.timestampMillis)
-        return queryRecords(
-            "ledger_epoch=? AND state=? AND type=? AND amount_fen=? " +
-                "AND captured_at BETWEEN ? AND ? ORDER BY captured_at DESC",
+        val args = mutableListOf(
             epoch,
             state.name,
             entry.type.name,
@@ -278,22 +329,47 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             window.first.toString(),
             window.last.toString()
         )
+        val pageKey = entry.stableEventKey.takeIf {
+            entry.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+        }
+        val samePage = if (pageKey == null) {
+            ""
+        } else {
+            args += "\n$pageKey\n"
+            " OR instr(char(10) || stable_event_keys || char(10), ?) > 0"
+        }
+        return queryRecords(
+            "ledger_epoch=? AND state=? AND type=? AND amount_fen=? " +
+                "AND (captured_at BETWEEN ? AND ?$samePage) ORDER BY captured_at DESC",
+            args.toTypedArray()
+        )
     }
 
-    override fun find(epoch: String, event: String, state: CaptureState) =
-        queryRecords("ledger_epoch=? AND event_id=? AND state=?", epoch, event, state.name)
-            .singleOrNull()
+    override fun find(epoch: String, event: String, state: CaptureState) = queryRecords(
+        "ledger_epoch=? AND event_id=? AND state=?",
+        arrayOf(epoch, event, state.name)
+    ).singleOrNull()
 
     override fun pending(epoch: String) = queryRecords(
         "ledger_epoch=? AND state IN ('PENDING_INSERT','PENDING_UPGRADE','PENDING_UNDO')",
-        epoch
+        arrayOf(epoch)
     )
 
     override fun save(
         record: CaptureRecord,
         fingerprint: CaptureFingerprint?,
-        consumed: Consumption?
+        consumed: Consumption?,
+        absorbed: CaptureRecord?
     ) = checkedUpdate(record.epoch) {
+        if (absorbed != null) {
+            val where = "ledger_epoch=? AND event_id=? AND state=?"
+            val args = arrayOf(record.epoch, absorbed.eventId, absorbed.state.name)
+            check(delete("capture_records", where, args) == 1)
+            execSQL(
+                "UPDATE OR REPLACE capture_fingerprints SET event_id=? WHERE event_id=?",
+                arrayOf(record.eventId, absorbed.eventId)
+            )
+        }
         if (consumed != null) {
             consumed.hash?.let { markHash(record.epoch, it, "EVENT", consumed.at) }
             consumed.claim?.let { insertClaim(record.epoch, it, consumed.at) }
@@ -322,8 +398,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         for (key in record.candidate.eventKeys.filter(::isSignalHash)) {
             markHash(record.epoch, key, "EVENT", now)
         }
-        val sql = "UPDATE capture_fingerprints SET captured_at=? WHERE event_id=?"
-        execSQL(sql, arrayOf<Any>(now, record.eventId))
+        // 撤销只延长原事件键的保护，不改变各通道指纹的原投递时间。
     }
 }
 
@@ -431,7 +506,7 @@ private class SqlCaptureProgress(private val store: AutoCaptureStore) : CaptureP
     }
 }
 
-private fun AutoCaptureStore.queryRecords(where: String, vararg args: String): List<CaptureRecord> =
+private fun AutoCaptureStore.queryRecords(where: String, args: Array<String>): List<CaptureRecord> =
     checkedDatabase(
         args.first()
     ).rawQuery("SELECT * FROM capture_records WHERE $where", args).use { cursor ->
@@ -466,6 +541,11 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("channel", candidate.channel.name)
     put("bank_code", candidate.bankCode)
     put("sender_key", candidate.senderKey)
+    put("is_refund", candidate.isRefund)
+    put("trade_ref_hash", StoredTradeRefs.encode(candidate.tradeRefs))
+    put("trade_ref_kind", candidate.tradeRefs.singleOrNull()?.kind?.name)
+    put("upgrade_trade_ref_hash", StoredTradeRefs.encode(pendingUpgrade?.tradeRefs.orEmpty()))
+    put("upgrade_trade_ref_kind", pendingUpgrade?.tradeRefs?.singleOrNull()?.kind?.name)
     put("pending_body_hash", pendingClaim?.hash)
     put("pending_sms_source", pendingClaim?.source?.name)
     put("pending_received_at", pendingClaim?.time)
@@ -492,6 +572,25 @@ private fun CaptureRecord.values() = ContentValues().apply {
     put("captured_at", candidate.capturedAt)
 }
 
+internal object StoredTradeRefs {
+    // 兼容 v7 的单值双列格式；多值带类型，避免不同来源的流水号相互覆盖。
+    fun encode(refs: Set<TradeRefDigest>): String? = when (refs.size) {
+        0 -> null
+        1 -> refs.single().sha256
+        else -> refs.joinToString(",") { "${it.kind}:${it.sha256}" }
+    }
+
+    fun decode(hash: String?, kind: String?): Set<TradeRefDigest> = when {
+        hash == null -> emptySet()
+
+        kind != null -> setOf(TradeRefDigest(TradeRefKind.valueOf(kind), hash))
+
+        else -> hash.split(',').mapTo(mutableSetOf()) {
+            TradeRefDigest(TradeRefKind.valueOf(it.substringBefore(':')), it.substringAfter(':'))
+        }
+    }
+}
+
 internal object StoredChannels {
     private val byName = CaptureChannel.entries.associateBy { it.name }
 
@@ -507,6 +606,10 @@ internal object StoredChannels {
 private fun Cursor.record(): CaptureRecord? {
     fun text(key: String) = getString(getColumnIndexOrThrow(key))
     fun number(key: String) = getLong(getColumnIndexOrThrow(key))
+    fun references(prefix: String) = StoredTradeRefs.decode(
+        text("${prefix}trade_ref_hash"),
+        text("${prefix}trade_ref_kind")
+    )
     val merged = text("merged_channels")
     val channel = StoredChannels.primary(text("channel"), merged) ?: return null
     val candidate = DedupCandidate(
@@ -516,14 +619,17 @@ private fun Cursor.record(): CaptureRecord? {
         number("is_third_party_proxy") != 0L, ProxyTarget.valueOf(text("proxy_target")),
         StoredChannels.merged(merged, channel),
         text("stable_event_keys").lines().filter { it.isNotEmpty() }.toSet(),
-        senderKey = text("sender_key")
+        senderKey = text("sender_key"),
+        tradeRefs = references(""),
+        isRefund = number("is_refund") != 0L
     )
     val upgrade = StoredChannels.parse(text("upgrade_channel"))?.let { source ->
         PendingUpgrade(
             text("upgrade_name"), number("upgrade_category_id"), number("upgrade_updated_at"),
             text("upgrade_normalized_source"), source, text("upgrade_bank_code"),
             text("upgrade_sender_key"), text("upgrade_event_key"),
-            CaptureFingerprint(text("upgrade_fingerprint"), number("upgrade_captured_at"))
+            CaptureFingerprint(text("upgrade_fingerprint"), number("upgrade_captured_at")),
+            references("upgrade_")
         )
     }
     val claim = text("pending_body_hash")?.let {

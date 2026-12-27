@@ -12,6 +12,8 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.helpers.DefaultHandler
 
+internal const val MAX_SPREADSHEET = 128 * MIB
+private const val MAX_TOTAL = 192 * MIB
 internal const val ENTRY_LIMIT = 256
 private const val XML_DEPTH = 64
 private const val DOCTYPE = "<!DOCTYPE"

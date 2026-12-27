@@ -2,21 +2,29 @@ package com.asterfall.accountbook.feature.capture
 
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
+import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.result.AppError
+import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CaptureCatchUpTest {
-    private val cursor = CaptureCatchUpCursor("test", lastSmsId = 0)
+    private val cursor = CaptureCatchUpCursor(
+        "test",
+        lastSmsId = 0,
+        since = mapOf(CaptureChannel.BANK_SMS to 1L, CaptureChannel.ALIPAY_NOTIFICATION to 1L)
+    )
     private val saved = AutoCaptureOutcome.Saved("a", 1, TransactionType.EXPENSE, 1, "", false, "b")
     private val failure = AutoCaptureOutcome.Failed(AppError.WRITE_FAILED)
 
@@ -32,6 +40,26 @@ class CaptureCatchUpTest {
         assertEquals(InboxAction.ANCHOR, inboxAction(-1, 42))
         assertEquals(InboxAction.ANCHOR, inboxAction(42, 0))
         assertEquals(InboxAction.SCAN, inboxAction(42, 43))
+    }
+
+    @Test
+    fun activeNotificationReusesItsTimeButANewPostingGetsANewSeenKey() {
+        fun extract(at: Long): RawCaptureSignal {
+            val message = requireNotNull(postedMessage(at, listOf("支付成功7.50元"), null))
+            val signal = RawCaptureSignal(
+                CaptureChannel.ALIPAY_NOTIFICATION,
+                "pkg",
+                "支付宝",
+                message.body,
+                message.time,
+                catchUp = cursor
+            )
+            return CaptureCatchUpPolicy.identifyNotification(signal, "same-id", false)
+        }
+        val first = extract(1000)
+        assertEquals(first.stableEventKey, extract(1000).stableEventKey)
+        assertNotEquals(first.stableEventKey, extract(121000).stableEventKey)
+        assertEquals(first.notificationRepostKey, extract(6000).notificationRepostKey)
     }
 
     @Test
@@ -183,6 +211,15 @@ class CaptureCatchUpTest {
         assertSame(second, state.current)
         assertTrue(state.disconnect(second))
         assertFalse(state.connected.value)
+    }
+
+    @Test
+    fun accessibilityOnlyNeverStartsEitherCatchUp() = runBlocking {
+        val page = cursor.copy(since = mapOf(CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to 1L))
+        var reads = 0
+        val coordinator = CatchUpCoordinator { 0L }
+        coordinator.run(true, false, { page }, { ++reads > 0 }, { ++reads > 0 })
+        assertEquals(0, reads)
     }
 
     @Test

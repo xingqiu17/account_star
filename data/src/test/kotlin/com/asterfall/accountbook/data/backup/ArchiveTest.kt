@@ -2,6 +2,7 @@ package com.asterfall.accountbook.data.backup
 
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
@@ -25,6 +26,7 @@ class ArchiveTest {
     private val day = LocalDate.of(2026, 12, 19)
     private val info = BackupInfo(Instant.EPOCH, Long.MAX_VALUE, BookCounts(0, 1, 3))
     private val input = object : BookSource {
+        override fun customIcons(accept: (CustomIconEntity) -> Unit) = Unit
         override fun mappings(accept: (CaptureMappingEntity) -> Unit) = Unit
 
         override fun categories(accept: (CategoryEntity) -> Unit) {
@@ -70,22 +72,32 @@ class ArchiveTest {
     }.hex()
 
     @Test
-    fun v2PreservesOrderAndV1RanksByPresetThenIdNotFilePosition() {
-        val good = entries()
-        val rows = good.getValue(CATEGORIES)
+    fun v2AndV3PreserveOrderAndV1RanksByPresetThenIdNotFilePosition() {
+        val good = entries() - CUSTOM_ICONS
+        val v4 = good.getValue(CATEGORIES)
+        val rows = v4.replace(Regex(",\"originalIconKey\":[^}]+"), "")
         val manifest = good.getValue(MANIFEST)
+            .replace("\"customIconCount\":0,", "")
+            .replace(",\"$CUSTOM_ICONS\":\"${hash("[]")}\"", "")
         fun orders(version: Int, categories: String): Map<Long, Int> {
-            val header = manifest.replace("formatVersion\":3", "formatVersion\":$version")
-                .replace("\"mappingCount\":0,", "")
+            val header = manifest.replace("formatVersion\":4", "formatVersion\":$version")
+                .replace(hash(v4), hash(categories))
+            val legacyHeader = header.replace("\"mappingCount\":0,", "")
                 .replace(",\"$MAPPINGS\":\"${hash("[]")}\"", "")
-                .replace(hash(rows), hash(categories))
-            val file = zip(good - MAPPINGS + mapOf(MANIFEST to header, CATEGORIES to categories))
+            val old = if (version == 3) {
+                good + (MANIFEST to header)
+            } else {
+                good - MAPPINGS + (MANIFEST to legacyHeader)
+            }
+            val file = zip(old + (CATEGORIES to categories))
             val result = mutableMapOf<Long, Int>()
             val restored = readArchive(
                 file,
                 day,
                 object : BookSink {
                     override fun category(row: CategoryEntity) {
+                        assertEquals(row.iconKey, row.originalIconKey)
+                        assertEquals("FOLLOW_THEME", row.originalIconDisplayMode.name)
                         result[row.id] = row.sortOrder
                     }
                     override fun transaction(row: TransactionEntity) = Unit
@@ -98,12 +110,37 @@ class ArchiveTest {
             return result
         }
         val legacy = rows.replace(Regex(",\"sortOrder\":[0-9]+"), "")
+        assertEquals(9, orders(3, rows)[3L])
         assertEquals(9, orders(2, rows)[3L])
         assertEquals(mapOf(1L to 0, 2L to 0, 3L to 1), orders(1, legacy))
         assertThrows(IllegalArgumentException::class.java) { orders(1, rows) }
         assertThrows(IllegalArgumentException::class.java) { orders(2, legacy) }
         val invalid = rows.replace("sortOrder\":9", "sortOrder\":-1")
         assertThrows(IllegalArgumentException::class.java) { orders(2, invalid) }
+    }
+
+    @Test
+    fun v3RetainsMappingsWithoutIconMetadata() {
+        val mapping = CaptureMappingEntity(4, TransactionType.EXPENSE, "A", "a", null, 1)
+        val good = entries(mapping) - CUSTOM_ICONS
+        val rows = good.getValue(CATEGORIES)
+        val old = rows.replace(Regex(",\"originalIconKey\":[^}]+"), "")
+        val manifest = good.getValue(MANIFEST)
+            .replace("formatVersion\":4", "formatVersion\":3")
+            .replace("\"customIconCount\":0,", "")
+            .replace(",\"$CUSTOM_ICONS\":\"${hash("[]")}\"", "")
+            .replace(hash(rows), hash(old))
+        val file = zip(good + (MANIFEST to manifest) + (CATEGORIES to old))
+        val seen = mutableListOf<CaptureMappingEntity>()
+        val sink = object : BookSink {
+            override fun category(row: CategoryEntity) = Unit
+            override fun transaction(row: TransactionEntity) = Unit
+            override fun mapping(row: CaptureMappingEntity) {
+                seen.add(row)
+            }
+        }
+        assertEquals(BookCounts(0, 1, 3, 1), readArchive(file, day, sink).counts)
+        assertEquals(listOf(mapping), seen)
     }
 
     @Test
@@ -186,12 +223,19 @@ class ArchiveTest {
         }
     }
 
+    private fun hiddenCategory(original: String) = original
+        .replace("停用\",\"iconKey\":\"meal", "未定义\",\"iconKey\":\"undefined")
+        .replace(
+            "false,\"sortOrder\":0,\"originalIconKey\":\"meal",
+            "false,\"sortOrder\":0,\"originalIconKey\":\"undefined"
+        )
+
     @Test
     fun mappingsCannotReferenceHiddenCategories() {
         val row = CaptureMappingEntity(1, TransactionType.EXPENSE, "Shop", "shop", null, 1)
         val good = entries(row)
         val original = good.getValue(CATEGORIES)
-        val hidden = original.replace("停用\",\"iconKey\":\"meal", "未定义\",\"iconKey\":\"undefined")
+        val hidden = hiddenCategory(original)
         val manifest = good.getValue(MANIFEST).replace(hash(original), hash(hidden))
         val file = zip(good + (MANIFEST to manifest) + (CATEGORIES to hidden))
         assertThrows(IllegalArgumentException::class.java) { readArchive(file, day) }
@@ -201,7 +245,7 @@ class ArchiveTest {
     fun undefinedMustBeDisabledPresetWithReservedName() {
         val good = entries()
         val original = good.getValue(CATEGORIES)
-        val hidden = original.replace("停用\",\"iconKey\":\"meal", "未定义\",\"iconKey\":\"undefined")
+        val hidden = hiddenCategory(original)
         fun archive(rows: String): File {
             val manifest = good.getValue(MANIFEST).replace(hash(original), hash(rows))
             return zip(good + (MANIFEST to manifest) + (CATEGORIES to rows))
@@ -347,8 +391,9 @@ class ArchiveTest {
         val manifest = good.getValue(MANIFEST)
         val invalid = listOf(
             manifest.replace("expenseCount\":1", "expenseCount\":2"),
-            manifest.replace("formatVersion\":3", "formatVersion\":4"),
-            manifest.replace("formatVersion\":3", "formatVersion\":2"),
+            manifest.replace("formatVersion\":4", "formatVersion\":5"),
+            manifest.replace("formatVersion\":4", "formatVersion\":3"),
+            manifest.replace("formatVersion\":4", "formatVersion\":2"),
             manifest.replace("\"mappingCount\":0,", ""),
             manifest.replace("mappingCount\":0", "mappingCount\":1"),
             manifest.replace("mappingCount\":0", "mappingCount\":null"),

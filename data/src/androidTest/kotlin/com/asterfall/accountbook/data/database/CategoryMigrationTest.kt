@@ -45,6 +45,30 @@ class CategoryMigrationTest {
     }
 
     @Test
+    fun migratesV3KeepingOriginalIconsAndDisabledMappingTargets() {
+        val name = "icon-migration-test.db"
+        helper.createDatabase(name, 3).use { db ->
+            db.execSQL("INSERT INTO categories VALUES(7,'EXPENSE','甲','甲','meal',0,0,42)")
+            db.execSQL("INSERT INTO capture_mappings VALUES(1,'EXPENSE','A','a',NULL,7)")
+            verifySchemaObjects(db)
+        }
+        helper.runMigrationsAndValidate(name, 4, true, MIGRATION_3_4).use { db ->
+            verifySchemaObjects(db)
+            db.verifyIconReferences()
+            db.query("SELECT * FROM custom_icons").use { assertFalse(it.moveToFirst()) }
+            val sql = """SELECT original_icon_key,icon_display_mode,original_icon_display_mode
+                FROM categories c JOIN capture_mappings m ON m.target_category_id=c.id
+                WHERE c.id=7 AND sort_order=42 AND is_enabled=0"""
+            db.query(sql).use {
+                check(it.moveToFirst())
+                assertEquals("meal", it.getString(0))
+                assertEquals("FOLLOW_THEME", it.getString(1))
+                assertEquals("FOLLOW_THEME", it.getString(2))
+            }
+        }
+    }
+
+    @Test
     fun migratesV2PreservingOrderAndEnforcingMappingConstraints() {
         val name = "mapping-migration-test.db"
         helper.createDatabase(name, 2).use { db ->

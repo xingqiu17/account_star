@@ -2,25 +2,59 @@ package com.asterfall.accountbook.domain.rule
 
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.CaptureSourceRole
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
+import com.asterfall.accountbook.domain.model.Money
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.ProxyTarget
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
+import com.asterfall.accountbook.domain.model.StructuredCapture
+import com.asterfall.accountbook.domain.model.TradeRefKind
 import com.asterfall.accountbook.domain.model.TransactionType
-import java.security.MessageDigest
+import com.asterfall.accountbook.domain.model.conflictsWith
+import com.asterfall.accountbook.domain.result.AppResult
 import java.time.DateTimeException
 import java.time.LocalDate
 import java.time.MonthDay
 
+private fun RawCaptureSignal.senderKey() = when (channel) {
+    CaptureChannel.BANK_SMS, CaptureChannel.BANK_SMS_NOTIFICATION ->
+        BankCatalog.normalizeSender(sourceKey).takeIf(BankCatalog::isValidCustomSender)
+
+    else -> null
+}
+
 class CaptureMessageParser(private val calendar: LedgerCalendar) {
     fun parse(signal: RawCaptureSignal): ParsedCapture? {
-        val text = "${signal.title}\n${signal.body}"
+        val result = signal.structured
+        return when {
+            result != null -> {
+                if (result.tradeRefs.conflictsWith(signal.tradeRefs)) return null
+                val merged = result.copy(tradeRefs = result.tradeRefs + signal.tradeRefs)
+                parsed(signal, merged, ProxyTarget.NONE)
+            }
+
+            signal.channel.transport == CaptureSourceTransport.ACCESSIBILITY -> null
+
+            else -> CaptureTradeRefs.extract(
+                "${signal.title}\n${signal.body}"
+            )?.let { (text, refs) ->
+                if (refs.conflictsWith(signal.tradeRefs)) {
+                    null
+                } else {
+                    parseMessage(signal.copy(tradeRefs = refs + signal.tradeRefs), text)
+                }
+            }
+        }
+    }
+
+    private fun parseMessage(signal: RawCaptureSignal, text: String): ParsedCapture? {
         val filtered = text.replace(tailDisclaimer, "")
         val movement = if (signal.isTransaction(filtered) && !isIgnored(filtered)) {
             CaptureAmountParser.parse(filtered)
         } else {
             null
         }
-        val date = transactionDate(signal)?.takeIf(calendar::canRecord)
+        val date = transactionDate(text, signal.timestampMillis)
         if (movement == null || date == null) return null
         val merchant = merchant(text)
         val target = if (merchant == null && signal.channel.role == CaptureSourceRole.BANK) {
@@ -28,22 +62,49 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         } else {
             ProxyTarget.NONE
         }
-        val name = merchant ?: fallback(signal, movement.type)
-        val normalized = NameRules.normalize(name)
-        val eventKey = signal.stableEventKey?.takeIf { it.isNotBlank() }
-        return ParsedCapture(
-            movement.type, movement.amountFen, date, name, normalized, merchant != null,
-            target != ProxyTarget.NONE, target, signal.channel, signal.bankCode,
-            fingerprint(signal, movement, normalized), signal.timestampMillis, eventKey,
-            signal.senderKey(), signal.receivedAtMillis ?: signal.timestampMillis
+        val result = StructuredCapture(
+            movement.type,
+            movement.amountFen,
+            date,
+            merchant,
+            fallback(signal, movement.type),
+            tradeRefs = signal.tradeRefs,
+            isRefund = movement.isRefund ||
+                signal.tradeRefs.any { it.kind == TradeRefKind.REFUND_NO }
         )
+        return parsed(signal, result, target)
     }
 
-    private fun RawCaptureSignal.senderKey() = when (channel) {
-        CaptureChannel.BANK_SMS, CaptureChannel.BANK_SMS_NOTIFICATION ->
-            BankCatalog.normalizeSender(sourceKey).takeIf(BankCatalog::isValidCustomSender)
-
-        else -> null
+    private fun parsed(
+        signal: RawCaptureSignal,
+        result: StructuredCapture,
+        target: ProxyTarget
+    ): ParsedCapture? {
+        val name = result.merchantName ?: result.defaultName
+        val date = result.transactionDate
+        val named = result.merchantName != null
+        if (!calendar.canRecord(date) || result.amountFen !in 1..Money.MAX_FEN ||
+            NameRules.entry(name) !is AppResult.Success
+        ) {
+            return null
+        }
+        val normalized = NameRules.normalize(name)
+        val eventKey = signal.stableEventKey?.takeIf { it.isNotBlank() }
+        val legacyKey = signal.notificationRepostKey
+        val changed = result.tradeRefs.isNotEmpty() || result.isRefund
+        val legacyFingerprint = legacyKey?.takeIf { changed }?.let {
+            fingerprint(signal, result, normalized, legacyKey = it)
+        }
+        return ParsedCapture(
+            result.type, result.amountFen, date, name, normalized, named,
+            target != ProxyTarget.NONE, target, signal.channel, signal.bankCode,
+            fingerprint(signal, result, normalized),
+            signal.timestampMillis, eventKey, signal.senderKey(),
+            signal.receivedAtMillis ?: signal.timestampMillis, result.tradeRefs, result.isRefund,
+            refundSmsKey = if (result.isRefund) signal.refundSmsKey() else null,
+            legacyNotificationKey = legacyKey,
+            legacyExactFingerprint = legacyFingerprint
+        )
     }
 
     private fun RawCaptureSignal.isTransaction(text: String) = when (channel) {
@@ -59,8 +120,8 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         else -> true
     }
 
-    private fun transactionDate(signal: RawCaptureSignal): LocalDate? {
-        val match = datePattern.find(signal.body) ?: return calendar.dateAt(signal.timestampMillis)
+    private fun transactionDate(text: String, timestamp: Long): LocalDate? {
+        val match = datePattern.find(text.substringAfter('\n')) ?: return calendar.dateAt(timestamp)
         val (year, month, day) = match.destructured
         return try {
             val md = MonthDay.of(month.toInt(), day.toInt())
@@ -108,14 +169,17 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
 
     private fun fingerprint(
         signal: RawCaptureSignal,
-        movement: CaptureAmountParser.Movement,
-        normalized: String
+        movement: StructuredCapture,
+        normalized: String,
+        legacyKey: String? = null
     ): String {
-        val key = signal.stableEventKey?.takeIf { it.isNotBlank() }
+        // 等额部分退款可能复用正文和通知 ID，只认原投递或本次退款单号。
+        val repost = signal.notificationRepostKey.takeUnless { movement.isRefund }
+        val key = legacyKey ?: repost ?: signal.stableEventKey?.takeIf { it.isNotBlank() }
             ?: (signal.timestampMillis / CaptureDedupPolicy.WINDOW_MILLIS).toString()
         val fields = listOf(
             signal.channel,
-            if (signal.channel == CaptureChannel.BANK_SMS) {
+            if (signal.channel.transport == CaptureSourceTransport.DIRECT_SMS) {
                 BankCatalog.normalizeSender(signal.sourceKey)
             } else {
                 signal.sourceKey
@@ -125,8 +189,11 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
             movement.amountFen,
             normalized
         )
-        val bytes = fields.joinToString("|").toByteArray()
-        return MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
+        if (legacyKey != null) return sha256(fields.joinToString("|"))
+        val suffix = movement.tradeRefs.sortedBy { it.kind }.joinToString("") {
+            "|${it.kind}|${it.sha256}"
+        }
+        return sha256(fields.joinToString("|") + suffix)
     }
 
     private fun isIgnored(text: String) = ignored.containsMatchIn(text) ||
@@ -142,7 +209,7 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         )
         val alipayMovement = Regex(
             "账单|(?:支付(?!宝)|付款|扣款|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
-                "实际付款|付款给|收款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]"
+                "实际付款|付款给|收款成功|收款到账|退款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]"
         )
         val chat = Regex("聊天|好友消息|群消息|推广|领券|红包活动|立减活动|满减活动")
         val tailDisclaimer = Regex(

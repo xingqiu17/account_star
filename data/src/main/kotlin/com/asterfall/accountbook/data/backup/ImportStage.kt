@@ -5,8 +5,12 @@ import androidx.sqlite.db.SupportSQLiteStatement
 import com.asterfall.accountbook.data.database.Rejected
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.data.database.verifyIconReferences
 import com.asterfall.accountbook.data.database.verifySequences
+import com.asterfall.accountbook.data.icon.WebpIconValidator
+import com.asterfall.accountbook.domain.model.CategoryIconKeys
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.BackupInfo
 import com.asterfall.accountbook.domain.repository.BackupPreview
@@ -18,8 +22,11 @@ import java.time.LocalDate
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 
+private const val INSERT_ICON = """INSERT INTO custom_icons
+    (icon_key,content_sha256,default_display_mode,created_at,image_bytes) VALUES(?,?,?,?,?)"""
 private const val INSERT_CATEGORY = """INSERT INTO categories
-    (id,type,name,normalized_name,icon_key,is_preset,is_enabled,sort_order) VALUES(?,?,?,?,?,?,?,?)"""
+    (id,type,name,normalized_name,icon_key,is_preset,is_enabled,sort_order,
+    original_icon_key,icon_display_mode,original_icon_display_mode) VALUES(?,?,?,?,?,?,?,?,?,?,?)"""
 private const val INSERT_ENTRY = """INSERT INTO transactions
     (id,category_id,name,normalized_name,amount_fen,transaction_date,created_at,updated_at)
     VALUES(?,?,?,?,?,?,?,?)"""
@@ -32,9 +39,9 @@ private const val SWITCH = """UPDATE ledger_metadata SET recovery_key=?, revisio
 // 只在校验阶段解压。事务内按固定字段顺序逐行读取私有暂存，复用编译语句，保留原始 ID。
 internal class ImportStage(private val file: File, private val source: BackupInfo) {
     private val totals = StageTotals()
-    fun prepare(archive: File, today: LocalDate) {
+    fun prepare(archive: File, today: LocalDate, webp: WebpIconValidator = WebpIconValidator()) {
         DataOutputStream(file.outputStream().buffered()).use { output ->
-            require(readArchive(archive, today, StageWriter(output, totals)) == source)
+            require(readArchive(archive, today, StageWriter(output, totals), webp) == source)
         }
     }
 
@@ -43,7 +50,14 @@ internal class ImportStage(private val file: File, private val source: BackupInf
         db.execSQL("DELETE FROM capture_mappings")
         db.execSQL("DELETE FROM transactions")
         db.execSQL("DELETE FROM categories")
+        db.execSQL("DELETE FROM custom_icons")
         DataInputStream(file.inputStream().buffered()).use { input ->
+            db.compileStatement(INSERT_ICON).use { statement ->
+                repeat(counts.customIcons.toInt()) {
+                    job.ensureActive()
+                    statement.icon(input)
+                }
+            }
             db.compileStatement(INSERT_CATEGORY).use { statement ->
                 repeat(counts.categories.toInt()) {
                     job.ensureActive()
@@ -82,6 +96,7 @@ internal class ImportStage(private val file: File, private val source: BackupInf
     fun verify(db: SupportSQLiteDatabase) {
         check(db.counts() == source.counts)
         totals.verify(db)
+        db.verifyIconReferences()
         db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
     }
 
@@ -123,6 +138,15 @@ private class StageTotals {
 
 private class StageWriter(private val output: DataOutputStream, private val totals: StageTotals) :
     BookSink {
+    override fun customIcon(row: CustomIconEntity) = with(output) {
+        writeUTF(row.iconKey)
+        writeUTF(row.contentSha256)
+        writeUTF(row.defaultDisplayMode.name)
+        writeLong(row.createdAt)
+        writeInt(row.imageBytes.size)
+        write(row.imageBytes)
+    }
+
     override fun category(row: CategoryEntity) = with(output) {
         totals.add(row)
         writeLong(row.id)
@@ -133,6 +157,9 @@ private class StageWriter(private val output: DataOutputStream, private val tota
         writeBoolean(row.isPreset)
         writeBoolean(row.isEnabled)
         writeInt(row.sortOrder)
+        writeUTF(row.originalIconKey)
+        writeUTF(row.iconDisplayMode.name)
+        writeUTF(row.originalIconDisplayMode.name)
     }
 
     override fun mapping(row: CaptureMappingEntity) {
@@ -159,6 +186,18 @@ private class StageWriter(private val output: DataOutputStream, private val tota
     }
 }
 
+private fun SupportSQLiteStatement.icon(input: DataInputStream) {
+    var index = 1
+    bindString(index++, input.readUTF())
+    bindString(index++, input.readUTF())
+    bindString(index++, input.readUTF())
+    bindLong(index++, input.readLong())
+    val size = input.readInt()
+    bounded(size in 1..CategoryIconKeys.MAX_CUSTOM_ICON_BYTES)
+    bindBlob(index, ByteArray(size).also(input::readFully))
+    check(executeInsert() >= 0)
+}
+
 private fun SupportSQLiteStatement.category(input: DataInputStream) {
     var index = 1
     bindLong(index++, input.readLong())
@@ -168,7 +207,10 @@ private fun SupportSQLiteStatement.category(input: DataInputStream) {
     bindString(index++, input.readUTF())
     bindLong(index++, if (input.readBoolean()) 1 else 0)
     bindLong(index++, if (input.readBoolean()) 1 else 0)
-    bindLong(index, input.readInt().toLong())
+    bindLong(index++, input.readInt().toLong())
+    bindString(index++, input.readUTF())
+    bindString(index++, input.readUTF())
+    bindString(index, input.readUTF())
     check(executeInsert() >= 0)
 }
 

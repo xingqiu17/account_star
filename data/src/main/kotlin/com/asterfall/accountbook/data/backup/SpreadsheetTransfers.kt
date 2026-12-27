@@ -67,7 +67,7 @@ internal class SpreadsheetTransfers(
     private suspend fun publish(file: File, uri: String, expected: Long): String {
         val hash = file.sha256()
         documents.write(uri, file)
-        val actual = documents.open(uri).use { it.freeze(file) }
+        val actual = documents.open(uri).use { it.freeze(file, MAX_SPREADSHEET) }
         if (hash != actual) throw IOException()
         var rows = 0L
         val context = currentCoroutineContext()
@@ -103,7 +103,7 @@ internal class SpreadsheetTransfers(
     ): SpreadsheetPreview {
         val source = files.temporary()
         try {
-            documents.open(uri).use { it.freeze(source) }
+            documents.open(uri).use { it.freeze(source, MAX_SPREADSHEET) }
             val name = documents.name(uri)
             val snapshot = manager.exclusive(session) { session.connection.sheetSnapshot() }
             val target = files.temporary()

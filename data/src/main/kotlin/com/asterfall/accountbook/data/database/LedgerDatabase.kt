@@ -6,11 +6,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.database.dao.CaptureMappingDao
 import com.asterfall.accountbook.data.database.dao.CategoryDao
+import com.asterfall.accountbook.data.database.dao.CustomIconDao
 import com.asterfall.accountbook.data.database.dao.LedgerMetadataDao
 import com.asterfall.accountbook.data.database.dao.StatisticsDao
 import com.asterfall.accountbook.data.database.dao.TransactionDao
 import com.asterfall.accountbook.data.database.entity.CaptureMappingEntity
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
+import com.asterfall.accountbook.data.database.entity.CustomIconEntity
 import com.asterfall.accountbook.data.database.entity.LedgerMetadataEntity
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 
@@ -49,18 +51,40 @@ internal val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
+internal val MIGRATION_3_4 = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        val add = "ALTER TABLE categories ADD COLUMN"
+        db.execSQL("$add original_icon_key TEXT NOT NULL DEFAULT ''")
+        db.execSQL("$add icon_display_mode TEXT NOT NULL DEFAULT 'FOLLOW_THEME'")
+        db.execSQL("$add original_icon_display_mode TEXT NOT NULL DEFAULT 'FOLLOW_THEME'")
+        db.execSQL("UPDATE categories SET original_icon_key = icon_key")
+        db.execSQL(
+            """CREATE TABLE custom_icons (
+                icon_key TEXT PRIMARY KEY NOT NULL,
+                content_sha256 TEXT NOT NULL,
+                default_display_mode TEXT NOT NULL,
+                image_bytes BLOB NOT NULL,
+                created_at INTEGER NOT NULL
+            )"""
+        )
+        db.execSQL("CREATE UNIQUE INDEX uq_custom_icons_sha256 ON custom_icons(content_sha256)")
+    }
+}
+
 @Database(
     entities = [
         CategoryEntity::class,
         TransactionEntity::class,
         LedgerMetadataEntity::class,
-        CaptureMappingEntity::class
+        CaptureMappingEntity::class,
+        CustomIconEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 internal abstract class LedgerDatabase : RoomDatabase() {
     abstract fun categories(): CategoryDao
+    abstract fun customIcons(): CustomIconDao
     abstract fun mappingDao(): CaptureMappingDao
     abstract fun transactions(): TransactionDao
     abstract fun metadata(): LedgerMetadataDao

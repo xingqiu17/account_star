@@ -8,6 +8,9 @@ import com.asterfall.accountbook.data.storage.requireLedger
 import com.asterfall.accountbook.domain.rule.NameRules
 
 private const val MAPPING_SCHEMA_VERSION = 3
+private const val ICON_SCHEMA_VERSION = 4
+
+private const val ICON_COLUMNS = 3
 
 internal enum class BootstrapMode { FRESH, EXISTING, RECOVERY }
 
@@ -22,8 +25,8 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
         )
         if (mode != BootstrapMode.FRESH) return
         val sql = """INSERT INTO categories
-            (type,name,normalized_name,icon_key,is_preset,is_enabled,sort_order)
-            VALUES(?,?,?,?,1,?,?)"""
+            (type,name,normalized_name,icon_key,original_icon_key,is_preset,is_enabled,sort_order)
+            VALUES(?,?,?,?,?,1,?,?)"""
         for ((preset, order) in PresetCategories.ordered) {
             db.execSQL(
                 sql,
@@ -31,6 +34,7 @@ internal class LedgerInitializer(private val ledgerId: String, private val mode:
                     preset.type.name,
                     preset.name,
                     NameRules.normalize(preset.name),
+                    preset.iconKey,
                     preset.iconKey,
                     if (preset.isEnabled) 1 else 0,
                     order
@@ -68,6 +72,16 @@ internal fun verifySchemaObjects(db: SupportSQLiteDatabase, version: Int = db.ve
         required += "table:capture_mappings"
         required += "index:uq_capture_mappings_type_source"
         required += "index:idx_capture_mappings_category"
+    }
+    if (version >= ICON_SCHEMA_VERSION) {
+        required += "table:custom_icons"
+        required += "index:uq_custom_icons_sha256"
+        val sql = """SELECT name FROM pragma_table_info('categories')
+            WHERE type='TEXT' AND "notnull"=1 AND (
+                (name='original_icon_key' AND dflt_value=quote('')) OR
+                (name IN ('icon_display_mode','original_icon_display_mode')
+                    AND dflt_value=quote('FOLLOW_THEME')))"""
+        db.query(sql).use { requireLedger(it.count == ICON_COLUMNS, LedgerProblem.CORRUPT) }
     }
     db.query("SELECT type || ':' || name FROM sqlite_master").use { rows ->
         val objects = buildSet { while (rows.moveToNext()) add(rows.getString(0)) }

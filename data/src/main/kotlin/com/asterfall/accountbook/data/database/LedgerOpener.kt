@@ -31,7 +31,7 @@ internal class LedgerOpener(
         val create = mode != BootstrapMode.EXISTING
         val room = Room.databaseBuilder(context, LedgerDatabase::class.java, file.name)
             .openHelperFactory(SafeOpenHelperFactory(file, create, guard, id))
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .addCallback(LedgerInitializer(id, mode))
             .build()
         var opened = false
@@ -91,7 +91,7 @@ internal class LedgerOpener(
             val enabled = """SELECT COUNT(DISTINCT type) FROM categories
                 WHERE is_enabled=1 AND type IN ('INCOME','EXPENSE')"""
             db.query(enabled).use { check(it.moveToFirst() && it.getInt(0) == 2) }
-            stage?.verify(db)
+            if (stage == null) db.verifyIconReferences() else stage.verify(db)
             db.verifySequences()
             db.checkpoint()
         } finally {
