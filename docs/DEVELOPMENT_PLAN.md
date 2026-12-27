@@ -1,5 +1,7 @@
 # 记账星 · 开发计划
 
+**下一版 v1.5.0（目标 versionCode 17）**　[正式发行版实施与协作方案](V1_5_0_IMPLEMENTATION_PLAN.md) 已汇总访谈 Q1～Q33，待实施。先保留并复核通知监听断连现场，再验证支付宝实时收付款页面，完成类别图标及整本备份 v4，最后进行全项目严重缺陷审查。分工与进度登记在方案第一节，[发行验收](TEST_PLAN.md#v150-release) 单独记录。
+
 **当前：1.4.6（versionCode 16）**。将「操作手感、操作体验永远优先」写入 `AGENTS.md`、`docs/UI_DESIGN.md` 与 `ARCHITECTURE.md` 最高工程约束；升级首页左右滑动切月为 `HorizontalPager` 跟手真翻页并完成全链路热路径流畅度根治（`LedgerViewModel` 严格最多 3 月活跃窗口、按页 `distinctUntilChanged` 独立订阅、普通单月横滑冻结窗口变更、彻底消除起手/落位整页重组与指针重建、移除列表及明细行 `onGloballyPositioned` 改用 `onPlaced` 按需坐标、分页轻量 `.graphicsLayer()` 隔离、`30%` 单手翻页阈值与 `visibilityThreshold = 1f` 柔和落位、顶栏跟随 `currentPage` 防抖、离屏立即中止惯性归顶并隔离拖动抢占重试）；重构顶底对称过拉切月（取消 1 秒超时、阈值提至 `136dp`、仅手指主动拖拽进入并在 `onPreFling` 结合末帧回退校正与 `changedToUp()` 严格防误触/防系统取消误切、过拉与回弹下沉至 `snapshotFlow + Animatable` 与图层阶段零重组、静止隐藏拉动浮现动态提示且无震动、达标松手以冻结 `GraphicsLayer` 快照驱动纵向推入回弹过渡并在系统关闭动效时无动画直达）。本次不触碰自动记账，主库维持 Room v3、`.accountbook` v3 与 0 `INTERNET` 权限。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
 
 **1.4.5（versionCode 15）**。补齐自动记账息屏补读（绝不主动亮屏，用户解锁亮屏/监听重连/回前台/保活四点静默触发；通知栏零新增权限按消息逐条提取并校验独立发送者；短信箱归并「银行动账短信」按需串行申请 `READ_SMS`、单拒优雅降级、倒序查首行锚定 `_id` 水位线且仅扫开启后近 24 小时新短信；本机防重库无损升至 v6 补齐双向一对一认领、精确预结算、跨源撤销一对一消费与可重放 `CaptureTransitions`；状态自检扩至 8 项）；搜索页全入口取消自动聚焦与弹键盘，重构筛选栏为紧凑日期胶囊 + `FlowRow` 零裁切折行 + 按需轻量中性「重置」，并将总支出收紧为紧凑单行浅底信息条（13sp 常规标签 + 16sp Medium 金额，保留三路独立重试与极短屏降级）；图表页移除横滑切月改为 `HorizontalPager` 平滑左右滑动切换类别占比与每日趋势（与顶部胶囊双向联动、空月可滑、折线图内横拖选日/纵拖滚列表精确消歧）。主库维持 Room v3、`.accountbook` v3 与 0 `INTERNET` 权限。离线复检与真机待测项见[测试记录](TEST_PLAN.md)。
