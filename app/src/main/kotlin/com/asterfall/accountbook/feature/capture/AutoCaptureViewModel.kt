@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
 
 internal enum class CapturePermissionRequest {
     NOTIFICATION_ACCESS,
-    ALIPAY_ACCESSIBILITY,
+    ACCESSIBILITY,
     RECEIVE_SMS,
     READ_SMS,
     POST_NOTIFICATIONS
@@ -113,6 +113,7 @@ internal class AutoCaptureViewModel(
     private var refreshToken = 0L
     private val latest = MutableStateFlow<CaptureStatus?>(null)
     val status = latest.asStateFlow()
+    val billSync = dependencies?.billSync()
     val phase = dependencies?.keepAlive()?.phase ?: MutableStateFlow(RebindPhase.IDLE)
     val testing = dependencies?.selfTest()?.running ?: MutableStateFlow(false)
     private val records: CaptureDiagnosticsRepository? = dependencies?.diagnostics()
@@ -203,15 +204,15 @@ internal class AutoCaptureViewModel(
             if (value && !strictConfig().masterEnabled) return@update
             when (option) {
                 CaptureOption.LISTENER -> setNotificationListenerEnabled(value)
-                CaptureOption.ALIPAY_ACCESSIBILITY -> setAlipayAccessibilityEnabled(value)
+                CaptureOption.ACCESSIBILITY -> setAccessibilityEnabled(value)
                 CaptureOption.SMS -> setBankSmsEnabled(value)
                 else -> error("Not a capture source")
             }
             if (option == CaptureOption.SMS) {
                 permissions.smsPermissions(value, latest.value)
             } else {
-                val request = if (option == CaptureOption.ALIPAY_ACCESSIBILITY) {
-                    CapturePermissionRequest.ALIPAY_ACCESSIBILITY
+                val request = if (option == CaptureOption.ACCESSIBILITY) {
+                    CapturePermissionRequest.ACCESSIBILITY
                 } else {
                     CapturePermissionRequest.NOTIFICATION_ACCESS
                 }
@@ -220,12 +221,13 @@ internal class AutoCaptureViewModel(
         }
 
     fun toggle(option: CaptureOption, value: Boolean) = update(
-        syncKeepAlive = option == CaptureOption.KEEP_ALIVE || option == CaptureOption.MASTER
+        syncKeepAlive = option in setOf(CaptureOption.KEEP_ALIVE, CaptureOption.MASTER)
     ) {
         when (option) {
             CaptureOption.MASTER -> setMasterEnabled(value)
             CaptureOption.KEEP_ALIVE -> setKeepAliveEnabled(value)
             CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
+            CaptureOption.WECHAT_PAGE -> setWechatAccessibilityEnabled(value)
             CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
             CaptureOption.BANK_APP -> setBankAppNotificationEnabled(value)
             CaptureOption.BANK_SMS_NOTIFICATION -> setBankSmsNotificationEnabled(value)
@@ -234,7 +236,7 @@ internal class AutoCaptureViewModel(
         }
         if (option == CaptureOption.MASTER && !value) {
             permissions.smsPermissions(false, null)
-            consumePermission(CapturePermissionRequest.ALIPAY_ACCESSIBILITY)
+            consumePermission(CapturePermissionRequest.ACCESSIBILITY)
         }
         if (option == CaptureOption.ALERT && !value) {
             consumePermission(CapturePermissionRequest.POST_NOTIFICATIONS)

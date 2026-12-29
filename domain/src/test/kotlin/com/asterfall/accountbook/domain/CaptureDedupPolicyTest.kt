@@ -2,6 +2,7 @@ package com.asterfall.accountbook.domain
 
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.DedupCandidate
+import com.asterfall.accountbook.domain.model.DedupDecision.ConsumeUndone
 import com.asterfall.accountbook.domain.model.DedupDecision.InsertNew
 import com.asterfall.accountbook.domain.model.DedupDecision.MergeSkip
 import com.asterfall.accountbook.domain.model.DedupDecision.SkipDuplicate
@@ -95,7 +96,11 @@ class CaptureDedupPolicyTest {
             tradeRefs = setOf(order)
         )
         val notice = page.copy(channel = CaptureChannel.ALIPAY_NOTIFICATION)
-        assertEquals(InsertNew, decide(page, notice))
+        // 原订单号不是本次退款的强证据，不能跨平台认领。
+        assertEquals(
+            InsertNew,
+            decide(page, notice.copy(channel = CaptureChannel.WECHAT_NOTIFICATION))
+        )
         val refund = order.copy(kind = TradeRefKind.REFUND_NO)
         val first = page.copy(tradeRefs = setOf(refund))
         val second = notice.copy(tradeRefs = setOf(refund.copy(sha256 = "b".repeat(64))))
@@ -189,6 +194,101 @@ class CaptureDedupPolicyTest {
         assertEquals(InsertNew, decide(payment, expired))
         assertEquals(InsertNew, decide(payment, proxy.copy(amountFen = 101)))
         assertEquals(InsertNew, decide(payment, proxy.copy(type = TransactionType.INCOME)))
+    }
+
+    @Test
+    fun syncWindowIsSymmetricAndRealtimeStaysAtOneMinute() {
+        val bill = payment.copy(
+            channel = CaptureChannel.WECHAT_BILL_SYNC,
+            timestampMillis = 220_000
+        )
+        val page = payment.copy(channel = CaptureChannel.WECHAT_ACCESSIBILITY_PAGE)
+        for ((first, second) in listOf(page to bill, bill to page)) {
+            assertEquals(120_000L, CaptureDedupPolicy.windowMillis(first.channel, second.channel))
+            assertEquals(MergeSkip(second.candidate()), decide(first, second))
+        }
+        assertEquals(InsertNew, decide(page, bill.copy(timestampMillis = 220_001)))
+        assertEquals(InsertNew, decide(bill.copy(timestampMillis = 220_001), page))
+        assertEquals(60_000L, CaptureDedupPolicy.windowMillis(payment.channel, page.channel))
+        assertEquals(InsertNew, decide(payment, page.copy(timestampMillis = 160_001)))
+    }
+
+    @Test
+    fun revokedNotificationConsumesOnlyOneDelayedProxyAndRequiresUniqueMerchant() {
+        val old = payment.candidate()
+        val delayed = proxy.copy(timestampMillis = payment.timestampMillis + 2_000)
+        fun claim(entry: ParsedCapture, vararg revoked: DedupCandidate) =
+            CaptureDedupPolicy.decide(entry, false, emptyList(), revoked.toList())
+        assertEquals(ConsumeUndone(old), claim(delayed, old))
+        val claimed = old.copy(mergedChannels = old.mergedChannels + delayed.channel)
+        assertEquals(InsertNew, claim(delayed, claimed))
+        assertEquals(InsertNew, claim(payment.copy(stableEventKey = "next"), old))
+        val page = payment.copy(channel = CaptureChannel.WECHAT_ACCESSIBILITY_PAGE)
+        assertEquals(InsertNew, claim(page, old, payment.candidate("another")))
+    }
+
+    @Test
+    fun committedWinsBeforeUniqueRevokedClaimAndNextBillSequenceStaysIndependent() {
+        val next = payment.copy(channel = CaptureChannel.WECHAT_BILL_SYNC, stableEventKey = "seq1")
+        val old = payment.candidate("old")
+        val current = payment.candidate("new")
+        fun choose(undone: DedupCandidate) =
+            CaptureDedupPolicy.decide(next, false, listOf(current), listOf(undone))
+        assertEquals(MergeSkip(current), choose(old))
+        assertTrue(CaptureDedupPolicy.matchesUndone(next, old))
+        val seq0 = next.candidate("first").copy(eventKeys = setOf("seq0"))
+        assertFalse(CaptureDedupPolicy.matchesUndone(next, seq0))
+        val seq1 = seq0.copy(eventKeys = setOf("seq1"), capturedAt = next.timestampMillis - 30_000)
+        assertEquals(ConsumeUndone(seq1), choose(seq1))
+        val ref = setOf(TradeRefDigest(TradeRefKind.TRADE_NO, "1".repeat(64)))
+        val revoked = old.copy(tradeRefs = ref, capturedAt = next.timestampMillis - 30_000)
+        val decision = CaptureDedupPolicy.decide(
+            next.copy(tradeRefs = ref),
+            false,
+            listOf(current),
+            listOf(revoked)
+        )
+        assertEquals(ConsumeUndone(revoked), decision)
+    }
+
+    @Test
+    fun providerRefundClaimIsUniqueAndCannotBeRepeated() {
+        val pairs = listOf(
+            CaptureChannel.ALIPAY_NOTIFICATION to CaptureChannel.ALIPAY_BILL_SYNC,
+            CaptureChannel.WECHAT_ACCESSIBILITY_PAGE to CaptureChannel.WECHAT_BILL_SYNC
+        )
+        for ((source, sync) in pairs) {
+            val first = payment.copy(
+                channel = source,
+                type = TransactionType.INCOME,
+                isRefund = true
+            )
+            val bill = first.copy(
+                channel = sync,
+                normalizedName = "退款-shop",
+                timestampMillis = 220_000
+            )
+            assertEquals(MergeSkip(first.candidate()), decide(bill, first))
+            assertEquals(MergeSkip(bill.candidate()), decide(first, bill))
+            val anonymous = first.copy(hasMerchantName = false)
+            assertEquals(UpgradeMerchant(anonymous.candidate()), decide(bill, anonymous))
+            val claimed = first.candidate().copy(mergedChannels = setOf(source, sync))
+            assertEquals(InsertNew, CaptureDedupPolicy.decide(bill, false, listOf(claimed)))
+            val partials = listOf(first.candidate("a"), first.candidate("b"))
+            assertEquals(InsertNew, CaptureDedupPolicy.decide(bill, false, partials))
+            assertEquals(InsertNew, decide(bill.copy(normalizedName = "other"), first))
+            assertEquals(InsertNew, decide(bill.copy(isRefund = false), first))
+            assertEquals(InsertNew, decide(bill.copy(timestampMillis = 220_001), first))
+        }
+    }
+
+    @Test
+    fun bankRefundStillRequiresMatchingSmsBodyKey() {
+        val direct = bank.copy(type = TransactionType.INCOME, isRefund = true, refundSmsKey = "key")
+        val previous = direct.copy(channel = CaptureChannel.BANK_SMS_NOTIFICATION).candidate()
+        val same = previous.copy(eventKeys = setOf("key"))
+        assertEquals(InsertNew, CaptureDedupPolicy.decide(direct, false, listOf(previous)))
+        assertEquals(MergeSkip(same), CaptureDedupPolicy.decide(direct, false, listOf(same)))
     }
 
     @Test

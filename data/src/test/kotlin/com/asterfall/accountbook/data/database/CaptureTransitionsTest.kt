@@ -32,13 +32,14 @@ class CaptureTransitionsTest {
     }
 
     private fun Connection.seed() {
-        execute("CREATE TABLE capture_meta(id INTEGER,pending_clear INTEGER)")
-        execute("INSERT INTO capture_meta VALUES(1,0)")
-        execute("CREATE TABLE capture_records(event_id,ledger_epoch,captured_at INTEGER,state)")
-        execute("CREATE TABLE capture_fingerprints(event_id)")
-        CaptureStoreV6.migrateFromV5 { execute(it) }
-        execute("INSERT INTO capture_records VALUES('r','A',1,'COMMITTED',NULL,NULL,NULL)")
-        execute("INSERT INTO capture_fingerprints VALUES('r')")
+        CaptureSchema.create { execute(it) }
+        execute(
+            "INSERT INTO capture_records(event_id,ledger_epoch,captured_at,state,created_at," +
+                "edit_token) VALUES('r','A',1,'COMMITTED',1,'token')"
+        )
+        execute("INSERT INTO capture_fingerprints VALUES('fingerprint','r',1)")
+        execute("INSERT INTO bill_sync_state VALUES('WECHAT','A',1,2,'head')")
+        execute("INSERT INTO bill_sync_tombstones VALUES('bill','A','WECHAT','UNDONE',1)")
         execute("INSERT INTO capture_seen VALUES('hash','A',1,'EVENT')")
         execute(
             "INSERT INTO capture_watermark(id,ledger_epoch,config_generation,last_sms_id) " +
@@ -111,6 +112,8 @@ class CaptureTransitionsTest {
             db.seed()
             db.prune("$id|")
             assertEquals(0, db.count("capture_records"))
+            assertEquals(0, db.count("bill_sync_state"))
+            assertEquals(0, db.count("bill_sync_tombstones"))
             assertEquals(0, db.count("capture_seen"))
             assertEquals(0, db.count("capture_sms_claims"))
             assertEquals(0, db.count("capture_watermark"))
@@ -144,6 +147,8 @@ class CaptureTransitionsTest {
             db.prune("B")
             assertEquals(1, db.count("capture_watermark WHERE last_sms_id=42"))
             assertEquals(1, db.count("capture_meta WHERE replaced_at=0"))
+            assertEquals(1, db.count("bill_sync_state WHERE ledger_epoch='B'"))
+            assertEquals(1, db.count("bill_sync_tombstones WHERE ledger_epoch='B'"))
             db.prune("new|")
             assertEquals(1, db.count("capture_meta WHERE replaced_at>0"))
         }

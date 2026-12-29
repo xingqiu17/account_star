@@ -1,8 +1,12 @@
 package com.asterfall.accountbook.data.database
 
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
+import com.asterfall.accountbook.data.storage.LedgerFault
+import com.asterfall.accountbook.data.storage.LedgerProblem
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.BillSyncProvider
+import com.asterfall.accountbook.domain.model.BillSyncState
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.CaptureMapping
@@ -13,18 +17,23 @@ import com.asterfall.accountbook.domain.model.TradeRefKind
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
 import com.asterfall.accountbook.domain.result.AppError
-import com.asterfall.accountbook.domain.rule.AlipayResultExtractor
+import com.asterfall.accountbook.domain.rule.BillSyncPatrol
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
 import com.asterfall.accountbook.domain.rule.CaptureMappingRules
 import com.asterfall.accountbook.domain.rule.CaptureMessageParser
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
+import com.asterfall.accountbook.domain.rule.WeChatBillParser
+import com.asterfall.accountbook.domain.rule.WeChatPageParser
 import java.sql.DriverManager
 import java.sql.ResultSet
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
@@ -33,7 +42,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private class MemoryProgress : CaptureProgress {
+internal class MemoryProgress : CaptureProgress {
     var current: CaptureCatchUpCursor? = null
     val hashes = mutableMapOf<Pair<String, String>, Long>()
 
@@ -78,7 +87,22 @@ private class MemoryProgress : CaptureProgress {
     }
 }
 
-private class MemoryHistory : CaptureHistory {
+internal class MemoryBills : BillSyncStorage {
+    val states = mutableMapOf<BillSyncProvider, BillSyncState>()
+    val keys = mutableMapOf<Pair<String, String>, CaptureState>()
+
+    override fun load(epoch: String, provider: BillSyncProvider) =
+        states[provider]?.takeIf { it.ledgerEpoch == epoch }
+
+    override fun write(state: BillSyncState) {
+        states[state.provider] = state
+    }
+
+    override fun contains(epoch: String, key: String) = epoch to key in keys
+}
+
+internal class MemoryHistory : CaptureHistory {
+    override val bills = MemoryBills()
     override val progress = MemoryProgress()
     val records = linkedMapOf<String, CaptureRecord>()
     val fingerprints = mutableListOf<Triple<String, String, Long>>()
@@ -106,13 +130,14 @@ private class MemoryHistory : CaptureHistory {
                 it.third,
                 entry.timestampMillis,
                 record.candidate.capturedAt.takeIf { record.state == CaptureState.UNDONE },
-                entry.stableEventKey in record.candidate.eventKeys
+                entry.stableEventKey in record.candidate.eventKeys,
+                entry.channel
             )
     }?.second
 
     override fun candidates(epoch: String, entry: ParsedCapture, state: CaptureState) =
         records.values.filter {
-            val page = entry.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2 &&
+            val page = entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE &&
                 entry.stableEventKey in it.candidate.eventKeys
             it.epoch == epoch && it.state == state &&
                 it.candidate.type == entry.type && it.candidate.amountFen == entry.amountFen &&
@@ -138,6 +163,9 @@ private class MemoryHistory : CaptureHistory {
         consumed?.let { progress.mark(record.epoch, it) }
         consumed?.claim?.let { progress.claims += record.epoch to it }
         records[record.eventId] = record
+        if (consumed?.billProvider != null) {
+            bills.keys[record.epoch to requireNotNull(consumed.hash)] = record.state
+        }
         if (fingerprint == null) return
         val missing = fingerprints.none {
             it.first == fingerprint.value && it.second == record.eventId
@@ -155,14 +183,18 @@ private class MemoryHistory : CaptureHistory {
     override fun undo(record: CaptureRecord, now: Long) {
         records[record.eventId] = record.copy(state = CaptureState.UNDONE)
         for (key in record.candidate.eventKeys.filter(::isSignalHash)) {
+            bills.keys.replace(record.epoch to key, CaptureState.UNDONE)
             progress.mark(record.epoch, Consumption(key, null, now))
         }
     }
 }
 
-private class MemoryLedger : CaptureLedger {
+internal class MemoryLedger : CaptureLedger {
     var currentEpoch = "ledger|r1"
     val history = MemoryHistory()
+    private val creationClock = CaptureCreationClock {
+        history.records.values.maxOfOrNull { it.createdAt } ?: 0L
+    }
     val rows = linkedMapOf<Long, TransactionEntity>()
     var writes = 0L
     var syncCalls = 0
@@ -174,6 +206,14 @@ private class MemoryLedger : CaptureLedger {
 
     private fun resolve(entry: ParsedCapture) =
         CaptureMappingRules.resolve(entry, mapping, category, 1)
+
+    var onBillLock: suspend () -> Unit = {}
+
+    override suspend fun <T> withBillLock(epoch: String, action: suspend CaptureLedger.() -> T): T {
+        onBillLock()
+        checkEpoch(currentEpoch, epoch)
+        return action()
+    }
 
     var migrationsAfterRead = 0
     var migrateAfterInsert = false
@@ -190,7 +230,10 @@ private class MemoryLedger : CaptureLedger {
         }
     }
 
-    override suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T): T {
+    override suspend fun <T> local(
+        expectedEpoch: String,
+        action: suspend CaptureHistory.() -> T
+    ): T {
         checkEpoch(currentEpoch, expectedEpoch)
         return history.action()
     }
@@ -208,7 +251,8 @@ private class MemoryLedger : CaptureLedger {
     ): CaptureRecord {
         checkEpoch(currentEpoch, epoch)
         val target = resolve(entry)
-        val record = entry.pendingRecord(epoch, consumed.at, target.name, target.categoryId)
+        val created = creationClock.next(consumed.at)
+        val record = entry.pendingRecord(epoch, created, target.name, target.categoryId)
             .copy(pendingClaim = consumed.claim)
         history.save(record, entry.fingerprint())
         yield()
@@ -251,7 +295,8 @@ private class MemoryLedger : CaptureLedger {
         }
     }
 
-    override suspend fun syncCopy() {
+    override suspend fun syncCopy(billEpoch: String?) {
+        if (billEpoch != null) checkEpoch(currentEpoch, billEpoch)
         syncCalls++
     }
 }
@@ -1034,6 +1079,7 @@ class NotificationDeliveryTest {
                 sql.execute("INSERT INTO capture_fingerprints VALUES('old','$fingerprint',$seen)")
                 if (!fingerprintOnly) sql.execute("INSERT INTO capture_seen VALUES('$key',$seen)")
                 CaptureStoreV7.migrateFromV6 { sql.execute(it) }
+                CaptureStoreV8.migrateFromV7 { sql.execute(it) }
                 val query = "SELECT r.*,f.fingerprint,f.captured_at AS stamp,s.seen_at " +
                     "FROM capture_records r JOIN capture_fingerprints f USING(event_id) " +
                     "LEFT JOIN capture_seen s ON s.signal_hash=r.stable_event_keys"
@@ -1090,38 +1136,33 @@ class NotificationDeliveryTest {
     }
 }
 
-class AlipayRepositoryTest {
-    private val clock = Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
-    private val calendar = LedgerCalendar(clock)
-    private val ledger = MemoryLedger()
-    private var config = AutoCaptureConfig(
+private const val ALIPAY_PACKAGE = "com.eg.android.AlipayGphone"
+
+internal abstract class PaymentFixture {
+    protected val clock = Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
+    protected val calendar = LedgerCalendar(clock)
+    protected val ledger = MemoryLedger()
+    protected var config = AutoCaptureConfig(
         masterEnabled = true,
         bankSmsEnabled = true,
         selectedBankCodes = setOf("CMB"),
         notificationListenerEnabled = true,
-        bankAppNotificationEnabled = true
+        bankAppNotificationEnabled = true,
+        wechatNotificationEnabled = true,
+        accessibilityEnabled = true,
+        wechatAccessibilityEnabled = true
     )
-    private val repository = RoomAutoCaptureRepository({ config }, calendar) { ledger }
+    protected val repository = RoomAutoCaptureRepository({ config }, calendar) { ledger }
 
-    private fun page(id: String): RawCaptureSignal {
-        val lines = listOf("支付成功", "7.50元", "商户：测试店", "交易号：$id", "完成")
-        return RawCaptureSignal(
-            CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
-            AlipayResultExtractor.PACKAGE,
-            "",
-            "",
-            clock.millis(),
-            "page-$id",
-            structured = AlipayResultExtractor.extract(lines, calendar.today())
-        )
-    }
+    protected fun page(id: String): RawCaptureSignal =
+        result("a", "支付成功", "7.50元", "商户：测试店", "交易号：$id").copy(stableEventKey = "page-$id")
 
-    private fun fiveSources(): List<RawCaptureSignal> {
+    protected fun fiveSources(): List<RawCaptureSignal> {
         val proxy = RawCaptureSignal(
             CaptureChannel.BANK_SMS,
             "95555",
             "",
-            "支出7.50元，交易对方：支付宝",
+            "支出7.50元，交易对方：财付通",
             clock.millis(),
             "sms"
         )
@@ -1130,17 +1171,17 @@ class AlipayRepositoryTest {
             sourceKey = "cmb.pb",
             stableEventKey = "bank"
         )
-        val alipay = proxy.copy(
+        val wechat = proxy.copy(
             stableEventKey = "notification",
             timestampMillis = clock.millis() + 60000,
-            channel = CaptureChannel.ALIPAY_NOTIFICATION,
-            sourceKey = AlipayResultExtractor.PACKAGE,
-            title = "支付宝",
+            channel = CaptureChannel.WECHAT_NOTIFICATION,
+            sourceKey = "com.tencent.mm",
+            title = "微信支付",
             body = "支付成功7.50元，交易号：TEST01"
         )
         return listOf(
             page("TEST01"),
-            alipay,
+            wechat,
             proxy,
             bankApp,
             proxy.copy(
@@ -1151,20 +1192,40 @@ class AlipayRepositoryTest {
         )
     }
 
-    private fun result(key: String, vararg lines: String, delta: Long = 0) = page("TEST01").copy(
-        stableEventKey = key.repeat(64),
-        timestampMillis = clock.millis() + delta,
-        structured = requireNotNull(
-            AlipayResultExtractor.extract(lines.toList() + "完成", calendar.today())
+    protected fun result(key: String, vararg lines: String, delta: Long = 0): RawCaptureSignal {
+        val (refs, nodes) = lines.partition { "号" in it }
+        val page = requireNotNull(WeChatPageParser().onPage(nodes + "完成", clock.millis() + delta))
+        val capture = requireNotNull(page.structured)
+        // 补全帧的强标识复用通知解析器生成，与银行侧摘要保持一致。
+        val notice = page.copy(
+            channel = CaptureChannel.WECHAT_NOTIFICATION,
+            title = "微信支付",
+            body = "支付成功7.50元，" + refs.joinToString("，"),
+            structured = null
         )
-    )
+        val evidence = requireNotNull(CaptureMessageParser(calendar).parse(notice)).tradeRefs
+        return page.copy(
+            stableEventKey = key.repeat(64),
+            receivedAtMillis = null,
+            structured = capture.copy(tradeRefs = evidence)
+        )
+    }
 
-    private fun unnamed() = result("a", "支付成功", "7.50元")
-    private fun named() = result("a", "支付成功", "7.50元", "商户：测试店", delta = 1000)
+    protected fun unnamed() = result("a", "支付成功", "7.50元")
+    protected fun named() = result("a", "支付成功", "7.50元", "商户：测试店", delta = 1000)
 
+    protected fun namedSources() = fiveSources().map {
+        when (it.channel) {
+            CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> it
+            CaptureChannel.WECHAT_NOTIFICATION -> it.copy(body = "支付成功7.50元，商户：测试店")
+            else -> it.copy(body = "支出7.50元，交易对方：测试店")
+        }
+    }
+}
+
+internal class PaymentPageRepositoryTest : PaymentFixture() {
     @Test
     fun samePageUpgradesTheSavedRowAndRerunsMapping() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         ledger.mapping = CaptureMapping(1, TransactionType.EXPENSE, "测试店", "测试店", "Shop", 2)
         val first = repository.ingest(unnamed()) as AutoCaptureOutcome.Saved
         val updated = repository.ingest(named()) as AutoCaptureOutcome.Saved
@@ -1178,7 +1239,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun samePageCannotResurrectUndoneOrOverwriteEditedPayment() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         val first = repository.ingest(unnamed()) as AutoCaptureOutcome.Saved
         assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(first.captureEventId))
         assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(named()))
@@ -1207,7 +1267,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun editedUnnamedBankTakesPriorityOverMappedPage() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         ledger.mapping = CaptureMapping(1, TransactionType.EXPENSE, "测试店", "测试店", "Shop", 2)
         repository.ingest(named()) as AutoCaptureOutcome.Saved
         val bank = fiveSources()[3].copy(body = "支出7.50元，交易号TRADE-A")
@@ -1221,7 +1280,6 @@ class AlipayRepositoryTest {
     }
 
     private suspend fun verifyUnnamedBankBridge(page: RawCaptureSignal) {
-        config = config.copy(alipayAccessibilityEnabled = true)
         ledger.mapping = CaptureMapping(1, TransactionType.EXPENSE, "测试店", "测试店", "Shop", 2)
         val first = repository.ingest(page) as AutoCaptureOutcome.Saved
         val named = page.structured?.merchantName != null
@@ -1269,7 +1327,6 @@ class AlipayRepositoryTest {
     }
 
     private suspend fun verifyBridge(edited: Set<Long>, undoBank: Boolean, delay: Long = 1000) {
-        config = config.copy(alipayAccessibilityEnabled = true)
         val memory = MemoryLedger()
         val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
         val bank = fiveSources()[3].copy(body = "支出7.50元，交易对方：测试店，交易号TRADE-A")
@@ -1297,7 +1354,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun lateSamePageEvidenceUpgradesOnlyItsOriginalEvenOutsideTheMinute() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         val first = repository.ingest(unnamed()) as AutoCaptureOutcome.Saved
         val second = result("b", "支付成功", "7.50元", delta = 65_000)
         assertTrue(repository.ingest(second) is AutoCaptureOutcome.Saved)
@@ -1311,7 +1367,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun consecutiveReceiptPagesWithoutReferencesAreIndependent() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         for (delta in listOf(1000L, 61_000L)) {
             val memory = MemoryLedger()
             val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
@@ -1327,9 +1382,8 @@ class AlipayRepositoryTest {
 
     @Test
     fun proxyTradeNumberNeverOverwritesPageOrder() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
         val first = result("a", "支付成功", "7.50元", "商户：测试店", "订单号ORDER-A")
-        val bank = fiveSources()[3].copy(body = "支出7.50元，交易对方：支付宝，交易号TRADE-B")
+        val bank = fiveSources()[3].copy(body = "支出7.50元，交易对方：财付通，交易号TRADE-B")
         val other = fiveSources()[1].copy(body = "支付成功7.50元，商户：测试店，订单号ORDER-C")
         assertTrue(repository.ingest(first) is AutoCaptureOutcome.Saved)
         assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(bank))
@@ -1340,8 +1394,7 @@ class AlipayRepositoryTest {
 
     @Test
     fun upgradeRecoveryAndUndoKeepBothOrderAndBankTrade() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
-        val bank = fiveSources()[3].copy(body = "支出7.50元，交易对方：支付宝，交易号TRADE-B")
+        val bank = fiveSources()[3].copy(body = "支出7.50元，交易对方：财付通，交易号TRADE-B")
         val saved = repository.ingest(bank) as AutoCaptureOutcome.Saved
         val first = result("a", "支付成功", "7.50元", "商户：测试店", "订单号ORDER-A")
         ledger.failAfterUpgrade = true
@@ -1365,7 +1418,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun receiptWithMatchingPayerAndOrderMergesAcrossPageAndNotification() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
         val first = result("a", "收款成功", "7.50元", "付款方：测试甲", "订单号ORDER-A")
         val notice = fiveSources()[1].copy(body = "收款到账7.50元，付款方：测试甲，订单号ORDER-A")
         assertTrue(repository.ingest(first) is AutoCaptureOutcome.Saved)
@@ -1375,11 +1427,10 @@ class AlipayRepositoryTest {
 
     @Test
     fun partialRefundsNeedTheirOwnRefundNumber() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
         fun refund(key: String, ref: String) = result(
             key,
             "退款成功",
-            "实际到账7.50元",
+            "7.50元",
             "原交易号TRADE-A",
             ref
         )
@@ -1399,7 +1450,12 @@ class AlipayRepositoryTest {
     @Test
     fun identicalRefundNoticesCannotRelyOnOriginalReferenceOrRepostFingerprint() = runBlocking {
         config = config.copy(alipayNotificationEnabled = true)
-        val notice = fiveSources()[1].copy(body = "退款到账7.50元，原交易号TRADE-A")
+        val notice = fiveSources()[1].copy(
+            channel = CaptureChannel.ALIPAY_NOTIFICATION,
+            sourceKey = ALIPAY_PACKAGE,
+            title = "支付宝",
+            body = "退款到账7.50元，原交易号TRADE-A"
+        )
         for (delta in listOf(0L, 1000L)) {
             val next = notice.copy(timestampMillis = clock.millis() + delta)
             val signal = CaptureCatchUpPolicy.identifyNotification(next, "same-id", false)
@@ -1411,7 +1467,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun currentRefundTradeAndOrderNumbersMergeAcrossPageAndNotice() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
         for (label in listOf("退款交易号", "退款订单号")) {
             val memory = MemoryLedger()
             val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
@@ -1461,30 +1516,432 @@ class AlipayRepositoryTest {
             assertEquals(index, ledger.rows.size)
         }
     }
+}
 
-    private fun namedSources() = fiveSources().map {
-        when (it.channel) {
-            CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> it
-            CaptureChannel.ALIPAY_NOTIFICATION -> it.copy(body = "支付成功7.50元，商户：测试店")
-            else -> it.copy(body = "支出7.50元，交易对方：测试店")
+internal class BillSyncRepositoryTest : PaymentFixture() {
+    @Test
+    fun wechatSixSourcesInEveryOrderCompleteMerchantAndMappingOnce() = runBlocking {
+        for (sources in listOf(fiveSources(), namedSources())) {
+            verifyPermutations(listOf(bill()) + sources)
         }
     }
 
     @Test
-    fun fiveNamedSourcesInEveryOrderMergeOnce() = runBlocking {
-        verifyPermutations(namedSources())
+    fun alipayFiveSourcesInEveryOrderCompleteMerchantAndMappingOnce() = runBlocking {
+        for (sources in listOf(fiveSources(), namedSources())) {
+            verifyPermutations(
+                sources.map {
+                    when (it.channel) {
+                        CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> bill(BillSyncProvider.ALIPAY)
+
+                        CaptureChannel.WECHAT_NOTIFICATION -> it.copy(
+                            channel = CaptureChannel.ALIPAY_NOTIFICATION,
+                            sourceKey = ALIPAY_PACKAGE,
+                            title = "支付宝"
+                        )
+
+                        else -> it.copy(body = it.body.replace("财付通", "支付宝"))
+                    }
+                }
+            )
+        }
+    }
+
+    private fun bill(provider: BillSyncProvider = BillSyncProvider.WECHAT) = page("TEST01").copy(
+        channel = provider.channel,
+        sourceKey = provider.name,
+        stableEventKey = "f".repeat(64),
+        structured = named().structured
+    )
+
+    @Test
+    fun retiredAlipayRejectsNewSignalsAndRecoversAllThreePendingStates() = runBlocking {
+        val retired = CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+        val raw = named().copy(channel = retired, sourceKey = ALIPAY_PACKAGE)
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(raw))
+        val parser = CaptureMessageParser(calendar)
+        val entry = requireNotNull(parser.parse(unnamed())).copy(channel = retired)
+        val now = clock.millis()
+        val pending = entry.pendingRecord(ledger.currentEpoch, now, entry.name, 1)
+        ledger.history.save(pending, entry.fingerprint())
+        ledger.rows[1] = pending.transaction().copy(id = 1)
+        suspend fun resolve() =
+            repository.resolveEditableTransaction(pending.eventId, pending.editToken)
+        assertEquals(1L, resolve())
+        val original = ledger.history.records.getValue(pending.eventId)
+        val named = requireNotNull(parser.parse(named())).copy(channel = retired)
+        val upgrading = original.prepareUpgrade(named, now + 1, named.name, 1)
+        ledger.history.save(upgrading)
+        ledger.rows[1] = upgrading.upgraded().transaction()
+        assertEquals(1L, resolve())
+        val upgraded = ledger.history.records.getValue(pending.eventId)
+        assertEquals(named.name, upgraded.savedName)
+        assertEquals(2, ledger.history.fingerprints.size)
+        ledger.history.save(upgraded.copy(state = CaptureState.PENDING_UNDO))
+        assertEquals(1L, resolve())
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(pending.eventId))
+        assertNull(resolve())
+        assertTrue(ledger.rows.isEmpty())
     }
 
     @Test
-    fun fiveSourcesInEveryOrderCompleteMerchantAndMappingOnce() = runBlocking {
-        verifyPermutations(fiveSources())
+    fun wechatPageChecksBothBoundariesAndRequiresLiveStructuredSignal() = runBlocking {
+        val page = named()
+        config = config.copy(sourceSince = mapOf(page.channel to page.timestampMillis))
+        val stale = page.copy(receivedAtMillis = page.timestampMillis - 1)
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(stale))
+        val cursor = requireNotNull(repository.catchUpCursor())
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(page.copy(catchUp = cursor)))
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(page.copy(structured = null)))
+        ledger.history.progress.replacement = page.timestampMillis + 1
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(page))
+        val fresh = page.copy(receivedAtMillis = page.timestampMillis + 1)
+        assertTrue(repository.ingest(fresh) is AutoCaptureOutcome.Saved)
+    }
+
+    @Test
+    fun onlyFirstDefaultStartUsesBeijingMidnightAndReplacement() = runBlocking {
+        val provider = BillSyncProvider.WECHAT
+        val midnight = Instant.parse("2026-12-18T16:00:00Z").toEpochMilli()
+        assertEquals(midnight, repository.beginBillSync(provider)?.historyStartAt)
+        ledger.history.progress.replacement = midnight + 1
+        assertEquals(midnight + 1, repository.beginBillSync(provider)?.historyStartAt)
+        val month = Instant.parse("2026-11-30T16:00:00Z").toEpochMilli()
+        val session = requireNotNull(repository.beginBillSync(provider, month))
+        assertEquals(month, session.historyStartAt)
+        val state = BillSyncState(provider, ledger.currentEpoch, month, clock.millis(), emptyList())
+        assertTrue(repository.commitBillSyncState(state, session))
+        assertEquals(month, repository.beginBillSync(provider)?.historyStartAt)
+    }
+
+    @Test
+    fun billSyncBindsProviderAndRechecksTheMoving35DayBoundary() = runBlocking {
+        val provider = BillSyncProvider.WECHAT
+        val session = requireNotNull(repository.beginBillSync(provider, 0, deepSync = true))
+        val start = clock.millis() - 35 * 86_400_000L
+        assertEquals(0L, session.historyStartAt)
+        assertTrue(session.deepSync)
+        val oldest = bill().copy(timestampMillis = start)
+        val ignored = AutoCaptureOutcome.Ignored
+        assertEquals(ignored, repository.ingest(oldest))
+        assertEquals(ignored, repository.ingest(bill(BillSyncProvider.ALIPAY)))
+        assertEquals(ignored, repository.ingestBillSync(bill(BillSyncProvider.ALIPAY), session))
+        val shorter = session.copy(historyStartAt = start + 1)
+        assertEquals(ignored, repository.ingestBillSync(oldest, shorter))
+        val later = LedgerCalendar(Clock.offset(clock, java.time.Duration.ofMillis(1)))
+        val delayed = RoomAutoCaptureRepository({ config }, later) { ledger }
+        assertEquals(ignored, delayed.ingestBillSync(oldest, session))
+        ledger.history.progress.replacement = clock.millis()
+        assertTrue(repository.ingestBillSync(oldest, session) is AutoCaptureOutcome.Saved)
+    }
+
+    @Test
+    fun stateRoundTripsByProviderAndCannotCommitAfterRevisionOrEpochChanges() = runBlocking {
+        val provider = BillSyncProvider.WECHAT
+        val start = clock.millis() - 1000
+        val session = requireNotNull(repository.beginBillSync(provider, start))
+        val state = BillSyncState(provider, ledger.currentEpoch, start, clock.millis(), listOf("a"))
+        assertTrue(repository.commitBillSyncState(state, session))
+        assertEquals(state, repository.loadBillSyncState(provider))
+        assertNull(repository.loadBillSyncState(BillSyncProvider.ALIPAY))
+        assertEquals(start, repository.beginBillSync(provider)?.historyStartAt)
+        assertFalse(repository.commitBillSyncState(state.copy(ledgerEpoch = "wrong"), session))
+        config = config.copy(sourceRevision = 1)
+        assertFalse(repository.commitBillSyncState(state, session))
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingestBillSync(bill(), session))
+        val fresh = requireNotNull(repository.beginBillSync(provider))
+        ledger.currentEpoch = "other"
+        assertNull(repository.loadBillSyncState(provider))
+        assertFalse(repository.commitBillSyncState(state, fresh))
+        val unavailable = AutoCaptureOutcome.Failed(AppError.LEDGER_UNAVAILABLE)
+        assertEquals(unavailable, repository.ingestBillSync(bill(), fresh))
+        assertTrue(ledger.rows.isEmpty())
+    }
+
+    @Test
+    fun staleSessionOrEpochChangeAfterPrimaryCommitNeverRetriesTheBatch() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        val unavailable = AutoCaptureOutcome.Failed(AppError.LEDGER_UNAVAILABLE)
+        val stale = RoomAutoCaptureRepository({ config }, calendar) {
+            throw LedgerFault(LedgerProblem.STALE_SESSION)
+        }
+        assertEquals(unavailable, stale.ingestBillSync(bill(), session))
+        ledger.migrateAfterInsert = true
+        assertEquals(unavailable, repository.ingestBillSync(bill(), session))
+        assertEquals(1L, ledger.writes)
+        assertEquals(CaptureState.PENDING_INSERT, ledger.history.records.values.single().state)
+        assertEquals(unavailable, repository.ingestBillSync(bill(), session))
+        assertEquals(1L, ledger.writes)
+    }
+
+    @Test
+    fun persistedDayFortyBaselineStillShortcutsButRejectsOldWrites() = runBlocking {
+        val provider = BillSyncProvider.WECHAT
+        val now = clock.millis()
+        val start = now - 40 * 86_400_000L
+        val page = WeChatBillParser.parse((1..4).map { "合成$it,今天 07:0${5 - it},支出1元" }, now)
+        val old = BillSyncState(provider, ledger.currentEpoch, start, now - 1, page.pageMarkers)
+        ledger.history.bills.write(old)
+        val session = requireNotNull(repository.beginBillSync(provider))
+        assertEquals(start, session.historyStartAt)
+        val patrol = BillSyncPatrol(session, repository.loadBillSyncState(provider), now)
+        val action = patrol.observe(page, atTop = true, atBottom = true)
+        assertEquals(BillSyncPatrol.Action.COMPLETE, action)
+        assertEquals(old, patrol.stateToCommit(0, false))
+        val stale = bill().copy(timestampMillis = now - 36 * 86_400_000L)
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingestBillSync(stale, session))
+    }
+
+    @Test
+    fun cancellationOrConfigChangeAtWriteLockLeavesNoPendingOrCommittedRow() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        ledger.onBillLock = {
+            entered.complete(Unit)
+            release.await()
+        }
+        val job = launch { repository.ingestBillSync(bill(), session) }
+        entered.await()
+        job.cancel()
+        release.complete(Unit)
+        job.cancelAndJoin()
+        ledger.onBillLock = { config = config.copy(sourceRevision = config.sourceRevision + 1) }
+        assertEquals(AutoCaptureOutcome.Ignored, repository.ingestBillSync(bill(), session))
+        assertTrue(ledger.history.records.isEmpty())
+        assertTrue(ledger.rows.isEmpty())
+    }
+
+    @Test
+    fun onlySavedBatchFinishesOnceOnWritingLedgerWithoutReopening() = runBlocking {
+        var active = ledger
+        val repo = RoomAutoCaptureRepository({ config }, calendar) { active }
+        val session = requireNotNull(repo.beginBillSync(BillSyncProvider.WECHAT))
+        repo.finishBillSync(session.expectedEpoch)
+        assertEquals(0, ledger.syncCalls)
+        for (key in listOf("a", "b", "c")) {
+            val signal = bill().copy(stableEventKey = key.repeat(64))
+            assertTrue(repo.ingestBillSync(signal, session) is AutoCaptureOutcome.Saved)
+            assertEquals(0, ledger.syncCalls)
+        }
+        active = MemoryLedger()
+        repeat(2) { repo.finishBillSync(session.expectedEpoch) }
+        assertEquals(1, ledger.syncCalls)
+        assertEquals(0, active.syncCalls)
+    }
+
+    @Test
+    fun individualBillCommitsDoNotSnapshotAndBatchCopyIsEpochBound() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        for (key in listOf("a", "b", "c")) {
+            val signal = bill().copy(stableEventKey = key.repeat(64))
+            assertTrue(repository.ingestBillSync(signal, session) is AutoCaptureOutcome.Saved)
+        }
+        assertEquals(0, ledger.syncCalls)
+        repository.finishBillSync(session.expectedEpoch)
+        assertEquals(1, ledger.syncCalls)
+        repository.finishBillSync("stale")
+        assertEquals(1, ledger.syncCalls)
+    }
+
+    @Test
+    fun disabledWhileOpeningStopsBillWriteAndStateCommit() = runBlocking {
+        val provider = BillSyncProvider.ALIPAY
+        val session = requireNotNull(repository.beginBillSync(provider, clock.millis()))
+        val closing = RoomAutoCaptureRepository({ config }, calendar) {
+            config = config.copy(accessibilityEnabled = false)
+            ledger
+        }
+        assertEquals(AutoCaptureOutcome.Ignored, closing.ingestBillSync(bill(provider), session))
+        assertNull(repository.beginBillSync(provider))
+        val state = BillSyncState(provider, ledger.currentEpoch, clock.millis(), 1, emptyList())
+        assertFalse(repository.commitBillSyncState(state, session))
+        assertTrue(ledger.rows.isEmpty())
+        assertNull(repository.loadBillSyncState(provider))
+    }
+
+    @Test
+    fun sameMinuteBillCrashRecoversOnlyItsOwnRowAndTombstonesOutliveSnapshots() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        val first = bill()
+        val next = first.copy(stableEventKey = "d".repeat(64))
+        val saved = repository.ingestBillSync(first, session) as AutoCaptureOutcome.Saved
+        ledger.failAfterInsert = true
+        assertTrue(repository.ingestBillSync(next, session) is AutoCaptureOutcome.Failed)
+        val restarted = RoomAutoCaptureRepository({ config }, calendar) { ledger }
+        val skipped = AutoCaptureOutcome.DuplicateSkipped
+        assertEquals(skipped, restarted.ingestBillSync(next, session))
+        val now = clock.millis()
+        assertEquals(listOf(now, now + 1), ledger.rows.values.map { it.createdAt })
+        assertEquals(listOf(1L, 2L), ledger.history.records.values.map { it.transactionId })
+        assertEquals(UndoCaptureResult.Undone, restarted.undoCaptured(saved.captureEventId))
+        val keys = ledger.history.bills.keys
+        val epoch = ledger.currentEpoch
+        assertEquals(CaptureState.UNDONE, keys[epoch to requireNotNull(first.stableEventKey)])
+        assertEquals(CaptureState.COMMITTED, keys[epoch to requireNotNull(next.stableEventKey)])
+        ledger.history.records.clear()
+        ledger.history.progress.hashes.clear()
+        assertEquals(skipped, restarted.ingestBillSync(first, session))
+        assertEquals(skipped, restarted.ingestBillSync(next, session))
+        assertEquals(2L, ledger.rows.keys.single())
+        ledger.currentEpoch = "new"
+        val fresh = requireNotNull(restarted.beginBillSync(BillSyncProvider.WECHAT))
+        assertTrue(restarted.ingestBillSync(first, fresh) is AutoCaptureOutcome.Saved)
+    }
+
+    @Test
+    fun defaultMidnightSyncDoesNotConsumeEarlierUndoButHonorsLaterNotice() = runBlocking {
+        val midnight = Instant.parse("2026-12-18T16:00:00Z").toEpochMilli()
+        val rows = listOf("测试店,今天 00:00,支出7.50元", "测试店,昨天 23:59,支出7.50元")
+        val page = WeChatBillParser.parse(rows, clock.millis())
+        for (offset in listOf(-30_000L, -5_001L, -5_000L, 10_000L)) {
+            val memory = MemoryLedger()
+            val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
+            val notice = namedSources()[1].copy(timestampMillis = midnight + offset)
+            val saved = repo.ingest(notice) as AutoCaptureOutcome.Saved
+            assertEquals(UndoCaptureResult.Undone, repo.undoCaptured(saved.captureEventId))
+            val session = requireNotNull(repo.beginBillSync(BillSyncProvider.WECHAT))
+            assertEquals(midnight, session.historyStartAt)
+            val patrol = BillSyncPatrol(session, null, clock.millis())
+            assertEquals(BillSyncPatrol.Action.COMPLETE, patrol.observe(page, atTop = true))
+            val signal = patrol.result().signals.single()
+            assertEquals(midnight, signal.timestampMillis)
+            val outcome = repo.ingestBillSync(signal, session)
+            val undone = memory.history.records.getValue(saved.captureEventId)
+            val consumed = CaptureChannel.WECHAT_BILL_SYNC in undone.candidate.mergedChannels
+            val state = memory.history.bills.keys.values.single()
+            if (offset < -5_000L) {
+                assertTrue(outcome is AutoCaptureOutcome.Saved)
+                assertFalse(consumed)
+                assertEquals(CaptureState.COMMITTED, state)
+                assertEquals("2026-12-19", memory.rows.values.single().transactionDate)
+            } else {
+                assertEquals(AutoCaptureOutcome.DuplicateSkipped, outcome)
+                assertTrue(consumed)
+                assertEquals(CaptureState.UNDONE, state)
+                assertTrue(memory.rows.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun sameMinuteUndoWinsOverNextMinuteCommittedNotice() = runBlocking {
+        val ten = Instant.parse("2026-12-18T02:00:00Z").toEpochMilli()
+        val first = namedSources()[1].copy(timestampMillis = ten + 10_000)
+        val second = first.copy(timestampMillis = ten + 80_000, stableEventKey = "second")
+        val revoked = repository.ingest(first) as AutoCaptureOutcome.Saved
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(revoked.captureEventId))
+        val kept = repository.ingest(second) as AutoCaptureOutcome.Saved
+
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT, 0))
+        val patrol = BillSyncPatrol(session, null, clock.millis())
+        val rows = listOf("测试店,昨天 10:01,支出7.50元", "测试店,昨天 10:00,支出7.50元")
+        val page = WeChatBillParser.parse(rows, clock.millis())
+        patrol.observe(page, atTop = true, atBottom = true)
+        val signals = patrol.result().signals
+        assertEquals(listOf(ten, ten + 60_000), signals.map { it.timestampMillis })
+        val outcomes = signals.map { repository.ingestBillSync(it, session) }
+        assertEquals(setOf(kept.transactionId), ledger.rows.keys)
+        assertEquals(List(2) { AutoCaptureOutcome.DuplicateSkipped }, outcomes)
+        val states = signals.map {
+            ledger.history.bills.keys[ledger.currentEpoch to it.stableEventKey]
+        }
+        assertEquals(listOf(CaptureState.UNDONE, CaptureState.COMMITTED), states)
+    }
+
+    @Test
+    fun midnightPaymentCannotClaimYesterdayUndoneNotice() = runBlocking {
+        val midnight = Instant.parse("2026-12-18T16:00:00Z").toEpochMilli()
+        val notice = namedSources()[1].copy(timestampMillis = midnight - 60_000)
+        val saved = repository.ingest(notice) as AutoCaptureOutcome.Saved
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(saved.captureEventId))
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT, 0))
+        val patrol = BillSyncPatrol(session, null, clock.millis())
+        val rows = listOf("测试店,今天 00:00,支出7.50元", "测试店,昨天 23:59,支出7.50元")
+        val page = WeChatBillParser.parse(rows, clock.millis())
+        val action = patrol.observe(page, atTop = true, atBottom = true)
+        assertEquals(BillSyncPatrol.Action.COMPLETE, action)
+        val signals = patrol.result().signals
+        val outcomes = signals.map { repository.ingestBillSync(it, session) }
+        assertEquals("2026-12-19", ledger.rows.values.single().transactionDate)
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, outcomes.first())
+        assertTrue(outcomes.last() is AutoCaptureOutcome.Saved)
+        val undone = ledger.history.records.getValue(saved.captureEventId)
+        assertTrue(CaptureChannel.WECHAT_BILL_SYNC in undone.candidate.mergedChannels)
+        assertEquals(listOf(midnight - 60_000, midnight), signals.map { it.timestampMillis })
+        val states = signals.map {
+            ledger.history.bills.keys[ledger.currentEpoch to it.stableEventKey]
+        }
+        assertEquals(listOf(CaptureState.UNDONE, CaptureState.COMMITTED), states)
+        for (signal in signals) {
+            val replay = repository.ingestBillSync(signal, session)
+            assertEquals(AutoCaptureOutcome.DuplicateSkipped, replay)
+        }
+        assertEquals(1, ledger.rows.size)
+    }
+
+    @Test
+    fun homogeneousHeadReplaysFourTombstonesAndInsertsOnlyFifthPayment() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        val now = clock.millis()
+        val row = "测试店,今天 07:59,支出7.50元"
+        for (count in 4..5) {
+            val previous = repository.loadBillSyncState(session.provider)
+            val patrol = BillSyncPatrol(session, previous, now)
+            val page = WeChatBillParser.parse(List(count) { row }, now)
+            patrol.observe(page, atTop = true, atBottom = true)
+            val outcomes = patrol.result().signals.map { repository.ingestBillSync(it, session) }
+            assertEquals(count, ledger.rows.size)
+            assertEquals(count, ledger.history.bills.keys.size)
+            val saved = outcomes.count { it is AutoCaptureOutcome.Saved }
+            assertEquals(if (count == 4) 4 else 1, saved)
+            val state = requireNotNull(patrol.stateToCommit(0, false))
+            assertTrue(repository.commitBillSyncState(state, session))
+        }
+    }
+
+    @Test
+    fun undoneNoticeClaimsOneDelayedBillButNotTheNextSequence() = runBlocking {
+        val session = requireNotNull(repository.beginBillSync(BillSyncProvider.WECHAT))
+        val saved = repository.ingest(namedSources()[1]) as AutoCaptureOutcome.Saved
+        assertEquals(UndoCaptureResult.Undone, repository.undoCaptured(saved.captureEventId))
+        val first = bill()
+        val next = first.copy(stableEventKey = "b".repeat(64))
+        assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingestBillSync(first, session))
+        assertEquals(CaptureState.UNDONE, ledger.history.bills.keys.values.single())
+        assertTrue(ledger.rows.isEmpty())
+        assertTrue(repository.ingestBillSync(next, session) is AutoCaptureOutcome.Saved)
+        assertEquals(1, ledger.rows.size)
+    }
+
+    @Test
+    fun billWindowIsSymmetricAndDoesNotWidenRealtimePairing() = runBlocking {
+        val page = named().copy(timestampMillis = clock.millis())
+        val notice = namedSources()[1]
+        for ((other, window) in listOf(bill() to 120_000L, notice to 60_000L)) {
+            for (offset in listOf(window, window + 1)) {
+                val delayed = other.copy(timestampMillis = page.timestampMillis + offset)
+                for (order in listOf(listOf(page, delayed), listOf(delayed, page))) {
+                    val memory = MemoryLedger()
+                    val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
+                    val session = requireNotNull(repo.beginBillSync(BillSyncProvider.WECHAT))
+                    for (signal in order) {
+                        if (signal.channel == session.provider.channel) {
+                            repo.ingestBillSync(signal, session)
+                        } else {
+                            repo.ingest(signal)
+                        }
+                    }
+                    assertEquals(if (offset == window) 1 else 2, memory.rows.size)
+                }
+            }
+        }
     }
 
     private suspend fun verifyPermutations(sources: List<RawCaptureSignal>) {
         config = config.copy(
             bankSmsNotificationEnabled = true,
-            alipayNotificationEnabled = true,
-            alipayAccessibilityEnabled = true
+            alipayNotificationEnabled = true
         )
         suspend fun verify(order: List<RawCaptureSignal>) {
             if (order.size < sources.size) {
@@ -1494,14 +1951,24 @@ class AlipayRepositoryTest {
             val memory = MemoryLedger()
             memory.mapping = CaptureMapping(1, TransactionType.EXPENSE, "测试店", "测试店", "Shop", 2)
             val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
-            for (signal in order) repo.ingest(signal)
+            val provider = requireNotNull(sources.first().channel.billProvider)
+            val session = requireNotNull(repo.beginBillSync(provider, clock.millis()))
+            for (signal in order) {
+                if (signal.channel == provider.channel) {
+                    repo.ingestBillSync(signal, session)
+                } else {
+                    repo.ingest(signal)
+                }
+            }
             val channels = order.map { it.channel }
             assertEquals(channels.toString(), 1, memory.rows.size)
             assertEquals("Shop", memory.rows.values.single().name)
             val candidate = memory.history.records.values.single().candidate
             assertEquals(channels.toSet(), candidate.mergedChannels)
-            assertEquals(sources.first().structured?.tradeRefs, candidate.tradeRefs)
-            assertEquals(AutoCaptureOutcome.DuplicateSkipped, repo.ingest(sources.first()))
+            val refs = sources.flatMap { it.structured?.tradeRefs.orEmpty() }.toSet()
+            assertTrue(candidate.tradeRefs.containsAll(refs))
+            val replay = repo.ingestBillSync(sources.first(), session)
+            assertEquals(AutoCaptureOutcome.DuplicateSkipped, replay)
         }
         verify(emptyList())
     }
@@ -1510,8 +1977,11 @@ class AlipayRepositoryTest {
     fun independentPageRejectsDisabledWrongPackageAndReplayedUndoButKeepsSecondPurchase() =
         runBlocking {
             val first = page("TEST01")
+            config = AutoCaptureConfig(masterEnabled = true)
             assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(first))
-            config = AutoCaptureConfig(masterEnabled = true, alipayAccessibilityEnabled = true)
+            config = config.copy(accessibilityEnabled = true)
+            assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(first))
+            config = config.copy(wechatAccessibilityEnabled = true)
             assertEquals(
                 AutoCaptureOutcome.Ignored,
                 repository.ingest(first.copy(sourceKey = "other"))
@@ -1521,7 +1991,7 @@ class AlipayRepositoryTest {
             val refreshed = first.copy(stableEventKey = "other-page")
             assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(refreshed))
             config =
-                config.copy(notificationListenerEnabled = true, alipayNotificationEnabled = true)
+                config.copy(notificationListenerEnabled = true, wechatNotificationEnabled = true)
             assertEquals(AutoCaptureOutcome.DuplicateSkipped, repository.ingest(fiveSources()[1]))
             assertTrue(ledger.rows.isEmpty())
             assertTrue(repository.ingest(page("TEST02")) is AutoCaptureOutcome.Saved)
@@ -1531,7 +2001,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun unnamedEventKeyDoesNotCollapseConsecutiveEqualMerchantPayments() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true)
         val page = page("TEST01")
         val first = page.copy(
             stableEventKey = null,
@@ -1546,7 +2015,6 @@ class AlipayRepositoryTest {
 
     @Test
     fun recoveredUpgradeRetainsDigestAndRefusesConflictingNamedNotification() = runBlocking {
-        config = config.copy(alipayAccessibilityEnabled = true, alipayNotificationEnabled = true)
         val sources = fiveSources()
         repository.ingest(sources[2])
         ledger.failAfterUpgrade = true

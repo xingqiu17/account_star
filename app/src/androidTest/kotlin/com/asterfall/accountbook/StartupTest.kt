@@ -9,9 +9,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.asterfall.accountbook.feature.capture.AlipayAccessibilityService
 import com.asterfall.accountbook.feature.capture.BankSmsReceiver
+import com.asterfall.accountbook.feature.capture.BillAccessibilityService
 import com.asterfall.accountbook.feature.capture.BillNotificationListenerService
+import com.asterfall.accountbook.feature.capture.BillSyncStopReceiver
 import com.asterfall.accountbook.feature.capture.CaptureBootReceiver
 import com.asterfall.accountbook.feature.capture.CaptureStatusChecker
 import com.asterfall.accountbook.feature.capture.CaptureUndoReceiver
@@ -53,12 +54,13 @@ class StartupTest {
         assertEquals(Manifest.permission.BROADCAST_SMS, sms.permission)
         assertFalse(receivers.single { it.name == CaptureUndoReceiver::class.java.name }.exported)
         val services = info.services.orEmpty()
-        val alipay = services.single {
+        assertFalse(receivers.single { it.name == BillSyncStopReceiver::class.java.name }.exported)
+        val bill = services.single {
             it.permission ==
                 Manifest.permission.BIND_ACCESSIBILITY_SERVICE
         }
-        assertEquals(AlipayAccessibilityService::class.java.name, alipay.name)
-        assertFalse(alipay.exported)
+        assertEquals(BillAccessibilityService::class.java.name, bill.name)
+        assertFalse(bill.exported)
         val listener = services.single {
             it.name == BillNotificationListenerService::class.java.name
         }

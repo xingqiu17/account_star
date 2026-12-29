@@ -6,7 +6,7 @@ import java.time.LocalDate
 enum class CaptureSourceRole { PAYMENT_APP, BANK }
 enum class ProxyTarget { NONE, WECHAT, ALIPAY, GENERIC }
 
-enum class CaptureSourceTransport { NOTIFICATION, DIRECT_SMS, ACCESSIBILITY }
+enum class CaptureSourceTransport { NOTIFICATION, DIRECT_SMS, ACCESSIBILITY, BILL_SYNC }
 
 enum class CaptureChannel(
     val role: CaptureSourceRole,
@@ -18,10 +18,27 @@ enum class CaptureChannel(
     BANK_APP_NOTIFICATION(CaptureSourceRole.BANK),
     BANK_SMS(CaptureSourceRole.BANK, transport = CaptureSourceTransport.DIRECT_SMS),
     BANK_SMS_NOTIFICATION(CaptureSourceRole.BANK),
+
+    // 只用于读取历史凭据，不再接收新信号。
     ALIPAY_ACCESSIBILITY_V2(
         CaptureSourceRole.PAYMENT_APP,
         ProxyTarget.ALIPAY,
         CaptureSourceTransport.ACCESSIBILITY
+    ),
+    WECHAT_ACCESSIBILITY_PAGE(
+        CaptureSourceRole.PAYMENT_APP,
+        ProxyTarget.WECHAT,
+        CaptureSourceTransport.ACCESSIBILITY
+    ),
+    WECHAT_BILL_SYNC(
+        CaptureSourceRole.PAYMENT_APP,
+        ProxyTarget.WECHAT,
+        CaptureSourceTransport.BILL_SYNC
+    ),
+    ALIPAY_BILL_SYNC(
+        CaptureSourceRole.PAYMENT_APP,
+        ProxyTarget.ALIPAY,
+        CaptureSourceTransport.BILL_SYNC
     )
 }
 
@@ -40,8 +57,14 @@ data class AutoCaptureConfig(
     val sourceRevision: Long = 0,
     val sourceSince: Map<CaptureChannel, Long> = emptyMap(),
     val smsToggleGen: Long = 0,
-    val alipayAccessibilityEnabled: Boolean = false
+    val accessibilityEnabled: Boolean = false,
+    val wechatAccessibilityEnabled: Boolean = false
 ) {
+    val billSyncEnabled get() = masterEnabled && accessibilityEnabled
+    val wechatPageEnabled get() = billSyncEnabled && wechatAccessibilityEnabled
+    fun authorized(revision: Long?) =
+        billSyncEnabled && (revision == null || sourceRevision == revision)
+
     val hasSmsSource get() = bankSmsEnabled || bankSmsNotificationEnabled
     val shouldKeepAlive get() = masterEnabled && notificationListenerEnabled && keepAliveEnabled
 }

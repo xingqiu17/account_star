@@ -27,6 +27,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+// 仅复用同一笔两阶段提交已持有的门锁，其他写入照常排队。
+private suspend inline fun <T> Mutex.withSessionLock(owner: Any?, action: () -> T): T =
+    if (owner != null && holdsLock(owner)) action() else withLock(owner, action)
+
 // 每次重新打开都生成不同的会话对象，不能仅按持久库 ID 接受旧命令。
 internal class LedgerSession(
     val id: String,
@@ -37,6 +41,7 @@ internal class LedgerSession(
     val categoryIds = RecordIds("categories")
     val mappingIds = RecordIds("capture_mappings")
     val replacement = MutableStateFlow<RoomHandle?>(null)
+    val handle = RoomHandle(this)
     val connection get() = database.openHelper.readableDatabase
 }
 
@@ -78,19 +83,22 @@ class LedgerSessionManager internal constructor(
     internal fun current(session: LedgerSession) =
         active === session && session.guard.invalidation.value == null
 
-    internal suspend fun <T> exclusive(session: LedgerSession, block: suspend () -> T): T =
-        withContext(Dispatchers.IO) {
-            gate.withLock {
-                val current = liveLocked()
-                session.guard.checkActive()
-                if (current !== session) throw LedgerFault(LedgerProblem.STALE_SESSION)
-                if (store.inspect() != OpenPlan.Existing(session.id, pending = false)) {
-                    throw LedgerFault(LedgerProblem.MISMATCH)
-                }
-                verifyIdentity(session.connection, session.id)
-                block()
+    internal suspend fun <T> exclusive(
+        session: LedgerSession,
+        owner: Any? = null,
+        block: suspend () -> T
+    ): T = withContext(Dispatchers.IO) {
+        gate.withSessionLock(owner) {
+            val current = liveLocked()
+            session.guard.checkActive()
+            if (current !== session) throw LedgerFault(LedgerProblem.STALE_SESSION)
+            if (store.inspect() != OpenPlan.Existing(session.id, pending = false)) {
+                throw LedgerFault(LedgerProblem.MISMATCH)
             }
+            verifyIdentity(session.connection, session.id)
+            block()
         }
+    }
 
     // 仅在 exclusive 内调用。预开独立连接，避免提交后开库失败或旧句柄撤销新连接。
     internal suspend fun replaceLocked(
@@ -111,7 +119,7 @@ class LedgerSessionManager internal constructor(
                 }
                 onCommitted()
                 active = next
-                session.replacement.value = RoomHandle(next)
+                session.replacement.value = next.handle
             }
         } finally {
             val retired = if (active === next) session else next
@@ -193,9 +201,11 @@ class LedgerSessionManager internal constructor(
 
     internal suspend fun <T> write(
         session: LedgerSession,
+        notifyChanged: Boolean = true,
+        owner: Any? = null,
         operation: (SupportSQLiteDatabase) -> T
     ): T = withContext(Dispatchers.IO) {
-        gate.withLock {
+        gate.withSessionLock(owner) {
             val current = liveLocked()
             session.guard.checkActive()
             if (current !== session) throw LedgerFault(LedgerProblem.STALE_SESSION)
@@ -211,7 +221,7 @@ class LedgerSessionManager internal constructor(
                     session.guard.checkActive()
                     result to db.versionInfo().revision
                 }
-                if (after != before) changed(session.id, after)
+                if (notifyChanged && after != before) changed(session.id, after)
                 value
             } catch (failure: SQLiteDatabaseCorruptException) {
                 session.guard.corruption(failure)

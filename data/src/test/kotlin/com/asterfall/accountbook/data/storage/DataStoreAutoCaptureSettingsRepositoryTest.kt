@@ -5,10 +5,15 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.PreferencesSerializer
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import com.asterfall.accountbook.data.database.MemoryLedger
+import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
+import com.asterfall.accountbook.domain.model.BillSyncProvider
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import java.io.File
+import java.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +81,8 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             setNotificationListenerEnabled(true)
             setWechatNotificationEnabled(true)
             setAlipayNotificationEnabled(true)
-            setAlipayAccessibilityEnabled(true)
+            setAccessibilityEnabled(true)
+            setWechatAccessibilityEnabled(true)
             setBankAppNotificationEnabled(true)
             setBankSmsNotificationEnabled(true)
             setMasterEnabled(true)
@@ -93,7 +99,8 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             val next = cursor.configured(strictConfig(), Long.MAX_VALUE)
             assertEquals(3L, next.smsToggleGen)
             assertEquals(-1L, next.lastSmsId)
-            assertEquals(CaptureChannel.entries.toSet(), next.since.keys)
+            assertEquals(strictConfig().sourceSince.keys, next.since.keys)
+            assertEquals(6, next.since.size)
             assertEquals(true, next.since.values.all { it in start..System.currentTimeMillis() })
             setWechatNotificationEnabled(false)
             assertEquals(3L, strictConfig().smsToggleGen)
@@ -125,6 +132,25 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             assertEquals(true, initial.sourceSince.getValue(CaptureChannel.BANK_SMS) > 0)
         }
         settings { assertEquals(initial, strictConfig()) }
+    }
+
+    @Test
+    fun observedSettingsAuthorizeRealBillSessionUntilNextSourceChange() = runBlocking {
+        persisted {
+            setMasterEnabled(true)
+            setAccessibilityEnabled(true)
+            val ledger = MemoryLedger()
+            val repo =
+                RoomAutoCaptureRepository(::strictConfig, LedgerCalendar(Clock.systemUTC())) {
+                    ledger
+                }
+            val session = requireNotNull(repo.beginBillSync(BillSyncProvider.WECHAT))
+            assertEquals(2L, session.expectedConfigRevision)
+            assertEquals(true, observeConfig().first().authorized(session.expectedConfigRevision))
+            setWechatAccessibilityEnabled(true)
+            assertEquals(false, observeConfig().first().authorized(session.expectedConfigRevision))
+            assertEquals(strictConfig().sourceRevision, observeConfig().first().sourceRevision)
+        }
     }
 
     @Test
@@ -160,20 +186,32 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
                 it[booleanPreferencesKey("accessibility")] = true
                 it[booleanPreferencesKey("wechat_accessibility")] = true
                 it[booleanPreferencesKey("alipay_accessibility")] = true
+                it[booleanPreferencesKey("alipay_a11y_v2_enabled")] = true
             }
         } finally {
             job.cancelAndJoin()
         }
-        settings { assertEquals(AutoCaptureConfig(masterEnabled = true), currentConfig()) }
+        settings {
+            assertEquals(AutoCaptureConfig(masterEnabled = true), strictConfig())
+        }
+        persisted {
+            setAccessibilityEnabled(true)
+            assertEquals(false, strictConfig().wechatPageEnabled)
+        }
     }
 
     @Test
     fun accessibilityHasItsOwnBoundaryAndSurvivesMasterPauseWithoutListener() = runBlocking {
-        val channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+        val channel = CaptureChannel.WECHAT_ACCESSIBILITY_PAGE
         persisted {
             setMasterEnabled(true)
-            setAlipayAccessibilityEnabled(true)
+            setWechatAccessibilityEnabled(true)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
+            assertEquals(2L, strictConfig().sourceRevision)
+            setAccessibilityEnabled(true)
             val start = strictConfig()
+            assertEquals(3L, start.sourceRevision)
+            assertEquals(true, start.sourceSince.getValue(channel) > 0)
             assertEquals(setOf(channel), start.sourceSince.keys)
             setNotificationListenerEnabled(true)
             setNotificationListenerEnabled(false)
@@ -182,10 +220,18 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             assertEquals(true, strictConfig().sourceSince.isEmpty())
         }
         persisted {
-            assertEquals(true, currentConfig().alipayAccessibilityEnabled)
+            assertEquals(true, currentConfig().wechatAccessibilityEnabled)
             setMasterEnabled(true)
             assertEquals(setOf(channel), strictConfig().sourceSince.keys)
-            setAlipayAccessibilityEnabled(false)
+            setAccessibilityEnabled(false)
+            assertEquals(8L, strictConfig().sourceRevision)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
+            val before = System.currentTimeMillis()
+            setAccessibilityEnabled(true)
+            assertEquals(true, strictConfig().sourceSince.getValue(channel) >= before)
+            setWechatAccessibilityEnabled(false)
+            setWechatAccessibilityEnabled(false)
+            assertEquals(10L, strictConfig().sourceRevision)
             assertEquals(true, strictConfig().sourceSince.isEmpty())
         }
     }
@@ -208,7 +254,10 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
             setBankSmsNotificationEnabled(true)
         }
         settings {
-            assertEquals(AutoCaptureConfig(bankSmsNotificationEnabled = true), currentConfig())
+            assertEquals(
+                AutoCaptureConfig(bankSmsNotificationEnabled = true, sourceRevision = 1),
+                currentConfig()
+            )
             assertEquals(true, currentConfig().hasSmsSource)
             assertEquals(true, AutoCaptureConfig(bankSmsEnabled = true).hasSmsSource)
         }
@@ -218,7 +267,10 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
     fun masterDoesNotImplicitlyEnableAnyChannel() = runBlocking {
         settings {
             setMasterEnabled(true)
-            assertEquals(AutoCaptureConfig(masterEnabled = true), currentConfig())
+            assertEquals(
+                AutoCaptureConfig(masterEnabled = true, sourceRevision = 1),
+                currentConfig()
+            )
         }
     }
 

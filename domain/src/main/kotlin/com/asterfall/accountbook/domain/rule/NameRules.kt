@@ -16,6 +16,11 @@ object NameRules {
         return (entry(name) as? AppResult.Success)?.data
     }
 
+    private val refundWords = Regex("(?:已)?(?:部分|全额)?(?:退款|退回|退还)(?:成功|到账)?")
+
+    internal fun refundMerchant(raw: String): String =
+        raw.replace(refundWords, "").trim { it.isWhitespace() || it in "-—:：()（）" }
+
     fun category(raw: String): AppResult<String> = validate(raw, CATEGORY_LIMIT)
 
     fun searchKeyword(raw: String): AppResult<String> {

@@ -1,1 +1,1 @@
-# Add application-specific R8 rules here when needed.
+-keep class com.asterfall.accountbook.feature.capture.BillAccessibilityService { *; }

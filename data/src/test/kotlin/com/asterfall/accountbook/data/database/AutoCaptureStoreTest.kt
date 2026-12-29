@@ -1,10 +1,15 @@
 package com.asterfall.accountbook.data.database
 
+import com.asterfall.accountbook.domain.model.BillSyncProvider
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.ParsedCapture
+import com.asterfall.accountbook.domain.model.ProxyTarget
 import com.asterfall.accountbook.domain.model.TradeRefDigest
 import com.asterfall.accountbook.domain.model.TradeRefKind
+import com.asterfall.accountbook.domain.model.TransactionType
 import java.sql.DriverManager
 import java.sql.Statement
+import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -49,7 +54,7 @@ class AutoCaptureStoreTest {
     }
 
     @Test
-    fun v5ThroughV7PreservesPendingRowsAndWatermarkWithExactlyOneNewSource() {
+    fun v5ThroughV8PreservesPendingRowsAndWatermark() {
         DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
             db.createStatement().use { sql ->
                 sql.createSnapshotTables()
@@ -59,13 +64,15 @@ class AutoCaptureStoreTest {
                 val original = sql.columns("capture_watermark")
                 assertEquals(5, original.count { it.endsWith("_since") })
                 sql.execute("INSERT INTO capture_watermark VALUES(1,'epoch',8,42,3,1,2,3,4,5)")
-                CaptureStoreV7.migrateFromV6 { sql.execute(it) }
-                assertEquals(original + "alipay_a11y_v2_since", sql.columns("capture_watermark"))
+                CaptureSchema.upgradeFromV4(6) { sql.execute(it) }
+                val expected = original + listOf("alipay_a11y_v2_since", "wechat_a11y_since")
+                assertEquals(expected, sql.columns("capture_watermark"))
                 sql.executeQuery("SELECT * FROM capture_watermark").use {
                     assertTrue(it.next())
                     assertEquals(42L, it.getLong("last_sms_id"))
                     assertEquals(5L, it.getLong("bank_sms_notif_since"))
                     assertEquals(0L, it.getLong("alipay_a11y_v2_since"))
+                    assertEquals(0L, it.getLong("wechat_a11y_since"))
                 }
                 sql.executeQuery("SELECT * FROM capture_records").use {
                     assertTrue(it.next())
@@ -84,7 +91,131 @@ class AutoCaptureStoreTest {
     val temp = TemporaryFolder()
 
     @Test
-    fun v7ReopensMultipleSnapshotAndPendingReferencesAndLegacySingleValues() {
+    fun v7UpgradeKeepsEveryRetiredSnapshotTokenAndFingerprint() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            db.createStatement().use { sql ->
+                CaptureSchema.createV7 { sql.execute(it) }
+                for (state in CaptureState.entries) {
+                    sql.execute(
+                        """INSERT INTO capture_records(event_id,ledger_epoch,channel,state,
+                            created_at,edit_token,upgrade_channel,upgrade_event_key,saved_name)
+                            VALUES('$state','A','ALIPAY_ACCESSIBILITY_V2','$state',1,'token',
+                            'ALIPAY_ACCESSIBILITY_V2','key','saved')"""
+                    )
+                    sql.execute("INSERT INTO capture_fingerprints VALUES('fp','$state',1)")
+                }
+                CaptureSchema.upgradeFromV4(7) {
+                    assertFalse(it.contains("DELETE", ignoreCase = true))
+                    sql.execute(it)
+                }
+                val rows = sql.executeQuery(
+                    """SELECT * FROM capture_records JOIN capture_fingerprints USING(event_id)
+                        WHERE channel='ALIPAY_ACCESSIBILITY_V2' AND edit_token='token'
+                        AND upgrade_channel=channel AND upgrade_event_key='key'
+                        AND saved_name='saved' AND fingerprint='fp'"""
+                )
+                val states = rows.use { buildSet { while (it.next()) add(it.getString("state")) } }
+                assertEquals(CaptureState.entries.map { it.name }.toSet(), states)
+            }
+        }
+    }
+
+    @Test
+    fun mixedSnapshotWritesOnlyBillKeyAndPersistsUndoAcrossReopen() {
+        val url = "jdbc:sqlite:${temp.newFile().absolutePath}"
+        val notice = ParsedCapture(
+            TransactionType.EXPENSE, 100, LocalDate.of(2026, 1, 1), "Shop", "shop", true,
+            false, ProxyTarget.NONE, CaptureChannel.WECHAT_NOTIFICATION, null, "fp", 100,
+            "a".repeat(64)
+        )
+        val key = "b".repeat(64)
+        val provider = BillSyncProvider.WECHAT
+        val bill = notice.copy(channel = provider.channel, stableEventKey = key)
+        val consumed = Consumption(key, null, 101, billProvider = provider)
+        val pending = notice.pendingRecord("A", 100, notice.name, 1)
+        val mixed = pending.committed().merged(bill)
+        DriverManager.getConnection(url).use { db ->
+            val sql = db.createStatement()
+            CaptureSchema.create { sql.execute(it) }
+            fun execute(statement: String, args: Array<Any>) {
+                db.prepareStatement(statement).use { query ->
+                    args.forEachIndexed { i, arg -> query.setObject(i + 1, arg) }
+                    query.executeUpdate()
+                }
+            }
+            pending.saveBillKeys(consumed, ::execute)
+            assertFalse(sql.executeQuery("SELECT * FROM bill_sync_tombstones").next())
+            mixed.saveBillKeys(consumed, ::execute)
+            sql.executeQuery("SELECT * FROM bill_sync_tombstones").use {
+                assertTrue(it.next())
+                assertEquals(key, it.getString("event_key"))
+                assertEquals("COMMITTED", it.getString("state"))
+                assertFalse(it.next())
+            }
+            mixed.copy(state = CaptureState.UNDONE).saveBillKeys(null, ::execute)
+        }
+        DriverManager.getConnection(url).use { db ->
+            db.createStatement().executeQuery("SELECT * FROM bill_sync_tombstones").use {
+                assertTrue(it.next())
+                assertEquals(key, it.getString("event_key"))
+                assertEquals("UNDONE", it.getString("state"))
+                assertEquals("WECHAT", it.getString("provider"))
+                assertEquals(101L, it.getLong("created_at"))
+                assertFalse(it.next())
+            }
+        }
+    }
+
+    @Test
+    fun freshV8RetainsMixedBillsFor45DaysAndTombstonesUntilReplacement() {
+        val day = 86_400_000L
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            val sql = db.createStatement()
+            CaptureSchema.create { sql.execute(it) }
+            assertTrue("wechat_a11y_since" in sql.columns("capture_watermark"))
+            sql.execute("INSERT INTO bill_sync_state VALUES('WECHAT','A',1,2,'head')")
+            sql.execute("INSERT INTO bill_sync_tombstones VALUES('one','A','WECHAT','UNDONE',0)")
+            sql.execute("INSERT INTO bill_sync_tombstones VALUES('two','A','ALIPAY','COMMITTED',0)")
+            fun insert(id: String, channel: String, merged: String, created: Long) {
+                sql.execute(
+                    """INSERT INTO capture_records(event_id,ledger_epoch,channel,state,created_at,
+                        captured_at,merged_channels,edit_token) VALUES('$id','A','$channel',
+                        'COMMITTED',$created,0,'$merged','token')"""
+                )
+            }
+            insert("sync", "ALIPAY_BILL_SYNC", "", day)
+            insert("mixed", "BANK_SMS", "BANK_SMS,WECHAT_BILL_SYNC", 0)
+            insert("live", "BANK_SMS", "BANK_SMS", 0)
+            fun prune(epoch: String, now: Long): Set<String> {
+                CaptureStoreV6.prune(epoch, now) { table, where, args ->
+                    db.prepareStatement("DELETE FROM $table WHERE $where").use { query ->
+                        args.forEachIndexed { i, value -> query.setString(i + 1, value) }
+                        query.executeUpdate()
+                    }
+                }
+                return sql.executeQuery("SELECT event_id FROM capture_records").use {
+                    buildSet { while (it.next()) add(it.getString(1)) }
+                }
+            }
+            assertEquals(3, prune("A", 7 * day).size)
+            assertEquals(setOf("sync", "mixed"), prune("A", 7 * day + 1))
+            assertEquals(setOf("sync", "mixed"), prune("A", 45 * day))
+            assertEquals(setOf("sync"), prune("A", 45 * day + 1))
+            assertTrue(prune("A", 365 * day).isEmpty())
+            fun count(table: String) = sql.executeQuery("SELECT count(*) FROM $table").use {
+                check(it.next())
+                it.getInt(1)
+            }
+            assertEquals(2, count("bill_sync_tombstones"))
+            assertEquals(1, count("bill_sync_state"))
+            prune("B", 365 * day)
+            assertEquals(0, count("bill_sync_tombstones"))
+            assertEquals(0, count("bill_sync_state"))
+        }
+    }
+
+    @Test
+    fun v6ThroughV8ReopensMultipleSnapshotAndPendingReferencesAndLegacySingleValues() {
         val url = "jdbc:sqlite:${temp.newFile().absolutePath}"
         val order = TradeRefDigest(TradeRefKind.ORDER_NO, "a".repeat(64))
         val bank = TradeRefDigest(TradeRefKind.TRADE_NO, "b".repeat(64))
@@ -107,6 +238,7 @@ class AutoCaptureStoreTest {
         }
         DriverManager.getConnection(url).use { db ->
             db.createStatement().use { sql ->
+                CaptureStoreV8.migrateFromV7 { sql.execute(it) }
                 sql.executeQuery("SELECT * FROM capture_records").use { row ->
                     assertTrue(row.next())
                     fun read(prefix: String) = StoredTradeRefs.decode(
@@ -128,12 +260,19 @@ class AutoCaptureStoreTest {
         val advance = mutableListOf<String>()
         CaptureStoreV6.clear { clear += it }
         CaptureStoreV6.advance { advance += it }
-        for (table in listOf("capture_records", "capture_seen", "capture_watermark")) {
+        val tables = listOf(
+            "capture_records",
+            "capture_seen",
+            "capture_watermark",
+            "capture_sms_claims",
+            "bill_sync_state",
+            "bill_sync_tombstones"
+        )
+        for (table in tables) {
             assertTrue("DELETE FROM $table" in clear)
             assertTrue("UPDATE $table SET ledger_epoch=? WHERE ledger_epoch=?" in advance)
         }
-        assertTrue("DELETE FROM capture_sms_claims" in clear)
-        assertEquals(4, advance.size)
+        assertEquals(6, advance.size)
         assertEquals("UPDATE capture_meta SET pending_clear=0 WHERE id=1", clear.last())
     }
 
@@ -181,9 +320,14 @@ class AutoCaptureStoreTest {
     }
 
     @Test
-    fun fingerprintAndCandidateWindowsIncludeBothMinuteBoundaries() {
+    fun wideCandidateQueryKeepsRealtimeFingerprintsAtOneMinute() {
         val at = 100000L
-        assertEquals(40000L..160000L, captureWindow(at))
+        assertEquals(-20000L..220000L, captureWindow(at))
+        for (channel in listOf(CaptureChannel.WECHAT_BILL_SYNC, CaptureChannel.ALIPAY_BILL_SYNC)) {
+            assertTrue(fingerprintActive(0, 120_000, channel = channel))
+            assertTrue(fingerprintActive(120_000, 0, channel = channel))
+            assertFalse(fingerprintActive(0, 120_001, channel = channel))
+        }
         for (time in listOf(40000L, at, 160000L)) {
             assertTrue(fingerprintActive(time, at))
         }

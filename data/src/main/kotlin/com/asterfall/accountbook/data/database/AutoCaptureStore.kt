@@ -15,28 +15,35 @@ import com.asterfall.accountbook.domain.model.TradeRefDigest
 import com.asterfall.accountbook.domain.model.TradeRefKind
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
-import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy.WINDOW_MILLIS
+import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 private val retentionMillis = TimeUnit.DAYS.toMillis(7)
+private val billRetentionMillis = TimeUnit.DAYS.toMillis(45)
+private val maxWindow = CaptureDedupPolicy.windowMillis(
+    CaptureChannel.WECHAT_BILL_SYNC,
+    CaptureChannel.ALIPAY_BILL_SYNC
+)
 
 internal fun captureCutoff(now: Long) = now - retentionMillis
 
-internal fun captureWindow(at: Long) = (at - WINDOW_MILLIS)..(at + WINDOW_MILLIS)
+internal fun captureWindow(at: Long, radius: Long = maxWindow) = (at - radius)..(at + radius)
 
 internal fun fingerprintActive(
     stored: Long,
     at: Long,
     undoneEventAt: Long? = null,
-    sameEvent: Boolean = false
+    sameEvent: Boolean = false,
+    channel: CaptureChannel = CaptureChannel.WECHAT_NOTIFICATION
 ): Boolean {
-    val window = captureWindow(at)
+    val radius = CaptureDedupPolicy.windowMillis(channel, channel)
+    val window = captureWindow(at, radius)
     if (stored !in window) return false
     // 跨源补全可能恰在第 60 秒。超出原窗口只认同一事件键且投递本身在原窗口内的刷新。
     return undoneEventAt == null || undoneEventAt in window ||
-        (sameEvent && stored in captureWindow(undoneEventAt))
+        (sameEvent && stored in captureWindow(undoneEventAt, radius))
 }
 
 internal interface CaptureProgress {
@@ -51,6 +58,7 @@ internal interface CaptureProgress {
 }
 
 internal interface CaptureHistory {
+    val bills: BillSyncStorage
     val progress: CaptureProgress
     fun prune(epoch: String, now: Long)
     fun pending(epoch: String): List<CaptureRecord>
@@ -77,7 +85,7 @@ internal interface CaptureHistory {
 
 private const val V6 = 6
 private const val V7 = 7
-private const val STORE_VERSION = V7
+private const val STORE_VERSION = 8
 private const val SENDER_VERSION = 5
 private val v6SinceColumns = mapOf(
     CaptureChannel.BANK_SMS to "sms_since",
@@ -88,7 +96,10 @@ private val v6SinceColumns = mapOf(
 )
 
 private const val A11Y_SINCE = "alipay_a11y_v2_since"
-private val sinceColumns = v6SinceColumns + (CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to A11Y_SINCE)
+private val sinceColumns = v6SinceColumns + mapOf(
+    CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to A11Y_SINCE,
+    CaptureChannel.WECHAT_ACCESSIBILITY_PAGE to CaptureStoreV8.WECHAT_SINCE
+)
 
 internal object CaptureStoreV7 {
     fun migrateFromV6(execute: (String) -> Unit) {
@@ -118,7 +129,9 @@ internal object CaptureStoreV6 {
         "capture_records",
         "capture_seen",
         "capture_watermark",
-        "capture_sms_claims"
+        "capture_sms_claims",
+        "bill_sync_state",
+        "bill_sync_tombstones"
     )
 
     const val SETTLE = """UPDATE capture_sms_claims SET paired=1 WHERE ledger_epoch=?
@@ -141,10 +154,21 @@ internal object CaptureStoreV6 {
 
     fun prune(epoch: String, now: Long, delete: (String, String, Array<String>) -> Unit) {
         val stale = "ledger_epoch<>? OR (SELECT pending_clear FROM capture_meta WHERE id=1)=1"
-        val expired = "$stale OR (captured_at<? AND state IN ('COMMITTED','UNDONE'))"
-        delete("capture_records", expired, arrayOf(epoch, captureCutoff(now).toString()))
+        val expired = """$stale OR (state IN ('COMMITTED','UNDONE') AND captured_at<? AND
+            CASE WHEN channel IN ('WECHAT_BILL_SYNC','ALIPAY_BILL_SYNC')
+                OR instr(',' || merged_channels || ',', ',WECHAT_BILL_SYNC,')>0
+                OR instr(',' || merged_channels || ',', ',ALIPAY_BILL_SYNC,')>0
+            THEN max(captured_at,created_at)<CAST(? AS INTEGER) ELSE 1 END)"""
+        val cutoffs = arrayOf(
+            epoch,
+            captureCutoff(now).toString(),
+            (now - billRetentionMillis).toString()
+        )
+        delete("capture_records", expired, cutoffs)
         delete("capture_fingerprints", ORPHAN, emptyArray())
         delete("capture_watermark", stale, arrayOf(epoch))
+        delete("bill_sync_state", stale, arrayOf(epoch))
+        delete("bill_sync_tombstones", stale, arrayOf(epoch))
         val args = arrayOf(epoch, (now - CaptureCatchUpPolicy.SEEN_RETENTION_MILLIS).toString())
         delete("capture_seen", "$stale OR seen_at<?", args)
         delete("capture_sms_claims", "$stale OR created_at<?", args)
@@ -195,15 +219,21 @@ private const val ORPHAN = "event_id NOT IN (SELECT event_id FROM capture_record
 private const val META = "CREATE TABLE capture_meta(id INTEGER PRIMARY KEY CHECK(id=1)," +
     "pending_clear INTEGER NOT NULL DEFAULT 0)"
 
-internal class AutoCaptureStore(context: Context, internal val file: File) :
-    SQLiteOpenHelper(context, file.absolutePath, null, STORE_VERSION),
-    CaptureHistory {
-    override val progress: CaptureProgress = SqlCaptureProgress(this)
+internal object CaptureSchema {
+    fun create(execute: (String) -> Unit) {
+        createV7(execute)
+        CaptureStoreV8.migrateFromV7(execute)
+    }
 
-    internal val transitions = CaptureTransitions(requireNotNull(file.parentFile))
+    fun upgradeFromV4(oldVersion: Int, execute: (String) -> Unit) {
+        if (oldVersion < SENDER_VERSION) CaptureStoreV5.migrateFromV4(execute)
+        if (oldVersion < V6) CaptureStoreV6.migrateFromV5(execute)
+        if (oldVersion < V7) CaptureStoreV7.migrateFromV6(execute)
+        if (oldVersion < STORE_VERSION) CaptureStoreV8.migrateFromV7(execute)
+    }
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
+    fun createV7(execute: (String) -> Unit) {
+        execute(
             """CREATE TABLE capture_records(
                 event_id TEXT PRIMARY KEY,ledger_epoch TEXT NOT NULL,transaction_id INTEGER,channel TEXT,
                 bank_code TEXT,type TEXT,amount_fen INTEGER,transaction_date TEXT,saved_name TEXT,
@@ -214,16 +244,33 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
                 state TEXT NOT NULL,created_at INTEGER NOT NULL,
                 ${CaptureStoreV5.columns.joinToString()})"""
         )
-        db.execSQL(
+        execute(
             """CREATE TABLE capture_fingerprints(fingerprint TEXT NOT NULL,event_id TEXT NOT NULL,
                 captured_at INTEGER NOT NULL,PRIMARY KEY(fingerprint,event_id))"""
         )
-        db.execSQL("CREATE INDEX capture_time ON capture_records(captured_at)")
-        db.execSQL(META)
-        db.execSQL("INSERT INTO capture_meta(id) VALUES(1)")
-        CaptureStoreV6.migrateFromV5(db::execSQL)
-        CaptureStoreV7.migrateFromV6(db::execSQL)
+        execute("CREATE INDEX capture_time ON capture_records(captured_at)")
+        execute(META)
+        execute("INSERT INTO capture_meta(id) VALUES(1)")
+        CaptureStoreV6.migrateFromV5(execute)
+        CaptureStoreV7.migrateFromV6(execute)
     }
+}
+
+internal class AutoCaptureStore(context: Context, internal val file: File) :
+    SQLiteOpenHelper(context, file.absolutePath, null, STORE_VERSION),
+    CaptureHistory {
+    override val progress: CaptureProgress = SqlCaptureProgress(this)
+    override val bills: BillSyncStorage = SqlBillSyncStorage(this)
+    internal val creationClock = CaptureCreationClock {
+        readableDatabase.rawQuery("SELECT max(created_at) FROM capture_records", null).use {
+            check(it.moveToFirst())
+            it.getLong(0)
+        }
+    }
+
+    internal val transitions = CaptureTransitions(requireNotNull(file.parentFile))
+
+    override fun onCreate(db: SQLiteDatabase) = CaptureSchema.create(db::execSQL)
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
@@ -274,9 +321,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             db.delete("capture_records", "channel IN (?,?)", retired)
             db.delete("capture_fingerprints", ORPHAN, null)
         }
-        if (oldVersion < SENDER_VERSION) CaptureStoreV5.migrateFromV4(db::execSQL)
-        if (oldVersion < V6) CaptureStoreV6.migrateFromV5(db::execSQL)
-        if (oldVersion < V7) CaptureStoreV7.migrateFromV6(db::execSQL)
+        CaptureSchema.upgradeFromV4(oldVersion, db::execSQL)
     }
 
     override fun prune(epoch: String, now: Long) = checkedUpdate(epoch) {
@@ -307,7 +352,8 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
                 }
                 val original = if (undone) rows.getLong(eventAt) else null
                 val sameEvent = undone && entry.stableEventKey in rows.getString(keys).lines()
-                if (fingerprintActive(stored, entry.timestampMillis, original, sameEvent)) {
+                val at = entry.timestampMillis
+                if (fingerprintActive(stored, at, original, sameEvent, entry.channel)) {
                     return@use rows.getString(2)
                 }
             }
@@ -330,7 +376,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             window.last.toString()
         )
         val pageKey = entry.stableEventKey.takeIf {
-            entry.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+            entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE
         }
         val samePage = if (pageKey == null) {
             ""
@@ -379,6 +425,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
         } else {
             replaceSnapshot(record)
         }
+        record.saveBillKeys(consumed, ::execSQL)
         if (fingerprint != null) {
             val sql = "INSERT OR IGNORE INTO capture_fingerprints VALUES(?,?,?)"
             val args = arrayOf<Any>(fingerprint.value, record.eventId, fingerprint.at)
@@ -394,7 +441,9 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
     }
 
     override fun undo(record: CaptureRecord, now: Long) = checkedUpdate(record.epoch) {
-        replaceSnapshot(record.copy(state = CaptureState.UNDONE))
+        val undone = record.copy(state = CaptureState.UNDONE)
+        replaceSnapshot(undone)
+        undone.saveBillKeys(null, ::execSQL)
         for (key in record.candidate.eventKeys.filter(::isSignalHash)) {
             markHash(record.epoch, key, "EVENT", now)
         }
@@ -415,7 +464,7 @@ private fun SQLiteDatabase.insertClaim(epoch: String, claim: SmsClaim, now: Long
     execSQL("INSERT INTO capture_sms_claims VALUES(?,?,?,?,?,0,?,?)", args)
 }
 
-private fun AutoCaptureStore.checkedDatabase(epoch: String): SQLiteDatabase {
+internal fun AutoCaptureStore.checkedDatabase(epoch: String): SQLiteDatabase {
     replay(epoch)
     return writableDatabase
 }

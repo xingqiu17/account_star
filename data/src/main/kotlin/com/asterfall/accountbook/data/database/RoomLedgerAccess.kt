@@ -32,7 +32,7 @@ internal class Rejected(val error: AppError) : RuntimeException()
 
 class RoomLedgerAccess(private val manager: LedgerSessionManager) : LedgerAccess {
     override suspend fun open(): AppResult<LedgerHandle> = try {
-        AppResult.Success(RoomHandle(manager.open()))
+        AppResult.Success(manager.open().handle)
     } catch (fault: LedgerFault) {
         AppResult.Failure(fault.problem.error())
     }
