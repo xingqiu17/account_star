@@ -9,7 +9,7 @@ internal object AlipayAmounts {
     private const val PRICE = "原价|应付金额|应付|订单金额|原支付金额"
     private const val DISCOUNT = "优惠金额|优惠|红包抵扣|红包|立减|抵扣"
     private const val REQUEST = "申请退款金额|退款申请金额|退款金额"
-    private const val INCIDENTAL = "(?:余额|额度|手续费|服务费|运费|税费|积分|奖励金|收益)(?:金额)?"
+    private const val INCIDENTAL = "(?:余额宝?|额度|手续费|服务费|运费|税费|积分|奖励金|收益)(?:金额)?"
     private const val MAIN = "(?:支付|付款|转账|收款|交易)金额"
     private const val LABEL = "$PAID|$CREDIT|$PRICE|$DISCOUNT|$REQUEST|$INCIDENTAL|$MAIN"
     private const val CNY = "人民币|RMB|CNY|[¥￥]"
@@ -27,7 +27,8 @@ internal object AlipayAmounts {
     private const val TIME = "(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?"
     private val metadata = Regex(
         "(?m)^(?:(?:[^：:\\n]*(?:日期|时间)[:： \\t]*)?(?:$DAY(?: +$TIME)?|$TIME)|" +
-            "已存入余额|(?:支付|付款)方式[:：\\s]+(?:账户|零钱|可用)?余额|" +
+            "已存入(?:账户|零钱|支付宝)?余额宝?|" +
+            "(?:支付|付款)方式[:：\\s]+(?:账户|零钱|可用|支付宝)?余额宝?(?:[（(][^()（）\\n]{1,24}[）)])?|" +
             "(?:银行卡|卡)?尾号[:：\\s]*[0-9]{4}|(?:交易单号|流水号)[:：\\s]*[0-9]{6,})$"
     )
     private val currency = Regex("$CNY|元", RegexOption.IGNORE_CASE)

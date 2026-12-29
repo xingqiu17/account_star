@@ -5,20 +5,22 @@ object CaptureInternalTransferRules {
     private const val CREDIT = "(?:信用卡|花呗|白条|借呗|微粒贷|网商贷)"
     private const val WALLET = "(?:零钱|余额|微信钱包|支付宝账户|微信零钱|支付宝余额)"
     private val transfer = Regex(
-        "$FUND.{0,16}转[入出]|转[入出].{0,16}$FUND|" +
-            "$CREDIT.{0,20}还款|还款.{0,18}$CREDIT|" +
+        "$CREDIT.{0,20}还款|还款.{0,18}$CREDIT|" +
             "提现|$WALLET[-:，,]*充值|充值(?:到|至|自|从)?$WALLET"
     )
 
     private const val SELF_ACCOUNT = "(?:本人|自己|同名|我的)的?(?:账户|银行卡|名下|卡)"
+    private const val TARGET = "(?:$SELF_ACCOUNT|$FUND)"
     private const val FIELD_SEP = "(?:[:：][ \\t]*\\n?[ \\t]*|\\n[ \\t]*|[ \\t]+)"
 
     // 只认同一子句内的资金指向或明确对方目标字段，排除付款方式与外部收入的入账账户。
     private val selfTransfer = Regex(
-        "(?:本人|自己|同名)(?:(?!收款方|付款方|付款方式|支付方式)[\\p{L}0-9 \\t]){0,12}(?:互转|账户间转账|卡间转账)|" +
+        "$FUND(?:(?!收款方|付款方|付款方式|支付方式)[^，,。；;\\n]){0,16}转[入出]|" +
+            "转[入出](?:(?!收款方|付款方|付款方式|支付方式)[^，,。；;\\n]){0,16}$FUND|" +
+            "(?:本人|自己|同名)(?:(?!收款方|付款方|付款方式|支付方式)[\\p{L}0-9 \\t]){0,12}(?:互转|账户间转账|卡间转账)|" +
             "(?:转入|转出|转账|汇入|汇出|划转|转给|转到|转至)(?:[ \\t]*(?:到|至|给))?" +
-            "(?:[:：][ \\t]*\\n?[ \\t]*|\\n[ \\t]*|[ \\t]*)$SELF_ACCOUNT|" +
-            "(?:收款方|收款人|对方户名|对方名称|对方账户)$FIELD_SEP$SELF_ACCOUNT"
+            "(?:[:：][ \\t]*\\n?[ \\t]*|\\n[ \\t]*|[ \\t]*)$TARGET|" +
+            "(?:收款方|收款人|对方户名|对方名称|对方账户)$FIELD_SEP$TARGET"
     )
     private val unsettled = Regex(
         "失败|未成功|取消|关闭|撤回|撤销|冻结|免押|预授权|无实际扣款|未扣款|无需付款|" +

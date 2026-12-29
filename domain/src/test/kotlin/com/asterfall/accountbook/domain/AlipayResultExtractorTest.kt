@@ -116,6 +116,43 @@ class AlipayResultExtractorTest {
     }
 
     @Test
+    fun yuebaoAsPaymentMethodIsAllowedButInternalFundTransfersStayBlocked() {
+        val transfer = requireNotNull(
+            AlipayResultExtractor.extract(
+                listOf(
+                    "转账成功￥1.00",
+                    "转账成功",
+                    "1.00",
+                    "收款方",
+                    "测试收款方",
+                    "付款方式",
+                    "余额宝",
+                    "完成",
+                    "回首页"
+                ),
+                today
+            )
+        )
+        assertEquals(EXPENSE, transfer.type)
+        assertEquals(100L, transfer.amountFen)
+        assertEquals("测试收款方", transfer.merchantName)
+        val out = requireNotNull(page("转出成功￥1.00", "收款方", "测试甲", "付款方式", "余额宝"))
+        assertEquals(EXPENSE, out.type)
+        assertEquals("测试甲", out.merchantName)
+        val pay = requireNotNull(page("支付成功￥12.50", "收款方", "测试店", "付款方式", "余额宝"))
+        assertEquals(1250L, pay.amountFen)
+        val received = requireNotNull(page("收到转账￥1.00", "付款方", "测试甲", "已存入余额宝"))
+        assertEquals(INCOME, received.type)
+        assertEquals("测试甲", received.merchantName)
+        assertNull(page("支付成功", "支付方式", "余额宝", "88.00元"))
+        assertNull(page("转账成功￥1.00", "收款方", "余额宝"))
+        assertNull(page("转账成功￥1.00", "转账给：余额宝"))
+        assertNull(page("转账成功￥1.00", "余额宝转入"))
+        assertNull(page("转账成功￥1.00", "转出到余额宝"))
+        assertNull(page("收款成功￥1.00", "余额宝收益"))
+    }
+
+    @Test
     fun currentDatesMustBeTodayButOriginalDatesAreNotTheRefundDate() {
         for (label in listOf("原交易时间", "原订单日期", "原支付日期", "原付款时间")) {
             val refund = page("退款到账", "￥1.00", "$label：2026-12-12", "到账日期：2026-12-20")
