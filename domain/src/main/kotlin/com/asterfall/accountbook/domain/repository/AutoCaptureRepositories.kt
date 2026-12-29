@@ -29,6 +29,7 @@ interface PaymentAppSources {
     suspend fun setAlipayNotificationEnabled(enabled: Boolean)
     suspend fun setAccessibilityEnabled(enabled: Boolean) = Unit
     suspend fun setWechatAccessibilityEnabled(enabled: Boolean) = Unit
+    suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) = Unit
 }
 
 interface BankSmsSources {

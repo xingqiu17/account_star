@@ -213,6 +213,7 @@ class RoomAutoCaptureRepository internal constructor(
             if (decision == null || !latest.stillAllowed(signal, boundary)) {
                 AutoCaptureOutcome.Ignored
             } else {
+                currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) {
                     ledger.applyDecision(epoch, decision, entry, consumption)
                 }
@@ -381,7 +382,7 @@ private fun CaptureHistory.decide(
         }
     }
     // 页面键只标识实例，户名和流水号可能稍后才出现，必须继续匹配原记录（含撤销）。
-    val page = entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE
+    val page = entry.channel.transport == CaptureSourceTransport.ACCESSIBILITY
     return when {
         entry.receivedAtMillis < maxOf(boundary, progress.replacedAt(epoch)) -> null
         !page && consumption.duplicate(progress, epoch) -> DedupDecision.SkipDuplicate
@@ -413,7 +414,7 @@ private fun CaptureHistory.matchCandidates(epoch: String, entry: ParsedCapture):
     }
 
     val decision = resolve(entry)
-    if (entry.channel != CaptureChannel.WECHAT_ACCESSIBILITY_PAGE ||
+    if (entry.channel.transport != CaptureSourceTransport.ACCESSIBILITY ||
         entry.tradeRefs.isEmpty() || decision !is DedupDecision.Merge
     ) {
         return decision
@@ -569,20 +570,28 @@ private fun AutoCaptureConfig.allowedSmsNotification(signal: RawCaptureSignal): 
     }
 }
 
-private val RawCaptureSignal.isWechatPage: Boolean
-    get() = sourceKey == "com.tencent.mm" && structured != null && catchUp == null
+private val RawCaptureSignal.livePage: RawCaptureSignal?
+    get() {
+        val pkg = when (channel) {
+            CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> "com.eg.android.AlipayGphone"
+            CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> "com.tencent.mm"
+            else -> return null
+        }
+        return copy(bankCode = null).takeIf {
+            sourceKey == pkg && structured != null && catchUp == null
+        }
+    }
 
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
     val notification = signal.channel.transport == CaptureSourceTransport.NOTIFICATION
     if (!masterEnabled || (notification && !notificationListenerEnabled)) return null
     return when (signal.channel) {
-        CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
+        CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> signal.livePage.takeIf { alipayPageEnabled }
+
         CaptureChannel.WECHAT_BILL_SYNC,
         CaptureChannel.ALIPAY_BILL_SYNC -> null
 
-        CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> signal.copy(bankCode = null).takeIf {
-            wechatPageEnabled && signal.isWechatPage
-        }
+        CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> signal.livePage.takeIf { wechatPageEnabled }
 
         CaptureChannel.BANK_SMS -> allowedSms(signal)
 

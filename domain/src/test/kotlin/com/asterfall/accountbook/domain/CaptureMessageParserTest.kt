@@ -77,6 +77,61 @@ class CaptureMessageParserTest {
         assertNull(parser.parse(alipay.copy(body = "立减活动，支付成功10元")))
     }
 
+    @Test
+    fun ownBankCardIsNotATransferUnlessMoneyMovesToIt() {
+        val expense = parse("本人银行卡尾号0000消费1.00元，交易对方：测试店")
+        assertEquals(EXPENSE, expense.type)
+        assertEquals(100L, expense.amountFen)
+        assertNull(parser.parse(alipay.copy(body = "转账成功￥1.00，转账到我的银行卡")))
+    }
+
+    @Test
+    fun settledPaymentsCanIncludeAuxiliaryLimitButYieldAndLimitNoticesCannot() {
+        for (label in listOf("剩余额度", "可用额度")) {
+            val paid = parse("花呗支付成功1.00元，${label}900.00元", alipay)
+            assertEquals(EXPENSE, paid.type)
+            assertEquals(100L, paid.amountFen)
+        }
+        for (title in listOf("收益提醒", "基金收益", "今日收益", "定期收益", "累计收益", "额度调整", "额度到期", "可用额度查询")) {
+            assertNull(title, parser.parse(alipay.copy(title = title, body = "1.00元已到账")))
+        }
+        assertNull(parser.parse(alipay.copy(body = "今日收益1.00元已到账")))
+    }
+
+    @Test
+    fun alipaySummariesReturnsAndLimitsAreNotMovements() {
+        for ((title, body) in listOf(
+            "花呗账单" to "本月支出100元",
+            "信用卡账单" to "已付款1.00元",
+            "月账单" to "本月支出1.00元",
+            "余额宝" to "昨日收益1.00元已到账",
+            "余额宝" to "收益1.00元已到账",
+            "理财收益" to "1.00元已到账",
+            "额度提醒" to "1.00元已到账",
+            "交易提醒" to "本月支出1.00元，已支付1.00元"
+        )) {
+            assertNull(title, parser.parse(alipay.copy(title = title, body = body)))
+        }
+    }
+
+    @Test
+    fun alipayTradeReminderRequiresSettledMovement() {
+        val source = alipay.copy(title = "交易提醒")
+        val body = "你有一笔1.00元的支出，点此查看详情。"
+        val expense = parse(body, source)
+        assertEquals(EXPENSE, expense.type)
+        assertEquals(100L, expense.amountFen)
+        assertEquals("支付宝支出", expense.name)
+        val income = parse("你有一笔12.50元的收入，点此查看详情。", source)
+        assertEquals(INCOME, income.type)
+        assertEquals(1250L, income.amountFen)
+        assertEquals("支付宝收入", income.name)
+        listOf(
+            "账单提醒", "聊天", "群消息", "优惠券", "待支付", "待确认", "处理中",
+            "余额宝", "花呗还款", "提现", "本人互转"
+        ).forEach { assertNull(it, parser.parse(source.copy(body = body + it))) }
+    }
+
     private fun parse(body: String, source: RawCaptureSignal = sms) =
         requireNotNull(parser.parse(source.copy(body = body))) { body }
 

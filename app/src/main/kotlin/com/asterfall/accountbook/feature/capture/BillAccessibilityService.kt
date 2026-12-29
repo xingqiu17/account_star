@@ -41,10 +41,26 @@ internal class BillServiceBinding(
     }
 }
 
+internal inline fun AutoCaptureConfig.routeRealtime(
+    pkg: String?,
+    notification: Boolean,
+    wechat: (Boolean) -> Unit,
+    alipay: (Boolean) -> Unit
+) {
+    // 后台通知不代表前台切包；仅微信 Toast 需要交给实时监听器。
+    if (notification) {
+        if (pkg == WECHAT_PACKAGE && wechatPageEnabled) wechat(true)
+        return
+    }
+    wechat(pkg == WECHAT_PACKAGE && wechatPageEnabled)
+    alipay(pkg == ALIPAY_PACKAGE && alipayPageEnabled)
+}
+
 class BillAccessibilityService : AccessibilityService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val automation = BillAutomation(this)
-    private val realtime = WeChatRealtime(this)
+    private val wechatRealtime = WeChatRealtime(this)
+    private val alipayRealtime = AlipayRealtime(this)
     private var generation = connection.generation
     private val binding = BillServiceBinding(::halt, ::unregister)
     private var config = AutoCaptureConfig()
@@ -81,7 +97,8 @@ class BillAccessibilityService : AccessibilityService() {
                     ) {
                         halt()
                     }
-                    if (!next.wechatPageEnabled) realtime.clear()
+                    if (!next.wechatPageEnabled) wechatRealtime.clear()
+                    if (!next.alipayPageEnabled) alipayRealtime.clear()
                     config = next
                 }
         }
@@ -92,8 +109,15 @@ class BillAccessibilityService : AccessibilityService() {
         runCatching {
             when {
                 automation.running -> automation.onEvent(event)
-                config.wechatPageEnabled && authorized() -> realtime.event(event)
-                else -> realtime.clear()
+
+                event.isPassword || !authorized() -> pauseRealtime()
+
+                else -> config.routeRealtime(
+                    event.packageName?.toString(),
+                    event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED,
+                    { if (it) wechatRealtime.event(event) else wechatRealtime.clear() },
+                    { if (it) alipayRealtime.event(event) else alipayRealtime.clear() }
+                )
             }
         }.onFailure { halt() }
     }
@@ -108,10 +132,16 @@ class BillAccessibilityService : AccessibilityService() {
 
     internal fun realtimeAllowed() = !automation.running && config.wechatPageEnabled && authorized()
 
-    internal fun pauseRealtime() = realtime.clear()
+    internal val alipayAllowed
+        get() = !automation.running && config.alipayPageEnabled && authorized()
+
+    internal fun pauseRealtime() {
+        wechatRealtime.clear()
+        alipayRealtime.clear()
+    }
 
     private fun halt() {
-        realtime.clear()
+        pauseRealtime()
         automation.abort()
     }
 

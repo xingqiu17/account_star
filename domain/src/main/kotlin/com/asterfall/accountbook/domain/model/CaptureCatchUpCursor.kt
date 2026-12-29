@@ -32,6 +32,7 @@ data class CaptureCatchUpCursor(
     private fun AutoCaptureConfig.enabledSources() = buildSet {
         if (masterEnabled && bankSmsEnabled) add(CaptureChannel.BANK_SMS)
         if (wechatPageEnabled) add(CaptureChannel.WECHAT_ACCESSIBILITY_PAGE)
+        if (alipayPageEnabled) add(CaptureChannel.ALIPAY_ACCESSIBILITY_V2)
         if (masterEnabled && notificationListenerEnabled) {
             if (wechatNotificationEnabled) add(CaptureChannel.WECHAT_NOTIFICATION)
             if (alipayNotificationEnabled) add(CaptureChannel.ALIPAY_NOTIFICATION)

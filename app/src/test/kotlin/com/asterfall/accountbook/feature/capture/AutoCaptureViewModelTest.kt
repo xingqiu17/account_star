@@ -184,6 +184,13 @@ class AutoCaptureViewModelTest {
         assertTrue(connected.billSyncReady(config))
         assertFalse(connected.realtimeReady(config))
         assertEquals(R.string.capture_sync_ready, connected.summary(config))
+        model.toggle(CaptureOption.ALIPAY_PAGE, true)
+        assertTrue(config.alipayPageEnabled)
+        assertTrue(connected.realtimeReady(config))
+        assertFalse(config.wechatPageEnabled)
+        model.toggle(CaptureOption.ALIPAY_PAGE, false)
+        assertFalse(config.alipayAccessibilityEnabled)
+        assertFalse(connected.realtimeReady(config))
         model.toggle(CaptureOption.WECHAT_PAGE, true)
         assertTrue(connected.realtimeReady(config))
         assertFalse(config.notificationListenerEnabled)
@@ -400,6 +407,10 @@ private class Settings : AutoCaptureSettingsRepository {
 
     override suspend fun setAccessibilityEnabled(enabled: Boolean) {
         state.value = state.value.copy(accessibilityEnabled = enabled)
+    }
+
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) {
+        state.value = state.value.copy(alipayAccessibilityEnabled = enabled)
     }
 
     override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) {

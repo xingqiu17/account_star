@@ -10,6 +10,7 @@ import com.asterfall.accountbook.domain.model.BillSyncState
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.CaptureMapping
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
@@ -32,7 +33,9 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -137,7 +140,7 @@ internal class MemoryHistory : CaptureHistory {
 
     override fun candidates(epoch: String, entry: ParsedCapture, state: CaptureState) =
         records.values.filter {
-            val page = entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE &&
+            val page = entry.channel.transport == CaptureSourceTransport.ACCESSIBILITY &&
                 entry.stableEventKey in it.candidate.eventKeys
             it.epoch == epoch && it.state == state &&
                 it.candidate.type == entry.type && it.candidate.amountFen == entry.amountFen &&
@@ -1223,6 +1226,78 @@ internal abstract class PaymentFixture {
     }
 }
 
+internal class AlipayPageRepositoryTest : PaymentFixture() {
+    private val notice = RawCaptureSignal(
+        CaptureChannel.ALIPAY_NOTIFICATION,
+        ALIPAY_PACKAGE,
+        "交易提醒",
+        "你有一笔1.00元的支出，点此查看详情。",
+        clock.millis(),
+        "notice"
+    )
+    private val transfer = notice.copy(
+        channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
+        title = "",
+        body = "",
+        stableEventKey = "a".repeat(64),
+        structured = requireNotNull(named().structured).copy(
+            amountFen = 100,
+            merchantName = "测试收款方"
+        )
+    )
+
+    init {
+        config = config.copy(alipayNotificationEnabled = true, alipayAccessibilityEnabled = true)
+    }
+
+    @Test
+    fun cancellationDuringLastConfigReadPreventsCommit() = runBlocking {
+        var reads = 0
+        val repo = RoomAutoCaptureRepository({
+            if (++reads == 2) currentCoroutineContext().cancel()
+            config
+        }, calendar) { ledger }
+        launch { repo.ingest(transfer) }.join()
+        assertEquals(2, reads)
+        assertTrue(ledger.rows.isEmpty())
+        assertTrue(ledger.history.records.isEmpty())
+    }
+
+    @Test
+    fun notificationAndResultMergeInEitherOrder() = runBlocking {
+        for (pair in listOf(notice to transfer, transfer to notice)) {
+            val memory = MemoryLedger()
+            val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
+            assertTrue(repo.ingest(pair.first) is AutoCaptureOutcome.Saved)
+            repo.ingest(pair.second.copy(timestampMillis = clock.millis() + 60_000))
+            assertEquals("测试收款方", memory.rows.values.single().name)
+        }
+    }
+
+    @Test
+    fun latePageEnrichmentProtectsEditsAndUndo() = runBlocking {
+        val plain = transfer.copy(
+            structured = requireNotNull(transfer.structured).copy(merchantName = null)
+        )
+        for (action in listOf("upgrade", "edit", "undo")) {
+            val memory = MemoryLedger()
+            val repo = RoomAutoCaptureRepository({ config }, calendar) { memory }
+            val saved = repo.ingest(plain) as AutoCaptureOutcome.Saved
+            val row = memory.rows.values.single()
+            if (action == "edit") memory.rows[row.id] = row.copy(name = "手动编辑")
+            if (action == "undo") {
+                assertEquals(UndoCaptureResult.Undone, repo.undoCaptured(saved.captureEventId))
+            }
+            repo.ingest(transfer.copy(timestampMillis = clock.millis() + 180_000))
+            when (action) {
+                "upgrade" -> assertEquals("测试收款方", memory.rows.values.single().name)
+                "edit" -> assertEquals("手动编辑", memory.rows.values.single().name)
+                "undo" -> assertTrue(memory.rows.isEmpty())
+            }
+        }
+    }
+}
+
 internal class PaymentPageRepositoryTest : PaymentFixture() {
     @Test
     fun samePageUpgradesTheSavedRowAndRerunsMapping() = runBlocking {
@@ -1555,7 +1630,7 @@ internal class BillSyncRepositoryTest : PaymentFixture() {
     )
 
     @Test
-    fun retiredAlipayRejectsNewSignalsAndRecoversAllThreePendingStates() = runBlocking {
+    fun disabledAlipayRejectsNewSignalsAndRecoversAllThreePendingStates() = runBlocking {
         val retired = CaptureChannel.ALIPAY_ACCESSIBILITY_V2
         val raw = named().copy(channel = retired, sourceKey = ALIPAY_PACKAGE)
         assertEquals(AutoCaptureOutcome.Ignored, repository.ingest(raw))

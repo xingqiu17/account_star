@@ -2,6 +2,22 @@
 
 > 本文聚焦**当前版本验证基线、核心回归矩阵与用户真机待执行清单**；早期 M0～M5 逐轮过程日志已归档于 Git 历史与 [变更记录](../CHANGELOG.md)。离线构建与缓存同步命令见 [AGENTS.md](../AGENTS.md#本机环境构建与离线复检)。
 
+<a id="v162-release"></a>
+
+## v1.6.2 支付宝「交易提醒」通知修复与结果页实时无障碍恢复（离线全检与 Release R8 已通过，真机复测待执行）
+
+下列为 v1.6.2 实机只读取证摘要、离线全检记录与真机待测项，保留后文 v1.6.1、v1.6.0、v1.5.0 基线与[真机清单](#用户真机待执行)。
+
+- **实机只读 ADB 取证摘要（2026-12-29，vivo `10CG6917JK000HA`，`com.asterfall.accountbook.debug`，已脱敏）**：
+  - 两个监听服务均在线无崩溃：`BillNotificationListenerService` 在活跃监听列表、`BillAccessibilityService` 在 `Bound services`。
+  - **微信 `8.0.81`（零钱好友转出）**：收银台与转账结果页均运行在 `com.tencent.mm/.framework.app.UIPageFragmentActivity` 且带 `FLAG_SECURE`，`uiautomator` 无障碍树被整树屏蔽（仅 1 个空节点 407 字节、`bounds="[0,0][0,0]"`）；零钱转出当下及对方确认收款后均未下发微信系统通知。
+  - **支付宝 `12.12.68.8000`（余额转出）**：发出 `channel=ACCOUNT` 标准系统通知（`title="交易提醒"`、`text="你有一笔X.XX元的支出，点此查看详情。"`），原正则未匹配；同时转账结果页 `MspContainerActivity` 不带 `FLAG_SECURE`，无障碍树完整可读（80 个节点，含容器 `desc="转账成功￥X.XX"`、子节点 `text="转账成功"` / 裸数字 `"X.XX"` / `收款方` / `<收款方>` / `付款方式` / `账户余额` / `完成` / `回首页`）。
+- [x] **离线全检与 Release R8（2026-12-29，老法师多轮审查终审 `PASS` 后，1.6.2 (20)）**：
+  - 审查闭环：老法师多轮只读深度审查（R1 9 项、R2 7 项、R3 3 项及最终结构化本人银行卡目标字段 2 处边界，全部闭环并补齐红绿回归单测，终审 `PASS`）；本次仅复用同款开关行未改动核心视觉，按分诊约定跳过截图 `UI验收`。
+  - 离线复检：`Verify-Offline.ps1 -Scope All` 通过（182/182 项执行，退出码 0），JVM **604/604** 通过（`:domain` 164、`:data` 203、`:app` 237；失败/错误/跳过均为 0，三模块均有测试源）；`ktlintCheck`、`detekt`（`maxIssues = 0`）、双模块 `lintDebug`（0 错误 0 警告）、Debug APK 及两份 androidTest APK 全部编译通过。
+  - Release R8：离线 `:app:assembleRelease --rerun-tasks` 通过（93/93 项执行，4 分 21 秒，退出码 0），产出 `app-release-unsigned.apk`（`4,874,325` 字节，版本 `1.6.2 (20)`）；合并 Release 清单确认零 `INTERNET`/`ACCESS_NETWORK_STATE`/`FOREGROUND_SERVICE` 且较 v1.6.1 零新增权限；`mapping.txt` 确认 10 项核心组件完整保留。
+- [ ] **真机 · 支付宝通知与结果页实时无障碍**：由用户在 Android Studio 安装 v1.6.2 后，先测仅开「支付宝通知」转出 0.01 元（核对 `交易提醒` 实时入账），再开启「无障碍自动记账 → 支付宝实时页面监听」复测支付宝余额转账转出/收款/扫码支付/退款（核对结果页实时入账、补全精确收款方户名、与通知 60 秒跨源合并仅记 1 笔、后台来微信通知不重复记账、撤销不复活、历史账单详情/未确认收款/本人银行卡互转零误记），并检查覆盖升级后「支付宝实时页面监听」默认保持关闭。
+
 <a id="v161-release"></a>
 
 ## v1.6.1 自定义图标删除回退与息屏跨天/跨月修复（离线全检与 Release R8 已通过，真机项待执行）
