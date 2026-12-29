@@ -197,6 +197,20 @@ class DataStoreAutoCaptureSettingsRepositoryTest {
         persisted {
             setAccessibilityEnabled(true)
             assertEquals(false, strictConfig().wechatPageEnabled)
+            assertEquals(false, strictConfig().alipayPageEnabled)
+            val channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+            val revision = strictConfig().sourceRevision
+            val before = System.currentTimeMillis()
+            setAlipayAccessibilityEnabled(true)
+            assertEquals(true, strictConfig().sourceSince.getValue(channel) >= before)
+            setAlipayAccessibilityEnabled(true)
+            assertEquals(revision + 1, strictConfig().sourceRevision)
+            setAccessibilityEnabled(false)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
+            setAccessibilityEnabled(true)
+            assertEquals(setOf(channel), strictConfig().sourceSince.keys)
+            setAlipayAccessibilityEnabled(false)
+            assertEquals(true, strictConfig().sourceSince.isEmpty())
         }
     }
 

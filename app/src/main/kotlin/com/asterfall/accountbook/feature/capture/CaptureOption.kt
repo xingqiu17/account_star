@@ -59,6 +59,7 @@ internal enum class CaptureOption(
         R.string.capture_keep_alive_risk
     ),
     WECHAT_PAGE(R.string.capture_wechat_page, R.string.capture_wechat_page_hint),
+    ALIPAY_PAGE(R.string.capture_alipay_page, R.string.capture_alipay_page_hint),
     ACCESSIBILITY(
         R.string.capture_a11y,
         R.string.capture_a11y_hint,

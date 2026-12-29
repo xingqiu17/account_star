@@ -228,18 +228,21 @@ internal class AutoCaptureViewModel(
             CaptureOption.KEEP_ALIVE -> setKeepAliveEnabled(value)
             CaptureOption.WECHAT -> setWechatNotificationEnabled(value)
             CaptureOption.WECHAT_PAGE -> setWechatAccessibilityEnabled(value)
+            CaptureOption.ALIPAY_PAGE -> setAlipayAccessibilityEnabled(value)
             CaptureOption.ALIPAY -> setAlipayNotificationEnabled(value)
             CaptureOption.BANK_APP -> setBankAppNotificationEnabled(value)
             CaptureOption.BANK_SMS_NOTIFICATION -> setBankSmsNotificationEnabled(value)
             CaptureOption.ALERT -> setCaptureAlertEnabled(value)
             else -> error("Not a capture option")
         }
-        if (option == CaptureOption.MASTER && !value) {
-            permissions.smsPermissions(false, null)
-            consumePermission(CapturePermissionRequest.ACCESSIBILITY)
-        }
-        if (option == CaptureOption.ALERT && !value) {
-            consumePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
+        if (!value) {
+            if (option == CaptureOption.MASTER) {
+                permissions.smsPermissions(false, null)
+                consumePermission(CapturePermissionRequest.ACCESSIBILITY)
+            }
+            if (option == CaptureOption.ALERT) {
+                consumePermission(CapturePermissionRequest.POST_NOTIFICATIONS)
+            }
         }
     }
 

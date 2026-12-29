@@ -52,7 +52,8 @@ internal data class CaptureStatus(
                 bankSmsNotificationEnabled
         val fromApps = notificationListenerEnabled && listener && apps
         val fromSms = bankSmsEnabled && sms && !missingBanks
-        val fromPage = wechatAccessibilityEnabled && billSyncReady(config)
+        val fromPage = (wechatAccessibilityEnabled || alipayAccessibilityEnabled) &&
+            billSyncReady(config)
         masterEnabled && (fromApps || fromSms || fromPage)
     }
 }

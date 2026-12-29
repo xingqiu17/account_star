@@ -262,6 +262,11 @@ private fun AccessibilityCard(
             model.toggle(page, it)
         }
         SettingDivider()
+        val alipay = CaptureOption.ALIPAY_PAGE
+        CaptureSwitch(show, alipay, config.alipayAccessibilityEnabled, config.billSyncEnabled) {
+            model.toggle(alipay, it)
+        }
+        SettingDivider()
         model.billSync?.let { BillSyncActions(it, status?.billSyncReady(config) == true) }
     }
 }

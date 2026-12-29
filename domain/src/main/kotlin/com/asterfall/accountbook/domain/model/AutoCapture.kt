@@ -19,7 +19,6 @@ enum class CaptureChannel(
     BANK_SMS(CaptureSourceRole.BANK, transport = CaptureSourceTransport.DIRECT_SMS),
     BANK_SMS_NOTIFICATION(CaptureSourceRole.BANK),
 
-    // 只用于读取历史凭据，不再接收新信号。
     ALIPAY_ACCESSIBILITY_V2(
         CaptureSourceRole.PAYMENT_APP,
         ProxyTarget.ALIPAY,
@@ -58,10 +57,12 @@ data class AutoCaptureConfig(
     val sourceSince: Map<CaptureChannel, Long> = emptyMap(),
     val smsToggleGen: Long = 0,
     val accessibilityEnabled: Boolean = false,
-    val wechatAccessibilityEnabled: Boolean = false
+    val wechatAccessibilityEnabled: Boolean = false,
+    val alipayAccessibilityEnabled: Boolean = false
 ) {
     val billSyncEnabled get() = masterEnabled && accessibilityEnabled
     val wechatPageEnabled get() = billSyncEnabled && wechatAccessibilityEnabled
+    val alipayPageEnabled get() = billSyncEnabled && alipayAccessibilityEnabled
     fun authorized(revision: Long?) =
         billSyncEnabled && (revision == null || sourceRevision == revision)
 

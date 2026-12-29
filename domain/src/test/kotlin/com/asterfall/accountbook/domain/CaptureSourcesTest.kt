@@ -50,6 +50,7 @@ class CaptureSourcesTest {
         val result = StructuredCapture(EXPENSE, 300, calendar.today(), "合成店", "微信支付")
         for (channel in listOf(
             CaptureChannel.WECHAT_ACCESSIBILITY_PAGE,
+            CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
             CaptureChannel.WECHAT_BILL_SYNC,
             CaptureChannel.ALIPAY_BILL_SYNC
         )) {
@@ -59,9 +60,6 @@ class CaptureSourcesTest {
             assertNull(parser.parse(raw.copy(structured = result.copy(merchantName = "零钱通转入"))))
             assertNull(parser.parse(raw.copy(structured = result.copy(amountFen = 0))))
         }
-        val legacy = source.copy(channel = CaptureChannel.ALIPAY_ACCESSIBILITY_V2)
-        assertNull(parser.parse(legacy))
-        assertNull(parser.parse(legacy.copy(structured = result)))
     }
 
     @Test

@@ -34,6 +34,7 @@ private val wechat = booleanPreferencesKey("wechat")
 private val alipay = booleanPreferencesKey("alipay")
 private val accessibility = booleanPreferencesKey("accessibility_enabled")
 private val wechatPage = booleanPreferencesKey("wechat_a11y_page_enabled")
+private val alipayPage = booleanPreferencesKey("alipay_a11y_page_enabled")
 private val bankApp = booleanPreferencesKey("bank_app")
 private val smsNotification = booleanPreferencesKey("bank_sms_notification")
 
@@ -58,6 +59,7 @@ private val sources = listOf(
     Source(CaptureChannel.WECHAT_NOTIFICATION, wechat),
     Source(CaptureChannel.ALIPAY_NOTIFICATION, alipay),
     Source(CaptureChannel.WECHAT_ACCESSIBILITY_PAGE, wechatPage),
+    Source(CaptureChannel.ALIPAY_ACCESSIBILITY_V2, alipayPage),
     Source(CaptureChannel.BANK_APP_NOTIFICATION, bankApp),
     Source(CaptureChannel.BANK_SMS_NOTIFICATION, smsNotification)
 )
@@ -120,6 +122,9 @@ private class PaymentSources(private val store: DataStore<Preferences>) : Paymen
 
     override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) =
         store.setSource(wechatPage, enabled)
+
+    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) =
+        store.setSource(alipayPage, enabled)
 }
 
 class DataStoreAutoCaptureSettingsRepository internal constructor(
@@ -165,6 +170,7 @@ class DataStoreAutoCaptureSettingsRepository internal constructor(
         alipayNotificationEnabled = it[alipay] == true,
         accessibilityEnabled = it[accessibility] == true,
         wechatAccessibilityEnabled = it[wechatPage] == true,
+        alipayAccessibilityEnabled = it[alipayPage] == true,
         bankAppNotificationEnabled = it[bankApp] == true,
         bankSmsEnabled = it[sms] == true,
         bankSmsNotificationEnabled = it[smsNotification] == true,

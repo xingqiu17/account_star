@@ -27,8 +27,6 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
     fun parse(signal: RawCaptureSignal): ParsedCapture? {
         val result = signal.structured
         return when {
-            signal.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> null
-
             result != null -> {
                 val labels = listOfNotNull(
                     result.merchantName,
@@ -126,7 +124,8 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
                 )
 
         CaptureChannel.ALIPAY_NOTIFICATION ->
-            alipayMovement.containsMatchIn(text) && !chat.containsMatchIn(text)
+            alipayMovement.containsMatchIn(text) && !chat.containsMatchIn(text) &&
+                !alipaySummary.containsMatchIn(text)
 
         else -> true
     }
@@ -168,7 +167,11 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         return when (signal.channel.provider) {
             ProxyTarget.WECHAT -> if (income) "微信收款" else "微信支付"
 
-            ProxyTarget.ALIPAY -> if (income) "支付宝收款" else "支付宝支出"
+            ProxyTarget.ALIPAY -> when {
+                !income -> "支付宝支出"
+                signal.title.trim() == "交易提醒" -> "支付宝收入"
+                else -> "支付宝收款"
+            }
 
             else -> {
                 val bank = BankCatalog.presets.find { it.code == signal.bankCode }
@@ -215,8 +218,13 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         val wechatResult = Regex(
             "微信(?:支付|收款|退款|转账)[\\s\\S]{0,24}(?:成功|完成|到账|已付款|已支付|收到|已向)|收到微信转账"
         )
+        val alipaySummary = Regex(
+            "花呗账单|信用卡账单|月账单|本月(?:收入|支出)|收益提醒|收益[\\s\\S]*?(?:到账|元)|" +
+                "额度(?:提醒|调整|到期|查询|变更|提升|恢复)|查询(?:可用)?额度|^(?:花呗|可用|剩余)?额度\\s"
+        )
         val alipayMovement = Regex(
-            "账单|(?:支付(?!宝)|付款|扣款|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
+            "^交易提醒\\s+你有一笔[0-9,.]+元的(?:支出|收入)(?:，点此查看详情。?)?\\s*$|" +
+                "(?:支付(?!宝)|付款|扣款|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
                 "实际付款|付款给|收款成功|收款到账|退款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]|充值成功"
         )
         val chat = Regex("聊天|好友消息|群消息|推广|领券|红包活动|立减活动|满减活动")

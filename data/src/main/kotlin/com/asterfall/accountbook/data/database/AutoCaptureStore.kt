@@ -8,6 +8,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.asterfall.accountbook.data.database.CaptureStoreV6.markHash
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceTransport
 import com.asterfall.accountbook.domain.model.DedupCandidate
 import com.asterfall.accountbook.domain.model.ParsedCapture
 import com.asterfall.accountbook.domain.model.ProxyTarget
@@ -376,7 +377,7 @@ internal class AutoCaptureStore(context: Context, internal val file: File) :
             window.last.toString()
         )
         val pageKey = entry.stableEventKey.takeIf {
-            entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE
+            entry.channel.transport == CaptureSourceTransport.ACCESSIBILITY
         }
         val samePage = if (pageKey == null) {
             ""
