@@ -69,8 +69,8 @@ private fun WebpIconValidator.checkedCopy(bytes: ByteArray): ByteArray {
 }
 
 internal fun CustomIconDao.deleteIcon(key: String, advance: () -> Unit) {
-    val custom = CategoryIconKeys.isCustomKey(key)
-    if (custom && isReferenced(key)) throw Rejected(AppError.ICON_IN_USE)
-    if (!custom || delete(key) != 1) throw Rejected(AppError.INVALID_ICON)
+    if (!CategoryIconKeys.isCustomKey(key) || !exists(key)) throw Rejected(AppError.INVALID_ICON)
+    replaceIcon(key, CategoryIconKeys.FALLBACK_ICON_KEY)
+    if (delete(key) != 1) throw Rejected(AppError.INVALID_ICON)
     advance()
 }

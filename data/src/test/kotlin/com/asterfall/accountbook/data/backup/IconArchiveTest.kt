@@ -115,6 +115,16 @@ class IconArchiveTest {
     }
 
     @Test
+    fun fallbackPairSurvivesV4RoundTrip() {
+        book.expense = book.expense.copy(
+            iconKey = "fallback",
+            originalIconKey = "fallback",
+            originalIconDisplayMode = IconDisplayMode.FOLLOW_THEME
+        )
+        snapshotInstallAndRecoveryIncludeUnusedOriginalAndCurrentIconBytes()
+    }
+
+    @Test
     fun snapshotInstallAndRecoveryIncludeUnusedOriginalAndCurrentIconBytes() =
         migratedLedger { sql, db ->
             val original = DatabaseSnapshot(db, EmptyCoroutineContext)

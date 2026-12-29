@@ -49,7 +49,7 @@ import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.component.TypeSwitch
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 
-private val TransactionType.label get() =
+internal val TransactionType.label get() =
     if (this == TransactionType.EXPENSE) R.string.expense else R.string.income
 
 @Composable
@@ -82,6 +82,7 @@ internal fun CategoryScreen(
     var type by rememberSaveable { mutableStateOf(initial) }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         CategoryBar(type, back, { type = it }) { model.edit(type) }
+        CustomIconManager(model)
         if (gridReady || motionDisabled) {
             key(type) {
                 val (enabled, disabled) = remember(items, preview, type) {
@@ -214,7 +215,7 @@ private fun ConfirmCategory(editor: CategoryEditor, model: CategoryViewModel, cl
 }
 
 @Composable
-private fun CategoryError(error: AppError, type: TransactionType) {
+internal fun CategoryError(error: AppError, type: TransactionType) {
     val text = when (error) {
         AppError.LAST_ENABLED_CATEGORY -> stringResource(
             R.string.last_category,

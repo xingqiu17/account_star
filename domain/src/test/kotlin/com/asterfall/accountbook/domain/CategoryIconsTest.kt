@@ -56,6 +56,7 @@ class CategoryIconsTest {
         val save = SaveCategoryUseCase(repository)
         val failed = CategorySaveResult.Failed(AppError.INVALID_ICON)
         assertEquals(failed, save(handle, type, "甲", "undefined"))
+        assertEquals(failed, save(handle, type, "甲", "fallback"))
         save(handle, type, "甲", key, iconDisplayMode = color)
         val initial = repository.row
         assertEquals(key, initial.originalIconKey)
@@ -66,6 +67,10 @@ class CategoryIconsTest {
         assertEquals(color, repository.row.originalIconDisplayMode)
         save(handle, type, "甲", key, initial.id, color)
         assertEquals(initial, repository.row)
+        assertEquals(failed, save(handle, type, "甲", "undefined", initial.id))
+        save(handle, type, "乙", "fallback", initial.id, color)
+        assertEquals("fallback", repository.row.iconKey)
+        assertEquals(IconDisplayMode.FOLLOW_THEME, repository.row.iconDisplayMode)
     }
 }
 

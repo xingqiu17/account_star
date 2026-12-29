@@ -494,7 +494,7 @@ internal class ArchiveTransfersTest : TransferFixture() {
     }
 
     @Test
-    fun disabledOriginalSurvivesRenameAndRecoveryAndBlocksDeletion() = fixture { handle ->
+    fun disabledOriginalSurvivesRecoveryAndFallsBackOnDeletion() = fixture { handle ->
         val library = RoomCustomIconRepository(manager)
         val categories = RoomCategoryRepository(manager)
         val bytes = red.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -504,13 +504,11 @@ internal class ArchiveTransfersTest : TransferFixture() {
         val key = library.importIcon(handle, bytes, mode).success().iconKey
         val created = categories.create(handle, type, "甲", key, mode) as CategorySaveResult.Saved
         val id = created.id
-        val blocked = AppResult.Failure(AppError.ICON_IN_USE)
-        assertEquals(blocked, library.deleteIcon(handle, key))
         categories.setEnabled(handle, id, false).success()
-        assertEquals(blocked, library.deleteIcon(handle, key))
+        assertTrue(library.observeLibrary(handle).first().single().inUse)
         assertEquals(created, categories.update(handle, id, "乙", "meal", mode))
         assertEquals(created, categories.rename(handle, id, "丙"))
-        assertEquals(blocked, library.deleteIcon(handle, key))
+        assertFalse(library.observeLibrary(handle).first().single().inUse)
         val empty = replaceFrom(handle, "empty")
         assertTrue(library.observeLibrary(empty).first().isEmpty())
         val restored = replaceFrom(empty, null)
@@ -521,10 +519,16 @@ internal class ArchiveTransfersTest : TransferFixture() {
         assertEquals(IconDisplayMode.FOLLOW_THEME, row.iconDisplayMode)
         assertEquals(key, row.originalIconKey)
         assertEquals(mode, row.originalIconDisplayMode)
-        assertTrue(library.observeLibrary(restored).first().single().inUse)
+        assertFalse(library.observeLibrary(restored).first().single().inUse)
         assertArrayEquals(bytes, library.loadBytes(restored, key))
-        assertEquals(blocked, library.deleteIcon(restored, key))
         assertEquals(created, categories.update(restored, id, "丙", key, mode))
+        library.deleteIcon(restored, key).success()
+        val fallback = categories.observeAll(restored).first().single { it.id == id }
+        assertEquals("fallback", fallback.iconKey)
+        assertEquals("fallback", fallback.originalIconKey)
+        assertEquals(created, categories.update(restored, id, "丁", "fallback", mode))
+        val failed = CategorySaveResult.Failed(AppError.INVALID_ICON)
+        assertEquals(failed, categories.create(restored, type, "戊", "fallback", mode))
     }
 
     @Test

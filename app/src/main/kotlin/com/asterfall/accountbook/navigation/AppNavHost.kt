@@ -1,5 +1,9 @@
 package com.asterfall.accountbook.navigation
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
@@ -33,8 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -68,6 +74,7 @@ import com.asterfall.accountbook.feature.ledger.LedgerScreen
 import com.asterfall.accountbook.feature.ledger.LedgerViewModel
 import com.asterfall.accountbook.feature.ledger.MainActions
 import com.asterfall.accountbook.feature.ledger.Startup
+import com.asterfall.accountbook.feature.ledger.followDate
 import com.asterfall.accountbook.feature.search.SearchScreen
 import com.asterfall.accountbook.feature.settings.CaptureLink
 import com.asterfall.accountbook.feature.settings.CategoryScreen
@@ -90,8 +97,30 @@ internal fun AppNavHost(
     model: LedgerViewModel = hiltViewModel()
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.followDate() }
+    val context = LocalContext.current.applicationContext
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { model.refreshDate() }
+    LaunchedEffect(lifecycle, context, model) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = model.refreshDate()
+            }
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_DATE_CHANGED)
+                addAction(Intent.ACTION_TIME_CHANGED)
+                addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            }
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            try {
+                model.followDate()
+            } finally {
+                context.unregisterReceiver(receiver)
+            }
+        }
     }
     val startup by model.startup.collectAsStateWithLifecycle()
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -108,7 +137,6 @@ internal fun AppNavHost(
             }
 
             is Startup.Ready -> key(state.sessionEpoch) {
-                val context = LocalContext.current.applicationContext
                 LaunchedEffect(state.sessionEpoch) {
                     withContext(Dispatchers.IO) { context.catchUp(anchorOnly = true) }
                 }

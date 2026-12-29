@@ -33,6 +33,16 @@ class LedgerMonthPageTest {
     }
 
     @Test
+    fun deferredAlignmentOnlyAppliesWhenGestureReturnsToItsStartingMonth() {
+        val start = YearMonth.of(2026, 12)
+        val target = start.plusMonths(1)
+        val pending = PendingAlignment(start, target)
+        assertEquals(target, pending.resolve(start))
+        assertNull(pending.resolve(start.minusMonths(1)))
+        assertNull(pending.resolve(target))
+    }
+
+    @Test
     fun onlyTargetsOutsideTheWarmWindowNeedPreloading() {
         val loaded = setOf(monthAtPage(10), monthAtPage(11), monthAtPage(12))
         assertFalse(shouldPreloadMonth(monthAtPage(10), loaded))

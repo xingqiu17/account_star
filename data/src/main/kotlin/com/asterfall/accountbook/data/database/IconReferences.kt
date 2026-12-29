@@ -16,8 +16,9 @@ internal fun Set<String>.requireIconPair(
     if (SystemCategories.isSystemHidden(key)) {
         require(original == key)
     } else {
-        require(key in CategoryIconKeys.selectable || key in this)
-        require(original in CategoryIconKeys.selectable || original in this)
+        fun valid(icon: String) = icon in CategoryIconKeys.selectable ||
+            CategoryIconKeys.isFallbackKey(icon) || icon in this
+        require(valid(key) && valid(original))
     }
 }
 

@@ -41,7 +41,9 @@ class CategoryMaintenanceTest {
     @Test
     fun categoryNamesCountCodePointsAndKeysAreDistinct() {
         assertEquals(39, CategoryIconKeys.selectable.size)
-        assertEquals(40, CategoryIconKeys.all.size)
+        assertEquals(41, CategoryIconKeys.all.size)
+        assertFalse("fallback" in CategoryIconKeys.selectable)
+        assertFalse(SystemCategories.isSystemHidden("fallback"))
         assertTrue(NameRules.category("🍜".repeat(20)) is AppResult.Success)
         assertEquals(
             AppResult.Failure(AppError.NAME_TOO_LONG),

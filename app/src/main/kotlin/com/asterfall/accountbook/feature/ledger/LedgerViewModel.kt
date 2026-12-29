@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -36,6 +37,14 @@ internal sealed interface Load<out T> {
     data object Loading : Load<Nothing>
     data object Failed : Load<Nothing>
     data class Data<T>(val value: T) : Load<T>
+}
+
+internal suspend fun LedgerViewModel.followDate() {
+    refreshDate()
+    refreshTick.collectLatest {
+        delay(calendar.untilTomorrowMillis().coerceAtLeast(1L))
+        refreshDate()
+    }
 }
 
 internal fun <T> Flow<T>.load(scope: CoroutineScope) = map<T, Load<T>> { Load.Data(it) }
@@ -63,11 +72,13 @@ internal class LedgerViewModel @Inject constructor(
     private val categories: CategoryRepository,
     private val access: LedgerAccess,
     private val observe: ObserveMonthlyLedgerUseCase,
-    private val calendar: LedgerCalendar,
+    val calendar: LedgerCalendar,
     private val delete: DeleteTransactionUseCase
 ) : ViewModel() {
     val startup = MutableStateFlow<Startup>(Startup.Loading)
     val today = MutableStateFlow(calendar.today())
+    private val ticks = MutableStateFlow(0L)
+    val refreshTick = ticks.asStateFlow()
     val feed = MutableStateFlow<MonthFeed?>(null)
     private val window = MonthWindow()
     val feeds = window.snapshot.asStateFlow()
@@ -75,7 +86,8 @@ internal class LedgerViewModel @Inject constructor(
     private val cachedCategories = MutableStateFlow<List<Category>?>(null)
     val enabledCategories = cachedCategories.asStateFlow()
     private var categoryJob: Job? = null
-    private var selected = YearMonth.from(today.value)
+    var selected = YearMonth.from(today.value)
+        private set
     private var sessionEpoch = 0L
     private var sessionJob: Job? = null
     private var deleting: Job? = null
@@ -85,14 +97,23 @@ internal class LedgerViewModel @Inject constructor(
         open()
     }
 
-    suspend fun followDate() {
-        while (true) {
-            val previous = YearMonth.from(today.value)
-            today.value = calendar.today()
-            val current = YearMonth.from(today.value)
-            if (current != previous && current == selected.plusMonths(1)) select(selected)
-            delay(calendar.untilTomorrowMillis().coerceAtLeast(1L))
+    fun refreshDate() {
+        val latest = calendar.today()
+        val previous = YearMonth.from(today.value)
+        val current = YearMonth.from(latest)
+        today.value = latest
+        if (current != previous) {
+            when {
+                selected == previous || selected > current -> {
+                    selected = current
+                    select(selected)
+                }
+
+                current == selected.plusMonths(1) -> select(selected)
+            }
         }
+        // 同一天内改时也要取消旧倒计时，按新的北京时间重新安排零点。
+        ticks.value++
     }
 
     fun open() {
@@ -125,6 +146,9 @@ internal class LedgerViewModel @Inject constructor(
         var handle = initial
         while (true) {
             warmCategories(handle)
+            refreshDate()
+            selected = selected.coerceAtMost(YearMonth.from(today.value))
+                .coerceAtLeast(FIRST_LEDGER_MONTH)
             startup.value = Startup.Ready(handle, sessionEpoch)
             select(selected)
             when (val event = handle.events.firstOrNull()) {

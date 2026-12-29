@@ -39,10 +39,12 @@ class SaveCategoryUseCase(private val repository: CategoryRepository) {
     ): CategorySaveResult {
         val valid = NameRules.category(name)
         val mode = CategoryIconKeys.normalizedMode(iconKey, iconDisplayMode)
+        val allowed = CategoryIconKeys.isSelectableOrCustom(iconKey) ||
+            (id != null && CategoryIconKeys.isFallbackKey(iconKey))
         return when {
             valid is AppResult.Failure -> Failed(valid.error)
             SystemCategories.isReservedName(name) -> Failed(AppError.CATEGORY_DUPLICATE)
-            !CategoryIconKeys.isSelectableOrCustom(iconKey) -> Failed(AppError.INVALID_ICON)
+            !allowed -> Failed(AppError.INVALID_ICON)
             id != null -> repository.update(handle, id, name, iconKey, mode)
             else -> repository.create(handle, type, name, iconKey, mode)
         }

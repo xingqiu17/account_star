@@ -28,6 +28,15 @@
     <string name="icon_restore">恢复原图</string>
     <string name="icon_builtin">内置图标</string>
     <string name="icon_mine">我的图标</string>
+    <string name="icon_manager">我的图标 · 共 %1$d 个 ›</string>
+    <string name="icon_unused">未使用</string>
+    <string name="icon_usage">%1$d 个类别使用</string>
+    <string name="icon_user">%1$s（%2$s）</string>
+    <string name="icon_user_disabled">%1$s（%2$s · 已停用）</string>
+    <string name="icon_delete_users">以下 %1$d 个类别正在使用这个图标：</string>
+    <string name="icon_delete_originals">以下 %1$d 个类别仅将这个图标用作原图：</string>
+    <string name="icon_delete_original_effect">删除后，这些类别的当前图标不变。「恢复原图」将恢复到各自当前的图标。</string>
+    <string name="icon_delete_effect">删除后，有原图的类别将恢复原图，没有其他原图的类别将使用「未定义」图标。</string>
     <string name="icon_import">导入图标</string>
     <string name="icon_empty">导入 PNG、WebP、JPEG 或静态 SVG，支出和收入类别都可以使用。</string>
     <string name="icon_in_use">正在使用</string>

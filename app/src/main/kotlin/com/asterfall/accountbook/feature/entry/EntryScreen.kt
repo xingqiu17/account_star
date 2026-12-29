@@ -102,6 +102,7 @@ internal fun EntryScreen(
         live
     }
     LaunchedEffect(model) { model.attach(route.handle, route.mode, route.initialCategories) }
+    LaunchedEffect(route.today) { model.syncToday(route.today) }
     LaunchedEffect(state.completed, state.deleted, state.fault) {
         if (state.deleted) onExit(null)
         state.completed?.let { onExit(it) }
