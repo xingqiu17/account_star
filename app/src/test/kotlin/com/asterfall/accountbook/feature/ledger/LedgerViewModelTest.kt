@@ -200,14 +200,51 @@ class LedgerViewModelTest {
         beforeOpen.forEach { assertEquals(0, it.subscriptionCount.value) }
     }
 
+    private var now = clock.instant().minusMillis(1)
+    private val source = object : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId) = Clock.fixed(now, zone)
+        override fun instant() = now
+    }
+
     @Test
-    fun beijingMidnightAddsNewNeighborWithoutChangingSelection() {
-        var now = clock.instant().minusMillis(1)
-        val source = object : Clock() {
-            override fun getZone() = ZoneOffset.UTC
-            override fun withZone(zone: java.time.ZoneId) = Clock.fixed(now, zone)
-            override fun instant() = now
+    fun openingAcrossMonthChangeKeepsSelectionEvenBeforeReady() = withModel(source) { model ->
+        model.open()
+        now = clock.instant()
+        model.refreshDate()
+        runCurrent()
+        assertEquals(january, model.feed.value?.month)
+        model.open()
+        now = clock.instant().minusMillis(1)
+        model.refreshDate()
+        runCurrent()
+        assertEquals(december, model.feed.value?.month)
+        model.open()
+        now = Instant.parse("2026-11-01T00:00:00Z")
+        runCurrent()
+        assertEquals(december.minusMonths(1), model.feed.value?.month)
+    }
+
+    @Test
+    fun clockAdjustmentReschedulesBeijingMidnight() {
+        now = clock.instant().minusSeconds(600)
+        withModel(source) { model ->
+            val follow = CoroutineScope(Dispatchers.Main).launch { model.followDate() }
+            runCurrent()
+            now = clock.instant().minusSeconds(60)
+            model.refreshDate()
+            runCurrent()
+            now = clock.instant()
+            advanceTimeBy(60_000)
+            runCurrent()
+            follow.cancel()
+            assertEquals(january.atDay(1), model.today.value)
+            assertEquals(january, model.feed.value?.month)
         }
+    }
+
+    @Test
+    fun beijingMidnightFollowsCurrentMonthButPreservesHistoryAndClampsRollback() {
         withModel(source) { model ->
             val selected = model.feed.value
             assertEquals(december, selected?.month)
@@ -218,8 +255,15 @@ class LedgerViewModelTest {
             advanceTimeBy(1)
             runCurrent()
             follow.cancel()
-            assertSame(selected, model.feed.value)
-            assertEquals(january, model.feeds.value[january]?.month)
+            assertSame(selected, model.feeds.value[december])
+            assertEquals(january, model.feed.value?.month)
+            model.select(december)
+            now = Instant.parse("2027-02-01T00:00:00Z")
+            model.refreshDate()
+            assertEquals(december, model.feed.value?.month)
+            now = Instant.parse("2026-11-01T00:00:00Z")
+            model.refreshDate()
+            assertEquals(december.minusMonths(1), model.feed.value?.month)
         }
     }
 

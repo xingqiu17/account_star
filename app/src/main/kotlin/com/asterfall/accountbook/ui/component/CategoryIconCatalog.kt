@@ -44,6 +44,7 @@ object CategoryIconCatalog {
         "investment" to R.drawable.ic_category_investment,
         "gift_in" to R.drawable.ic_category_gift_in,
         "other_income" to R.drawable.ic_category_other_income,
+        CategoryIconKeys.FALLBACK_ICON_KEY to R.drawable.ic_category_undefined,
         "undefined" to R.drawable.ic_category_undefined
     )
 

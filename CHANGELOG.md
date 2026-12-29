@@ -1,5 +1,17 @@
 # 记账星 · 变更记录
 
+## [1.6.1] - 2026-12-29
+
+- **自定义类别图标删除死锁修复、独立管理入口与回退策略**：
+  - 修复新建类别选用自定义图标后 `original_icon_key` 永久引用导致该图标无论如何都无法删除的缺陷：新增与系统隐藏键 `"undefined"` 严格隔离的兜底键 `CategoryIconKeys.FALLBACK_ICON_KEY`（映射至 `R.drawable.ic_category_undefined` 渲染「未定义」图标，不放入 39 个内置可选网格，新建类别禁止选用，编辑已有类别允许保留以支持改名/启停保存）；`CustomIconDao.LIBRARY` 仅按当前 `icon_key` 统计在用态；`deleteIcon` 在单事务内以单条原子 `CASE WHEN` 更新全部受影响普通类别（仅原图引用同步对齐为当前图标；当前使用且有其他原图则恢复原图；当前使用且原图即被删图标则当前与原图一并回退为兜底「未定义」图标 `FOLLOW_THEME`），随后删除 `custom_icons` 记录并递增版本联动自动副本；完整兼容 `verifyIconReferences()` 与 `.accountbook` v4 导出/导入往返，不升 Room v4 / 备份 v4。
+  - 在「类别管理」顶栏下方、拖动网格外侧新增轻量「我的图标」独立入口条与独立管理底部面板（零影响长按拖动排序索引），单类编辑弹窗与独立面板均支持删除正在使用中的图标；删除确认弹窗提供可滚动完整受影响名单（区分「当前使用」与「仅原图引用」）；写操作期间禁止并发打开类别编辑器，并在解锁前同步刷新本地类别、图标库及打开中的编辑器草稿，同时在 `selectIcon()` 拒绝失效自定义键防止旧帧回调重新选中已删图标。
+- **息屏跨天 / 跨月记账日期同步修复与前台校时加固**：
+  - 修复停留在「记一笔」页（`EntryScreen`）息屏跨天再亮屏后仍记到前一天的缺陷：`EntryViewModel` 追踪默认跟随今天状态，在新增模式未手动改过日期（含初始未选类、已选类未保存、以默认今天点击「再记一笔」后以及保存失败重试前）跨天时自动将 `draft.date` 与 `baseline.date` 同步为新的今天；用户手动选定的历史日期与编辑已有账目模式均严格保持不变。
+  - 升级月末跨月体验：`LedgerViewModel` 抽出 `refreshDate()` 并将逻辑选中月份与订阅窗口分离（开库前或故障恢复期系统时间回调亦安全夹紧，避免首页空白）；当此前停留在旧的「本月」且跨入新月时，首页与图表页自动静默切至新的本月（翻页或过拉动画进行期间暂存目标、滑停后落位，用户主动滑向其他月则以用户选择为准；原本浏览历史月份保持不动）。
+  - 在 `AppNavHost` 补齐 `ON_RESUME` 即时校时，并在 `STARTED` 前台生命周期内动态注册 `ACTION_DATE_CHANGED` / `ACTION_TIME_CHANGED` / `ACTION_TIMEZONE_CHANGED`（`RECEIVER_NOT_EXPORTED`，离场即注销、零后台常驻、零新增权限），通过 `collectLatest` 取消旧计时并按最新北京时间重新安排下一次零点刷新。
+- **工程边界与维护**：`.gitignore` 新增忽略本地 `参考代码/`（已核实历史从未提交）；版本号升至 `1.6.1 (19)`；自动记账解析逻辑、Room v4、`.accountbook` v4 与 `AutoCaptureStore` v8 均保持不变。
+- **验证记录**：老法师三轮只读深度审查（累计定位 7 项问题：R1 6 项、R2 1 项关联竞态，全部闭环并补齐红绿回归测试，终审 `PASS`）；按用户确认跳过本机截图 `UI验收`；离线全量复检 `Verify-Offline.ps1 -Scope All` 通过（182/182，JVM **561/561**：`:domain` 134、`:data` 200、`:app` 227，失败/错误/跳过均为 0；ktlint、detekt、双模块 `lintDebug` 0 问题；Debug 与两份 androidTest APK 编译通过）；离线 `:app:assembleRelease --rerun-tasks` 通过（93/93，版本 `1.6.1 (19)`，未签名 APK `4,857,005` 字节，合并清单零 `INTERNET`/`FOREGROUND_SERVICE` 且无新增权限，R8 `mapping.txt` 10 项核心组件完整保留）；真机验收待执行（详见 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)）。
+
 ## [1.6.0] - 2026-12-29
 
 - **微信/支付宝无障碍自动记账与主动账单页同步（仿 Pebble 架构，纯离线单账本适配）**：

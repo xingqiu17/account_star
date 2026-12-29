@@ -24,7 +24,10 @@ class CustomIconRepositoryTest {
         override fun findBySha256(sha256: String) =
             rows.values.firstOrNull { it.contentSha256 == sha256 }?.meta()
         override fun exists(key: String) = key in rows
-        override fun isReferenced(key: String) = key in references
+        override fun replaceIcon(key: String, fallback: String) {
+            assertEquals("fallback", fallback)
+            references.remove(key)
+        }
         override fun insert(icon: CustomIconEntity) {
             check(rows.put(icon.iconKey, icon) == null)
         }
@@ -54,9 +57,9 @@ class CustomIconRepositoryTest {
         assertEquals(300, revision)
         rejected(AppError.ICON_LIMIT_REACHED) { add(solid(301)) }
         references.add(first.iconKey)
-        rejected(AppError.ICON_IN_USE) { dao.deleteIcon(first.iconKey) { revision++ } }
-        references.clear()
+        rejected(AppError.INVALID_ICON) { dao.deleteIcon("meal") { revision++ } }
         dao.deleteIcon(first.iconKey) { revision++ }
+        assertEquals(emptySet<String>(), references)
         assertEquals(301, revision)
         assertEquals(299, dao.count())
         rejected(AppError.INVALID_ICON) { dao.deleteIcon(first.iconKey) { revision++ } }

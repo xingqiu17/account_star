@@ -128,6 +128,7 @@ private fun validateName(name: String) {
 private fun LedgerSession.save(row: CategoryEntity, creating: Boolean = false): CategorySaveResult {
     val key = row.iconKey
     val selectable = key in CategoryIconKeys.selectable ||
+        (!creating && CategoryIconKeys.isFallbackKey(key)) ||
         (CategoryIconKeys.isCustomKey(key) && database.customIcons().exists(key))
     if (!selectable) throw Rejected(AppError.INVALID_ICON)
     validateName(row.name)

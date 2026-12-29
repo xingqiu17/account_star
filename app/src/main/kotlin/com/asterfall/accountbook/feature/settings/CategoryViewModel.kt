@@ -45,6 +45,41 @@ internal data class CategoryEditor(
     )
 }
 
+internal fun List<Category>.originalOnlyUsers(key: String) = filter {
+    it.originalIconKey == key && it.iconKey != key && !SystemCategories.isSystemHidden(it)
+}
+
+private fun Category.afterDeletion(key: String): Category = when {
+    iconKey == key && originalIconKey == key -> copy(
+        iconKey = CategoryIconKeys.FALLBACK_ICON_KEY,
+        originalIconKey = CategoryIconKeys.FALLBACK_ICON_KEY,
+        iconDisplayMode = IconDisplayMode.FOLLOW_THEME,
+        originalIconDisplayMode = IconDisplayMode.FOLLOW_THEME
+    )
+
+    iconKey == key -> copy(iconKey = originalIconKey, iconDisplayMode = originalIconDisplayMode)
+
+    originalIconKey == key -> copy(
+        originalIconKey = iconKey,
+        originalIconDisplayMode = iconDisplayMode
+    )
+
+    else -> this
+}
+
+private fun CategoryEditor.afterDeletion(key: String): CategoryEditor {
+    val updated = item?.afterDeletion(key)
+    return if (iconKey == key) {
+        copy(
+            item = updated,
+            iconKey = updated?.iconKey.orEmpty(),
+            mode = updated?.iconDisplayMode ?: IconDisplayMode.FOLLOW_THEME
+        )
+    } else {
+        copy(item = updated)
+    }
+}
+
 internal fun List<Category>.matchesActive(active: List<Category>) =
     mapTo(mutableSetOf()) { it.id } == active.mapTo(mutableSetOf()) { it.id }
 
@@ -62,6 +97,10 @@ internal class CategoryViewModel @Inject constructor(
     private val icons: CustomIconRepository
 ) : ViewModel() {
     val items = MutableStateFlow<List<Category>?>(null)
+    val library = MutableStateFlow<List<CustomIconEntry>?>(null)
+    val iconUsers = MutableStateFlow<Map<String, List<Category>>>(emptyMap())
+    val libraryBusy = MutableStateFlow(false)
+    val libraryError = MutableStateFlow<AppError?>(null)
     val preview = MutableStateFlow<List<Category>?>(null)
     private var countJob: Job? = null
     val orderError = MutableStateFlow<AppError?>(null)
@@ -74,6 +113,11 @@ internal class CategoryViewModel @Inject constructor(
         if (session != null) return
         session = handle
         viewModelScope.launch {
+            icons.observeLibrary(handle)
+                .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
+                .collect { library.value = it }
+        }
+        viewModelScope.launch {
             categories.observeAll(handle)
                 .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
                 .collect { rows ->
@@ -82,9 +126,15 @@ internal class CategoryViewModel @Inject constructor(
                     if (type != null && !order.matchesActive(rows.enabledFor(type))) {
                         preview.value = null
                     }
-                    items.value = rows
+                    publishItems(rows)
                 }
         }
+    }
+
+    private fun publishItems(rows: List<Category>) {
+        iconUsers.value = rows.filterNot { SystemCategories.isSystemHidden(it) }
+            .groupBy { it.iconKey }
+        items.value = rows
     }
 
     fun begin(type: TransactionType, id: Long): Boolean {
@@ -134,9 +184,11 @@ internal class CategoryViewModel @Inject constructor(
     }
 
     fun edit(type: TransactionType, item: Category? = null) {
-        if (item != null && SystemCategories.isSystemHidden(item)) return
+        if (libraryBusy.value || (item != null && SystemCategories.isSystemHidden(item))) return
         countJob?.cancel()
-        editor.value = CategoryEditor(type, item)
+        // 点击回调可能仍持有上一帧的类别对象。
+        val latest = item?.let { row -> items.value?.firstOrNull { it.id == row.id } ?: row }
+        editor.value = CategoryEditor(type, latest)
         val handle = session
         if (item == null || handle == null) return
         countJob = viewModelScope.launch {
@@ -163,11 +215,11 @@ internal class CategoryViewModel @Inject constructor(
         save(handle, current.type, name, current.iconKey, current.item?.id, current.mode)
     }
 
-    fun library() = icons.observeLibrary(requireNotNull(session))
-        .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
-
     fun selectIcon(key: String, mode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME) {
         val current = editor.value ?: return
+        // 旧帧的点击回调可能晚于删除事务返回。
+        val custom = CategoryIconKeys.isCustomKey(key)
+        if (custom && library.value.orEmpty().none { it.meta.iconKey == key }) return
         if (!current.saving) {
             editor.value = current.copy(
                 iconKey = key,
@@ -183,7 +235,12 @@ internal class CategoryViewModel @Inject constructor(
     }
 
     fun invalidIcon() {
-        editor.value = editor.value?.copy(error = AppError.INVALID_ICON_FILE)
+        val current = editor.value
+        if (current == null) {
+            libraryError.value = AppError.INVALID_ICON_FILE
+        } else {
+            editor.value = current.copy(error = AppError.INVALID_ICON_FILE)
+        }
     }
 
     fun importIcon(
@@ -191,33 +248,48 @@ internal class CategoryViewModel @Inject constructor(
         default: IconDisplayMode,
         selected: IconDisplayMode,
         onImported: () -> Unit = {}
-    ) = changeLibrary { handle, draft ->
-        when (val result = icons.importIcon(handle, bytes, default)) {
-            is AppResult.Success -> {
-                onImported()
-                draft.copy(iconKey = result.data.iconKey, mode = selected)
-            }
-
-            is AppResult.Failure -> failure(draft, result.error)
-        }
+    ) = changeLibrary({ icons.importIcon(it, bytes, default) }) { draft, meta ->
+        onImported()
+        draft?.copy(iconKey = meta.iconKey, mode = selected)
     }
 
-    fun deleteIcon(entry: CustomIconEntry) = changeLibrary { handle, draft ->
+    fun deleteIcon(entry: CustomIconEntry) {
         val key = entry.meta.iconKey
-        if (entry.inUse) return@changeLibrary draft.copy(error = AppError.ICON_IN_USE)
-        when (val result = icons.deleteIcon(handle, key)) {
-            is AppResult.Success -> if (draft.iconKey == key) draft.restored() else draft
-            is AppResult.Failure -> failure(draft, result.error)
+        changeLibrary({ icons.deleteIcon(it, key) }) { draft, _ ->
+            items.value?.let { rows -> publishItems(rows.map { it.afterDeletion(key) }) }
+            val users = iconUsers.value
+            library.value = library.value?.filterNot { it.meta.iconKey == key }?.map {
+                it.copy(inUse = it.meta.iconKey in users)
+            }
+            draft?.afterDeletion(key)
         }
     }
 
-    private fun changeLibrary(change: suspend (LedgerHandle, CategoryEditor) -> CategoryEditor?) {
-        val current = editor.value ?: return
-        if (current.saving) return
-        editor.value = current.copy(saving = true, error = null)
+    private fun <T> changeLibrary(
+        change: suspend (LedgerHandle) -> AppResult<T>,
+        success: (CategoryEditor?, T) -> CategoryEditor?
+    ) {
+        val handle = session ?: return
+        val draft = editor.value?.copy(error = null)
+        if (draft?.saving == true || libraryBusy.value) return
+        libraryBusy.value = true
+        libraryError.value = null
+        editor.value = draft?.copy(saving = true)
         viewModelScope.launch {
-            val next = change(requireNotNull(session), current.copy(error = null))
-            editor.value = next?.copy(transactionCount = editor.value?.transactionCount)
+            val next = when (val result = change(handle)) {
+                is AppResult.Success -> success(draft, result.data)
+
+                is AppResult.Failure -> if (draft != null) {
+                    failure(draft, result.error)
+                } else {
+                    libraryError.value = result.error
+                    null
+                }
+            }
+            if (draft != null) {
+                editor.value = next?.copy(transactionCount = editor.value?.transactionCount)
+            }
+            libraryBusy.value = false
         }
     }
 

@@ -42,9 +42,12 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class EntryViewModelTest {
     private val dispatcher = StandardTestDispatcher()
-    private val calendar = LedgerCalendar(
-        Clock.fixed(Instant.parse("2026-12-19T00:00:00Z"), ZoneOffset.UTC)
-    )
+    private var now = Instant.parse("2026-12-19T00:00:00Z")
+    private val calendar = LedgerCalendar(object : Clock() {
+        override fun getZone() = ZoneOffset.UTC
+        override fun withZone(zone: java.time.ZoneId) = Clock.fixed(now, zone)
+        override fun instant() = now
+    })
     private val month = YearMonth.from(calendar.today())
     private val outcomes = Channel<AppResult<Long>>(Channel.UNLIMITED)
     private val entries = mutableListOf<NewTransaction>()
@@ -281,6 +284,67 @@ class EntryViewModelTest {
     }
 
     @Test
+    fun syncMovesDefaultAndBaselineButNotManualOrEditedDates() {
+        val initial = calendar.today()
+        model.syncToday(initial.plusDays(1))
+        assertEquals(initial.plusDays(1), model.state.value.baseline.date)
+        assertEquals(initial.plusDays(1), model.state.value.draft.date)
+        assertEquals("测试", model.state.value.draft.name)
+        model.date(initial.minusDays(1))
+        model.syncToday(initial.plusDays(2))
+        assertEquals(initial.minusDays(1), model.state.value.draft.date)
+        model.date(initial)
+        model.syncToday(initial.plusDays(2))
+        assertEquals(initial.plusDays(2), model.state.value.draft.date)
+        model = newModel()
+        model.attach(handle, EntryMode.Edit(1))
+        dispatcher.scheduler.runCurrent()
+        model.date(initial)
+        model.syncToday(initial.plusDays(1))
+        assertEquals(initial, model.state.value.draft.date)
+    }
+
+    @Test
+    fun failedWriteAcrossMidnightResyncsBeforeRetry() {
+        val first = calendar.today()
+        model.submit(SaveIntent.NEXT, month)
+        dispatcher.scheduler.runCurrent()
+        now = now.plusSeconds(86400)
+        model.syncToday(calendar.today())
+        outcomes.trySend(AppResult.Failure(AppError.WRITE_FAILED))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(calendar.today(), model.state.value.baseline.date)
+        assertEquals(calendar.today(), model.state.value.draft.date)
+        assertEquals(AppError.WRITE_FAILED, model.state.value.error)
+        outcomes.trySend(AppResult.Success(1))
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(listOf(first, first.plusDays(1)), entries.map { it.date })
+    }
+
+    @Test
+    fun submitChecksTodayEvenBeforeRouteRefresh() {
+        now = now.plusSeconds(86400)
+        outcomes.trySend(AppResult.Success(1))
+        model.submit(SaveIntent.RETURN, month)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(calendar.today(), entries.single().date)
+    }
+
+    @Test
+    fun nextUsesLatestTodayWhenSaveSpansMidnight() {
+        model.submit(SaveIntent.NEXT, month)
+        dispatcher.scheduler.runCurrent()
+        now = now.plusSeconds(86400)
+        model.syncToday(calendar.today())
+        assertEquals(calendar.today().minusDays(1), model.state.value.draft.date)
+        outcomes.trySend(AppResult.Success(1))
+        dispatcher.scheduler.runCurrent()
+        assertEquals(calendar.today(), model.state.value.draft.date)
+        assertFalse(model.state.value.dirty)
+    }
+
+    @Test
     fun retryRetainsContinuousIntentAndResetsBaseline() {
         model.date(calendar.today().minusDays(1))
         outcomes.trySend(AppResult.Failure(AppError.NO_SPACE))
@@ -296,7 +360,8 @@ class EntryViewModelTest {
         assertNull(state.completed)
         assertFalse(state.panelOpen)
         assertFalse(state.dirty)
-        assertEquals(calendar.today().minusDays(1), state.draft.date)
+        model.syncToday(calendar.today().plusDays(1))
+        assertEquals(calendar.today().minusDays(1), model.state.value.draft.date)
         assertTrue(state.names.isEmpty())
         assertNull(state.draft.categoryId)
         fill()

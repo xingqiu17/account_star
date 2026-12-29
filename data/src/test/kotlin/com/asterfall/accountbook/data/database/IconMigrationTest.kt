@@ -2,7 +2,7 @@ package com.asterfall.accountbook.data.database
 
 import com.asterfall.accountbook.data.backup.counts
 import com.asterfall.accountbook.data.database.dao.LIBRARY
-import com.asterfall.accountbook.data.database.dao.REFERENCED
+import com.asterfall.accountbook.data.database.dao.REPLACE_ICON
 import com.asterfall.accountbook.data.icon.iconRow
 import com.asterfall.accountbook.data.icon.solid
 import com.asterfall.accountbook.domain.repository.BookCounts
@@ -38,7 +38,7 @@ class IconMigrationTest {
     }
 
     @Test
-    fun libraryAndDeleteGuardAgreeOnEnabledDisabledAndOnlyOriginalReferences() =
+    fun deleteRewritesAllPairsIncludingDisabledButUsageCountsOnlyCurrent() =
         migratedLedger { sql, db ->
             val icon = iconRow(solid(1))
             val key = icon.iconKey
@@ -51,10 +51,6 @@ class IconMigrationTest {
             }
             fun checkUsage(expected: Boolean) {
                 db.verifyIconReferences()
-                db.query(REFERENCED.replace(":key", "'$key'")).use {
-                    assertTrue(it.moveToFirst())
-                    assertEquals(expected, it.getInt(0) == 1)
-                }
                 sql.createStatement().executeQuery(LIBRARY).use {
                     assertTrue(it.next())
                     assertEquals(6, it.metaData.columnCount)
@@ -68,8 +64,26 @@ class IconMigrationTest {
             db.execSQL("UPDATE categories SET is_enabled=0 WHERE id=1")
             checkUsage(true)
             db.execSQL("UPDATE categories SET icon_key='meal', original_icon_key='$key' WHERE id=1")
+            checkUsage(false)
+            db.execSQL("UPDATE categories SET icon_key='$key' WHERE id=2")
+            db.execSQL("UPDATE categories SET icon_key='$key', original_icon_key='$key' WHERE id=3")
+            db.execSQL("UPDATE categories SET icon_display_mode='ORIGINAL_COLOR' WHERE id<>1")
+            db.execSQL(
+                "UPDATE categories SET original_icon_display_mode='ORIGINAL_COLOR' WHERE id<>2"
+            )
             checkUsage(true)
+            db.execSQL(REPLACE_ICON.replace(":key", "'$key'").replace(":fallback", "'fallback'"))
+            checkUsage(false)
             db.execSQL("DELETE FROM custom_icons")
+            db.verifyIconReferences()
+            db.query("SELECT icon_key,original_icon_key FROM categories ORDER BY id").use { rows ->
+                for (expected in listOf("meal", "salary", "fallback")) {
+                    assertTrue(rows.moveToNext())
+                    assertEquals(expected, rows.getString(0))
+                    assertEquals(expected, rows.getString(1))
+                }
+            }
+            db.execSQL("UPDATE categories SET original_icon_key='$key' WHERE id=1")
             assertThrows(IllegalArgumentException::class.java) { db.verifyIconReferences() }
         }
 }

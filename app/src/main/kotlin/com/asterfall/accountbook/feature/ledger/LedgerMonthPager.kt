@@ -42,6 +42,7 @@ import java.time.YearMonth
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -53,6 +54,10 @@ internal fun pageOfMonth(month: YearMonth): Int =
     ChronoUnit.MONTHS.between(FIRST_LEDGER_MONTH, month).toInt()
 
 internal fun ledgerMonthCount(current: YearMonth): Int = pageOfMonth(current) + 1
+
+internal class PendingAlignment(private val start: YearMonth, private val target: YearMonth) {
+    fun resolve(settled: YearMonth) = target.takeIf { settled == start }
+}
 
 internal fun shouldPreloadMonth(target: YearMonth, loaded: Set<YearMonth>): Boolean =
     target !in loaded
@@ -104,6 +109,19 @@ internal class LedgerMonthPager(
         select(month)
     }
 
+    suspend fun align(month: YearMonth) {
+        val target = if (busy) {
+            val pending = PendingAlignment(confirmed, month)
+            snapshotFlow { busy }.first { !it }
+            pending.resolve(monthAtPage(state.settledPage)) ?: return
+        } else {
+            month
+        }
+        val page = pageOfMonth(target)
+        if (state.currentPage != page) state.scrollToPage(page)
+        confirmed = target
+    }
+
     fun jump(month: YearMonth, vertical: VerticalTransition? = null) {
         transition = vertical
         confirm(month)
@@ -141,8 +159,11 @@ internal fun LedgerMonths(
 ) {
     val motionDisabled = rememberMotionDisabled()
     val state = pager.state
+    // 只在进入或日历跨月时校准，远月预热的临时 feed 不得打断手势。
+    LaunchedEffect(state, YearMonth.from(today)) {
+        pager.align(model.selected)
+    }
     LaunchedEffect(state) {
-        model.feed.value?.let { state.scrollToPage(pageOfMonth(it.month)) }
         launch {
             snapshotFlow {
                 state.layoutInfo.visiblePagesInfo.map { it.index } to state.targetPage

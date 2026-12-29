@@ -54,7 +54,7 @@ internal fun IconPicker(
 ) {
     val custom = CategoryIconKeys.isCustomKey(editor.iconKey)
     var mine by rememberSaveable { mutableStateOf(custom) }
-    val library by remember(model) { model.library() }.collectAsStateWithLifecycle(null)
+    val library by model.library.collectAsStateWithLifecycle()
     val entries = remember(library) { library.orEmpty().associateBy { it.meta.iconKey } }
     val rows = remember(mine, entries) {
         (if (mine) entries.keys else CategoryIconKeys.selectable).chunked(COLUMNS)
@@ -123,10 +123,12 @@ private fun IconRow(
 }
 
 @Composable
-private fun DeleteIcon(entry: CustomIconEntry, model: CategoryViewModel) {
-    var confirm by remember(entry) { mutableStateOf(false) }
-    TextButton(onClick = { confirm = true }, enabled = !entry.inUse) {
-        Text(stringResource(if (entry.inUse) R.string.icon_in_use else R.string.icon_delete))
+internal fun DeleteIcon(entry: CustomIconEntry, model: CategoryViewModel) {
+    var confirm by remember(entry.meta.iconKey) { mutableStateOf(false) }
+    val busy by model.libraryBusy.collectAsStateWithLifecycle()
+    val categories by model.items.collectAsStateWithLifecycle()
+    TextButton(onClick = { confirm = true }, enabled = !busy && categories != null) {
+        Text(stringResource(R.string.icon_delete))
     }
     if (confirm) {
         AccountBookDialog(
@@ -135,12 +137,19 @@ private fun DeleteIcon(entry: CustomIconEntry, model: CategoryViewModel) {
                 confirm = false
                 model.deleteIcon(entry)
             }
-        ) { Text(stringResource(R.string.icon_delete_confirm)) }
+        ) {
+            val users by model.iconUsers.collectAsStateWithLifecycle()
+            val key = entry.meta.iconKey
+            val originals = remember(categories, key) {
+                categories.orEmpty().originalOnlyUsers(key)
+            }
+            IconDeleteMessage(users[key].orEmpty(), originals)
+        }
     }
 }
 
 @Composable
-private fun rememberImport(model: CategoryViewModel, imported: () -> Unit): () -> Unit {
+internal fun rememberImport(model: CategoryViewModel, imported: () -> Unit): () -> Unit {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var source by remember { mutableStateOf<Bitmap?>(null) }

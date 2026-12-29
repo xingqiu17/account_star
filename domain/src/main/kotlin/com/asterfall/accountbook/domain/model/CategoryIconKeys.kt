@@ -9,7 +9,10 @@ object CategoryIconKeys {
         "family", "parcel", "salary", "part_time", "investment", "gift_in", "other_income"
     )
     val system = setOf("undefined")
-    val all = selectable + system
+    const val FALLBACK_ICON_KEY = "fallback"
+    val all = selectable + system + setOf(FALLBACK_ICON_KEY)
+
+    fun isFallbackKey(key: String) = key == FALLBACK_ICON_KEY
 
     const val CUSTOM_PREFIX = "custom:"
     const val MAX_CUSTOM_ICONS = 300

@@ -93,7 +93,9 @@ internal class FakeIcons : CustomIconRepository {
             1,
             1
         )
+    val other = meta.copy(iconKey = "custom:" + "b".repeat(32), contentSha256 = "b".repeat(64))
     val library = MutableStateFlow(emptyList<CustomIconEntry>())
+    var delayDeleteEmission = false
     var deletes = 0
     var importError: AppError? = null
     override fun observeLibrary(handle: LedgerHandle) = library
@@ -104,19 +106,64 @@ internal class FakeIcons : CustomIconRepository {
         defaultDisplayMode: IconDisplayMode
     ): AppResult<CustomIconMeta> {
         importError?.let { return AppResult.Failure(it) }
-        if (library.value.isEmpty()) library.value = listOf(CustomIconEntry(meta, false))
+        if (library.value.none { it.meta == meta }) library.value += CustomIconEntry(meta, false)
         return AppResult.Success(meta)
     }
 
     override suspend fun deleteIcon(handle: LedgerHandle, iconKey: String): AppResult<Unit> {
         deletes++
-        library.value = emptyList()
+        if (!delayDeleteEmission) {
+            library.value = library.value.filterNot { it.meta.iconKey == iconKey }
+        }
         return AppResult.Success(Unit)
     }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CategoryViewModelTest {
+    private fun iconModel(repo: FakeCategories, icons: FakeIcons) = CategoryViewModel(
+        repo,
+        SaveCategoryUseCase(repo),
+        SetCategoryEnabledUseCase(repo),
+        ReorderCategoriesUseCase(repo),
+        icons
+    )
+
+    @Test
+    fun deletedIconCannotBeReselectedBeforeLibraryEmission() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val deleted = CustomIconEntry(icons.meta, true)
+            val original = CustomIconEntry(icons.other, false)
+            icons.library.value = listOf(deleted, original)
+            icons.delayDeleteEmission = true
+            val model = iconModel(repo, icons)
+            val type = TransactionType.EXPENSE
+            val key = deleted.meta.iconKey
+            val item = Category(1, type, "甲", original.meta.iconKey, false, true)
+                .copy(iconKey = key)
+            repo.rows = listOf(CategoryItem(item, 0))
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            dispatcher.scheduler.advanceUntilIdle()
+            model.edit(type, item)
+            model.deleteIcon(deleted)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(listOf(deleted, original), icons.library.value)
+            assertEquals(listOf(original.copy(inUse = true)), model.library.value)
+            assertEquals(original.meta.iconKey, model.editor.value?.iconKey)
+            model.selectIcon(key, IconDisplayMode.ORIGINAL_COLOR)
+            assertEquals(original.meta.iconKey, model.editor.value?.iconKey)
+            assertEquals(IconDisplayMode.FOLLOW_THEME, model.editor.value?.mode)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun editModeRestoreAndLibraryChangesStayInDraft() {
         val dispatcher = StandardTestDispatcher()
@@ -124,15 +171,9 @@ class CategoryViewModelTest {
         try {
             val repo = FakeCategories()
             val icons = FakeIcons()
-            val model = CategoryViewModel(
-                repo,
-                SaveCategoryUseCase(repo),
-                SetCategoryEnabledUseCase(repo),
-                ReorderCategoriesUseCase(repo),
-                icons
-            )
+            val model = iconModel(repo, icons)
             val type = TransactionType.INCOME
-            val key = "custom:" + "b".repeat(32)
+            val key = icons.other.iconKey
             val original = IconDisplayMode.ORIGINAL_COLOR
             val theme = IconDisplayMode.FOLLOW_THEME
             val item = Category(1, type, "测试", key, false, false, iconDisplayMode = original)
@@ -140,6 +181,8 @@ class CategoryViewModelTest {
             model.attach(object : LedgerHandle {
                 override val invalidation = emptyFlow<AppError>()
             })
+            icons.library.value = listOf(CustomIconEntry(icons.other, true))
+            dispatcher.scheduler.advanceUntilIdle()
             model.edit(type, item)
             model.selectIcon(key, theme)
             assertEquals(true, model.editor.value?.canRestore)
@@ -154,7 +197,7 @@ class CategoryViewModelTest {
                 model.importIcon(byteArrayOf(1), theme, original)
                 dispatcher.scheduler.advanceUntilIdle()
             }
-            val entry = icons.library.value.single()
+            val entry = icons.library.value.single { it.meta == icons.meta }
             assertEquals(entry.meta.iconKey, model.editor.value?.iconKey)
             assertEquals(original, model.editor.value?.mode)
             model.submit(item.name)
@@ -162,13 +205,151 @@ class CategoryViewModelTest {
             assertEquals(entry.meta.iconKey to original, repo.submitted)
             model.deleteIcon(entry.copy(inUse = true))
             dispatcher.scheduler.advanceUntilIdle()
-            assertEquals(AppError.ICON_IN_USE, model.editor.value?.error)
-            assertEquals(0, icons.deletes)
+            assertNull(model.editor.value?.error)
+            assertEquals(key, model.editor.value?.iconKey)
+            assertEquals(original, model.editor.value?.mode)
+            val changed = item.copy(originalIconKey = "meal", originalIconDisplayMode = theme)
+            model.items.value = listOf(changed)
+            model.edit(type, changed)
+            model.importIcon(byteArrayOf(1), theme, theme)
+            dispatcher.scheduler.advanceUntilIdle()
             model.deleteIcon(entry)
             dispatcher.scheduler.advanceUntilIdle()
             assertEquals(key, model.editor.value?.iconKey)
             assertEquals(original, model.editor.value?.mode)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun standaloneLibraryChangesAndNewDraftDeletion() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo),
+                icons
+            )
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            val theme = IconDisplayMode.FOLLOW_THEME
+            val original = IconDisplayMode.ORIGINAL_COLOR
+            model.importIcon(byteArrayOf(1), theme, original)
+            dispatcher.scheduler.advanceUntilIdle()
+            val entry = icons.library.value.single()
+            model.deleteIcon(entry)
+            dispatcher.scheduler.advanceUntilIdle()
             assertEquals(1, icons.deletes)
+            assertNull(model.editor.value)
+            model.edit(TransactionType.INCOME)
+            model.importIcon(byteArrayOf(1), theme, original)
+            dispatcher.scheduler.advanceUntilIdle()
+            model.deleteIcon(entry)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals("", model.editor.value?.iconKey)
+            assertEquals(theme, model.editor.value?.mode)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun originalOnlyImpactIncludesAllDisabledRowsWithoutDuplicatingCurrentUsers() {
+        val key = FakeIcons().meta.iconKey
+        val current = Category(1, TransactionType.INCOME, "甲", key, false, true)
+        val originals = List(8) { current.copy(id = it + 2L, iconKey = "meal", isEnabled = false) }
+        val rows = originals + current + current.copy(id = 10, iconKey = "undefined")
+        assertEquals(originals, rows.originalOnlyUsers(key))
+    }
+
+    @Test
+    fun standaloneDeletionBlocksEditingUntilLocalRowsAreRepaired() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo),
+                icons
+            )
+            val type = TransactionType.EXPENSE
+            val key = icons.meta.iconKey
+            val item = Category(1, type, "甲", key, false, true)
+            repo.rows = listOf(CategoryItem(item, 0))
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            dispatcher.scheduler.advanceUntilIdle()
+            model.deleteIcon(CustomIconEntry(icons.meta, true))
+            model.edit(type, item)
+            assertNull(model.editor.value)
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(false, model.libraryBusy.value)
+            assertEquals("fallback", model.items.value?.single()?.iconKey)
+            assertNull(model.iconUsers.value[key])
+            model.edit(type, item)
+            assertEquals("fallback", model.editor.value?.iconKey)
+            assertEquals("fallback", model.editor.value?.item?.originalIconKey)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun deletionUpdatesBothSavedKeysAndOnlyCountsCurrentUsers() {
+        val dispatcher = StandardTestDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            val repo = FakeCategories()
+            val icons = FakeIcons()
+            val model = CategoryViewModel(
+                repo,
+                SaveCategoryUseCase(repo),
+                SetCategoryEnabledUseCase(repo),
+                ReorderCategoriesUseCase(repo),
+                icons
+            )
+            val entry = CustomIconEntry(icons.meta, true)
+            val key = entry.meta.iconKey
+            val type = TransactionType.EXPENSE
+            val color = IconDisplayMode.ORIGINAL_COLOR
+            val both = Category(1, type, "甲", key, false, false, iconDisplayMode = color)
+            val current = Category(2, type, "乙", "meal", false, true).copy(iconKey = key)
+            val original = both.copy(
+                id = 3,
+                iconKey = "game",
+                iconDisplayMode = IconDisplayMode.FOLLOW_THEME
+            )
+            repo.rows = listOf(both, current, original).map { CategoryItem(it, 0) }
+            model.attach(object : LedgerHandle {
+                override val invalidation = emptyFlow<AppError>()
+            })
+            dispatcher.scheduler.advanceUntilIdle()
+            assertEquals(listOf(both, current), model.iconUsers.value[key])
+            val cases = listOf(both to "fallback", current to "meal", original to "game")
+            for ((item, expected) in cases) {
+                model.items.value = repo.rows.map { it.category }
+                model.edit(type, item)
+                model.deleteIcon(entry)
+                dispatcher.scheduler.advanceUntilIdle()
+                val draft = requireNotNull(model.editor.value)
+                assertEquals(expected, draft.item?.iconKey)
+                assertEquals(expected, draft.item?.originalIconKey)
+                assertEquals(expected, draft.iconKey)
+                assertEquals(IconDisplayMode.FOLLOW_THEME, draft.mode)
+                assertEquals(false, draft.canRestore)
+            }
         } finally {
             Dispatchers.resetMain()
         }

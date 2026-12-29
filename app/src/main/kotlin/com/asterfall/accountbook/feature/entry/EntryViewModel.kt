@@ -32,6 +32,7 @@ internal data class EntryUiState(
     val baseline: EntryDraft,
     val draft: EntryDraft = baseline,
     val mode: EntryMode = EntryMode.Create,
+    val followsToday: Boolean = mode is EntryMode.Create,
     val original: Transaction? = null,
     val categories: List<Category>? = null,
     val names: List<String> = emptyList(),
@@ -55,7 +56,7 @@ internal class EntryViewModel @Inject constructor(
     private val transactions: TransactionRepository,
     private val save: SaveTransactionUseCase,
     private val delete: DeleteTransactionUseCase,
-    calendar: LedgerCalendar
+    private val calendar: LedgerCalendar
 ) : ViewModel() {
     val state = MutableStateFlow(EntryUiState(EntryDraft(calendar.today())))
     private val current get() = state.value
@@ -69,7 +70,11 @@ internal class EntryViewModel @Inject constructor(
     ) {
         if (handle != null) return
         handle = session
-        state.value = current.copy(mode = mode, categories = initialCategories)
+        state.value = current.copy(
+            mode = mode,
+            followsToday = mode is EntryMode.Create,
+            categories = initialCategories
+        )
         viewModelScope.launch {
             categories.enabled(session)
                 .catch { state.value = current.copy(fault = AppError.LEDGER_UNAVAILABLE) }
@@ -111,7 +116,14 @@ internal class EntryViewModel @Inject constructor(
         }
     }
 
-    fun date(value: LocalDate) = edit(current.draft.copy(date = value))
+    fun date(value: LocalDate) {
+        if (current.locked) return
+        state.value = current.copy(
+            followsToday = current.mode is EntryMode.Create && value == calendar.today(),
+            draft = current.draft.copy(date = value),
+            error = null
+        )
+    }
 
     fun type(value: TransactionType) {
         if (current.locked || current.draft.type == value) return
@@ -161,6 +173,7 @@ internal class EntryViewModel @Inject constructor(
 
     fun submit(intent: SaveIntent, browsing: YearMonth) {
         val session = handle ?: return
+        syncToday(calendar.today())
         val snapshot = current
         if (snapshot.locked) return
         val action = if (intent == SaveIntent.DELETE) intent else snapshot.retry ?: intent
@@ -176,14 +189,29 @@ internal class EntryViewModel @Inject constructor(
                 save(session, snapshot.draft, snapshot.mode, snapshot.original?.updatedAt)
             }
             when (result) {
-                is AppResult.Failure -> state.value = current.failed(action, result.error)
+                is AppResult.Failure -> {
+                    state.value = current.failed(action, result.error)
+                    syncToday(calendar.today())
+                }
 
                 is AppResult.Success -> {
                     namesJob?.cancel()
-                    state.value = current.saved(action, browsing)
+                    state.value = current.saved(action, browsing, calendar)
                 }
             }
         }
+    }
+}
+
+internal fun EntryViewModel.syncToday(today: LocalDate) {
+    val snapshot = state.value
+    if (snapshot.mode !is EntryMode.Create || snapshot.locked || !snapshot.followsToday) return
+    if (snapshot.draft.date != today || snapshot.baseline.date != today) {
+        state.value = snapshot.copy(
+            baseline = snapshot.baseline.copy(date = today),
+            draft = snapshot.draft.copy(date = today),
+            error = snapshot.error.takeUnless { it == AppError.INVALID_DATE }
+        )
     }
 }
 
@@ -207,7 +235,11 @@ private fun EntryUiState.loaded(row: Transaction): EntryUiState {
     return copy(original = row, draft = initial, baseline = initial, panelOpen = true)
 }
 
-private fun EntryUiState.saved(intent: SaveIntent, browsing: YearMonth): EntryUiState {
+private fun EntryUiState.saved(
+    intent: SaveIntent,
+    browsing: YearMonth,
+    calendar: LedgerCalendar
+): EntryUiState {
     val month = YearMonth.from(draft.date)
     return when (intent) {
         SaveIntent.DELETE -> copy(deleted = true, saving = false)
@@ -215,7 +247,8 @@ private fun EntryUiState.saved(intent: SaveIntent, browsing: YearMonth): EntryUi
         SaveIntent.RETURN -> copy(completed = month, saving = false)
 
         SaveIntent.NEXT -> EntryUiState(
-            baseline = EntryDraft(draft.date, draft.type),
+            baseline = EntryDraft(if (followsToday) calendar.today() else draft.date, draft.type),
+            followsToday = followsToday,
             categories = categories,
             notice = month.takeIf { it != browsing }
         )
