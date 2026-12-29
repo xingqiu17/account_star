@@ -57,19 +57,19 @@ internal fun AutoCaptureScreen(
     val system by model.status.collectAsStateWithLifecycle()
     val phase by model.phase.collectAsStateWithLifecycle()
     val connected by BillNotificationListenerService.connected.collectAsStateWithLifecycle()
-    val alipayConnected by AlipayAccessibilityService.connected.collectAsStateWithLifecycle()
+    val billConnected by BillAccessibilityService.connected.collectAsStateWithLifecycle()
     var dialog by rememberSaveable { mutableStateOf<CaptureOption?>(null) }
     LifecycleResumeEffect(model) {
         model.refreshStatus(reconnect = true)
         onPauseOrDispose { }
     }
-    LaunchedEffect(connected, phase, alipayConnected) {
+    LaunchedEffect(connected, phase, billConnected) {
         if (system != null || phase == RebindPhase.NO_ACCESS) model.refreshStatus(reconnect = false)
     }
     val status = system?.copy(
         connected = connected,
         phase = phase,
-        alipayAccessibilityConnected = alipayConnected
+        accessibilityConnected = billConnected
     )
     dialog?.let { option ->
         val close = { dialog = null }
@@ -81,6 +81,7 @@ internal fun AutoCaptureScreen(
     val pending by model.pending.collectAsStateWithLifecycle()
     pending?.let { CaptureDetails(it, { model.pending.value = null }, model::accept) }
     SourceConsent(model, requestPermission)
+    model.billSync?.let { BillStartDialog(it) }
     Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -118,7 +119,7 @@ private fun AutoCaptureConfig.CaptureCards(
             if (failed) Warning(R.string.capture_failed)
         }
         item(key = "listener") { ListenerCard(config, status, model, show) }
-        item(key = "alipay-page") { AlipayCard(config, status, model, show) }
+        item(key = "accessibility") { AccessibilityCard(config, status, model, show) }
         item(key = "sms") { SmsCard(config, status, model, show) }
         item(key = "mappings") {
             SectionTitle(R.string.mapping_group)
@@ -149,8 +150,8 @@ private fun SourceConsent(model: AutoCaptureViewModel, requestPermission: (Strin
         if (current == null) return@LaunchedEffect
         val status = withContext(Dispatchers.IO) { CaptureStatusChecker.read(context) }
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        if (current == CapturePermissionRequest.ALIPAY_ACCESSIBILITY &&
-            !status.alipayAccessibilityAccess
+        if (current == CapturePermissionRequest.ACCESSIBILITY &&
+            !status.accessibilityAccess
         ) {
             context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS)
         }
@@ -235,28 +236,33 @@ private fun ListenerCard(
 }
 
 @Composable
-private fun AlipayCard(
+private fun AccessibilityCard(
     config: AutoCaptureConfig,
     status: CaptureStatus?,
     model: AutoCaptureViewModel,
     show: (CaptureOption) -> Unit
 ) {
     val context = LocalContext.current
-    val option = CaptureOption.ALIPAY_ACCESSIBILITY
+    val option = CaptureOption.ACCESSIBILITY
     SectionTitle(R.string.capture_a11y_group)
     SettingsCard {
-        CaptureSwitch(show, option, config.alipayAccessibilityEnabled, config.masterEnabled) {
+        CaptureSwitch(show, option, config.accessibilityEnabled, config.masterEnabled) {
             model.request(option, it)
         }
-        if (config.alipayAccessibilityEnabled || status?.alipayAccessibilityAccess == true) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                AlipayChecks(status)
-                TextButton(
-                    onClick = { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text(stringResource(R.string.capture_a11y_settings)) }
-            }
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            AccessibilityChecks(status)
+            TextButton(
+                onClick = { context.settings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(stringResource(R.string.capture_a11y_settings)) }
         }
+        SettingDivider()
+        val page = CaptureOption.WECHAT_PAGE
+        CaptureSwitch(show, page, config.wechatAccessibilityEnabled, config.billSyncEnabled) {
+            model.toggle(page, it)
+        }
+        SettingDivider()
+        model.billSync?.let { BillSyncActions(it, status?.billSyncReady(config) == true) }
     }
 }
 

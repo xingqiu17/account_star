@@ -6,12 +6,15 @@ import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.BillSyncProvider
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
+import com.asterfall.accountbook.domain.rule.BillSyncPatrol
 import com.asterfall.accountbook.domain.rule.CaptureMessageParser
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.SystemCategories
+import com.asterfall.accountbook.domain.rule.WeChatBillParser
 import java.io.File
 import java.time.Clock
 import java.time.Instant
@@ -97,6 +100,44 @@ class AutoCaptureTest {
         store.begin(java.util.UUID.randomUUID().toString())
         assertNull(manager.openExistingOnly())
         assertFalse(store.database.exists())
+    }
+
+    @Test
+    fun billWritesNotifyOnlyOnceAfterFinishingOnSameSession() = fixture {
+        val session = manager.open()
+        settings.setAccessibilityEnabled(true)
+        val changed = mutableListOf<Long>()
+        val copies = mutableListOf<Long>()
+        manager.changed = { id, revision ->
+            assertEquals(session.id, id)
+            changed += revision
+        }
+        val repo = RoomAutoCaptureRepository(manager, settings, calendar) { handle, revision ->
+            assertTrue(handle === session.handle)
+            copies += revision
+        }
+        val batch = requireNotNull(repo.beginBillSync(BillSyncProvider.WECHAT, 0))
+        val patrol = BillSyncPatrol(batch, null, clock.millis())
+        val rows = List(3) { "合成店,今天 07:59,支出7.50元" }
+        patrol.observe(WeChatBillParser.parse(rows, clock.millis()), atTop = true, atBottom = true)
+        val signals = patrol.result().signals
+        assertEquals(3, signals.size)
+        for (signal in signals) {
+            assertTrue(repo.ingestBillSync(signal, batch) is AutoCaptureOutcome.Saved)
+            assertTrue(changed.isEmpty())
+            assertTrue(copies.isEmpty())
+        }
+        repo.finishBillSync(batch.expectedEpoch)
+        assertEquals(listOf(3L), changed)
+        assertEquals(changed, copies)
+        changed.clear()
+        copies.clear()
+        for (signal in signals) {
+            assertEquals(AutoCaptureOutcome.DuplicateSkipped, repo.ingestBillSync(signal, batch))
+        }
+        repo.finishBillSync(batch.expectedEpoch)
+        assertTrue(changed.isEmpty())
+        assertTrue(copies.isEmpty())
     }
 
     @Test

@@ -10,13 +10,13 @@ import org.w3c.dom.Element
 
 class BackupRulesTest {
     @Test
-    fun manifestAllowsOnlyProtectedAlipayServiceAndExcludesForbiddenPermissions() {
+    fun manifestAllowsOnlyProtectedBillServiceAndExcludesForbiddenPermissions() {
         val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
         val manifest = parser.parse(File("src/main/AndroidManifest.xml"))
         val services = manifest.getElementsByTagName("service")
         val binding = "android.permission.BIND_ACCESSIBILITY_SERVICE"
         val action = "android.accessibilityservice.AccessibilityService"
-        val alipay = (0 until services.length).map {
+        val bill = (0 until services.length).map {
             services.item(it) as Element
         }.single { service ->
             val actions = service.getElementsByTagName("action")
@@ -25,29 +25,45 @@ class BackupRulesTest {
             }
         }
         assertEquals(
-            ".feature.capture.AlipayAccessibilityService",
-            alipay.getAttribute("android:name")
+            "com.asterfall.accountbook.feature.capture.BillAccessibilityService",
+            bill.getAttribute("android:name")
         )
-        assertEquals("false", alipay.getAttribute("android:exported"))
-        assertEquals(binding, alipay.getAttribute("android:permission"))
-        val filter = alipay.getElementsByTagName("action").item(0) as Element
+        assertEquals("false", bill.getAttribute("android:exported"))
+        assertEquals(binding, bill.getAttribute("android:permission"))
+        assertEquals("@string/capture_a11y", bill.getAttribute("android:label"))
+        val filter = bill.getElementsByTagName("action").item(0) as Element
         assertEquals(action, filter.getAttribute("android:name"))
-        val meta = alipay.getElementsByTagName("meta-data").item(0) as Element
-        assertEquals("@xml/alipay_accessibility_service", meta.getAttribute("android:resource"))
-        val xml = parser.parse(
-            File("src/main/res/xml/alipay_accessibility_service.xml")
-        ).documentElement
-        assertEquals("com.eg.android.AlipayGphone", xml.getAttribute("android:packageNames"))
-        assertEquals("flagReportViewIds", xml.getAttribute("android:accessibilityFlags"))
+        val meta = bill.getElementsByTagName("meta-data").item(0) as Element
+        assertEquals("@xml/bill_accessibility_service", meta.getAttribute("android:resource"))
+        val xml = parser.parse(File("src/main/res/xml/bill_accessibility_service.xml"))
+            .documentElement
+        val packages = "com.tencent.mm,com.eg.android.AlipayGphone"
+        assertEquals(packages, xml.getAttribute("android:packageNames"))
+        assertEquals(
+            "flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews",
+            xml.getAttribute("android:accessibilityFlags")
+        )
+        assertEquals(
+            "typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|" +
+                "typeNotificationStateChanged",
+            xml.getAttribute("android:accessibilityEventTypes")
+        )
+        assertEquals("50", xml.getAttribute("android:notificationTimeout"))
+        assertEquals("true", xml.getAttribute("android:canPerformGestures"))
         assertEquals("true", xml.getAttribute("android:canRetrieveWindowContent"))
         for (key in listOf(
-            "canPerformGestures",
             "canTakeScreenshot",
             "canRequestFilterKeyEvents"
         )) {
             assertFalse(xml.hasAttribute("android:$key"))
         }
-        assertFalse(File("src/main/res/xml/bill_accessibility_service.xml").exists())
+        assertFalse(File("src/main/res/xml/alipay_accessibility_service.xml").exists())
+    }
+
+    @Test
+    fun permissionsExcludeNetworkingAndForegroundServices() {
+        val parser = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+        val manifest = parser.parse(File("src/main/AndroidManifest.xml"))
         val permissions = manifest.getElementsByTagName("uses-permission")
         val blocked =
             setOf(

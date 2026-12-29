@@ -58,7 +58,8 @@ internal enum class CaptureOption(
         R.string.capture_keep_alive_use,
         R.string.capture_keep_alive_risk
     ),
-    ALIPAY_ACCESSIBILITY(
+    WECHAT_PAGE(R.string.capture_wechat_page, R.string.capture_wechat_page_hint),
+    ACCESSIBILITY(
         R.string.capture_a11y,
         R.string.capture_a11y_hint,
         R.string.capture_a11y_use,

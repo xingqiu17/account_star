@@ -27,13 +27,24 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
     fun parse(signal: RawCaptureSignal): ParsedCapture? {
         val result = signal.structured
         return when {
+            signal.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> null
+
             result != null -> {
-                if (result.tradeRefs.conflictsWith(signal.tradeRefs)) return null
+                val labels = listOfNotNull(
+                    result.merchantName,
+                    result.defaultName
+                ).joinToString("\n")
+                if (CaptureInternalTransferRules.shouldIgnore(labels) ||
+                    result.tradeRefs.conflictsWith(signal.tradeRefs)
+                ) {
+                    return null
+                }
                 val merged = result.copy(tradeRefs = result.tradeRefs + signal.tradeRefs)
                 parsed(signal, merged, ProxyTarget.NONE)
             }
 
-            signal.channel.transport == CaptureSourceTransport.ACCESSIBILITY -> null
+            signal.channel.transport == CaptureSourceTransport.ACCESSIBILITY ||
+                signal.channel.transport == CaptureSourceTransport.BILL_SYNC -> null
 
             else -> CaptureTradeRefs.extract(
                 "${signal.title}\n${signal.body}"
@@ -197,19 +208,16 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
     }
 
     private fun isIgnored(text: String) = ignored.containsMatchIn(text) ||
-        internalTransfer.containsMatchIn(text) ||
-        statusLine.findAll(text).any { !settledStatus.containsMatchIn(it.groupValues[1]) }
+        CaptureInternalTransferRules.shouldIgnore(text)
 
     private companion object {
-        const val FAILED_VERB = "支付|付款|扣款|扣费|扣收|划扣|代扣|交易|转账|转出|转入|汇出|汇入|" +
-            "退款|消费|支出|支取|刷卡|取款|取现|缴费|缴款|收款|入账|存入"
         val wechatTitle = Regex("^微信(?:支付(?:凭证|助手)?|收款助手|收款商业版|收款|红包|转账)(?:$|[:：\\s])")
         val wechatResult = Regex(
             "微信(?:支付|收款|退款|转账)[\\s\\S]{0,24}(?:成功|完成|到账|已付款|已支付|收到|已向)|收到微信转账"
         )
         val alipayMovement = Regex(
             "账单|(?:支付(?!宝)|付款|扣款|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
-                "实际付款|付款给|收款成功|收款到账|退款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]"
+                "实际付款|付款给|收款成功|收款到账|退款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]|充值成功"
         )
         val chat = Regex("聊天|好友消息|群消息|推广|领券|红包活动|立减活动|满减活动")
         val tailDisclaimer = Regex(
@@ -218,27 +226,11 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         )
         val ignored = Regex(
             "请(?:向|给|于)?.*(?:付款|支付|转账)|将于|即将|预计.*(?:扣款|扣除|支付|到期|到账)|" +
-                "预约|自动续费提醒|扣款提醒|待支付|待确认|未付款|未支付|未完成|请求|催付|待收款|待领取|" +
+                "预约|自动续费提醒|扣款提醒|请求|催付|" +
                 "待使用|待激活|待兑换|刷卡金|立减金|消费金(?!额)|体验金|红包金|代金券|抵扣券|" +
-                "(?:$FAILED_VERB)[^，。；\\n]{0,20}(?:失败|未成功|已取消|已关闭|已撤回)|" +
-                "(?:$FAILED_VERB)(?:已)?(?:关闭|失败|取消|撤回)|" +
-                "(?m)^(?:已关闭|交易已关闭|失败|已取消|已撤销|已撤回|未完成|处理中)$|" +
                 "验证码|动态码|动态密码|登录(?!手机银行查)|营销|广告|优惠券|限时优惠|满[0-9]+元?减|" +
-                "余额查询|查询余额|账单提醒|退款申请|申请退款|退款中|退款(?:正在|已在)?处理中?|" +
-                "发起退款|预计.*到账|待到账|待付款|充值|提现"
+                "余额查询|查询余额|账单提醒"
         )
-        val internalTransfer = Regex(
-            "(?:零钱通|余额宝|朝朝宝)[\\s\\S]{0,16}?转[入出]|" +
-                "转[入出][\\s\\S]{0,16}?(?:零钱通|余额宝|朝朝宝)|" +
-                "(?:信用卡|花呗|白条|借呗|网商贷|微粒贷)[\\s\\S]{0,20}?(?:自动|主动|分期|提前|账单)?还款|" +
-                "(?:自动|主动|分期|提前|账单)?还款[\\s\\S]{0,12}?(?:至|到|给)?[\\s\\S]{0,6}?" +
-                "(?:信用卡|花呗|白条|借呗|网商贷|微粒贷)|" +
-                "本人[\\s\\S]{0,12}?(?:互转|账户间转账)|" +
-                "(?:转入|转出|转账|汇入|汇出|划转)[\\s\\S]{0,12}?(?:至|到|向|给)?[\\s\\S]{0,6}?" +
-                "本人(?:账户|银行卡|名下|卡)"
-        )
-        val statusLine = Regex("(?:交易状态|当前状态|订单状态)\\s*[:：\\n]\\s*([^\\r\\n]+)")
-        val settledStatus = Regex("成功|完成|已到账|已收款|已收钱|已存入|已退款|已转账|对方已收")
         val datePattern = Regex(
             "(?<![0-9-/])(?:([0-9]{4})[-年/])?([0-9]{1,2})[-月/]([0-9]{1,2})日?(?![0-9/-])"
         )

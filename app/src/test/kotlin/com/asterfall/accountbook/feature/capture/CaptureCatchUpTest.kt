@@ -215,7 +215,14 @@ class CaptureCatchUpTest {
 
     @Test
     fun accessibilityOnlyNeverStartsEitherCatchUp() = runBlocking {
-        val page = cursor.copy(since = mapOf(CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to 1L))
+        val page = cursor.copy(
+            since = mapOf(
+                CaptureChannel.WECHAT_ACCESSIBILITY_PAGE to 1L,
+                CaptureChannel.WECHAT_BILL_SYNC to 1L,
+                CaptureChannel.ALIPAY_BILL_SYNC to 1L,
+                CaptureChannel.ALIPAY_ACCESSIBILITY_V2 to 1L
+            )
+        )
         var reads = 0
         val coordinator = CatchUpCoordinator { 0L }
         coordinator.run(true, false, { page }, { ++reads > 0 }, { ++reads > 0 })

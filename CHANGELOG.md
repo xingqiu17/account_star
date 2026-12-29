@@ -1,5 +1,16 @@
 # 记账星 · 变更记录
 
+## [1.6.0] - 2026-12-29
+
+- **微信/支付宝无障碍自动记账与主动账单页同步（仿 Pebble 架构，纯离线单账本适配）**：
+  - 移除 v1.5.0 失效的旧 `AlipayAccessibilityService`、`AlipayPageTracker`、`AlipayResultExtractor` 与 `AlipayAmounts`，统一升级为应用自有合法无障碍服务 `BillAccessibilityService`（`exported="false"`，受 `BIND_ACCESSIBILITY_SERVICE` 保护，`proguard-rules.pro` 显式保留；XML 收窄为 `com.tencent.mm,com.eg.android.AlipayGphone`，启用 `flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews` 与 `canPerformGestures="true"`；`<queries>` 新增微信、支付宝包名与 `alipays` 深链；仍保持零 `INTERNET` / `ACCESS_NETWORK_STATE` / `FOREGROUND_SERVICE`）。
+  - 落实 **4 条实时安全护栏**：包名硬隔离 + 每次读节点/点击/滑动前主线程同步即时复核前台包名、活动焦点窗口、非锁屏与授权态；平时零手势且与主动同步互斥；遇 `isPassword`、密码/验证/安全提示、未知窗口、锁屏、撤权或用户切出立即终止整批任务且不强抢前台（仅自然完成时切回记账星）；跳过 `isEditable` 节点并限制遍历深度/节点数/文本长度，日志零明文；`onInterrupt()` 仅中止当前工作而不注销服务连接。
+  - **微信实时无障碍旁听（`WECHAT_ACCESSIBILITY_PAGE`）**：实现繁简归一 `WeChatTextNormalizer`、`WeChatPageParser`、`WeChatPageFields` 与 `WeChatRealtime`；15 秒收银台暂存（需明确主动付款确认锚点，编辑/取消/失败/切出/锁屏即时清空），仅凭明确支付/转账/收款/红包/退款成功页或顶部成功 Toast 配对一次性认领（排除聊天正文与转账/红包/账单等历史详情页、裸返回聊天窗不落闸、过渡刷新与 `Weixin Pay` 品牌字样不重置事件键）；单账本不跳过银行卡付款，经统一 `CaptureInternalTransferRules` 过滤提现、充值、零钱通/余额宝、信用卡/花呗还款与未成交状态。
+  - **微信/支付宝主动账单页同步（`WECHAT_BILL_SYNC` / `ALIPAY_BILL_SYNC`）**：进程级单例 `BillSyncCoordinator` 驱动单步或一键串行同步（短按增量、长按深度，静默抑制逐笔提醒，结束后统一汇报并仅触发一次自动副本同步，提供普通本地「停止同步」通知且零前台服务）；微信通过强页面锚点与区域校验的 `WeChatNavNavigator` 自动进入无筛选账单页顶部并翻页（兼容 `content-desc` 压缩行与扁平节点），支付宝优先 `alipays://platformapi/startapp?appId=20000003` 深链直达并支持包名回退（兼容小程序逗号压缩行与原生扁平节点流，明确方向金额优先）；实现 `BillPageStitcher` 跨屏衔接（多重叠歧义标 `PARTIAL`、仅输出完整分钟组并按时间/序号升序交付、事件键采用 SHA-256 摘要）与 `BillSyncIncremental` / `BillSyncPatrol`（首次或整本恢复后弹窗选择起点「今日 00:00 / 替换边界」或「本月 1 日 00:00」，持久基线与动态 35 天截止线分离，连续 4 条唯一无歧义锚点 24h 早停不刷新上次全扫时间）。
+  - **防重库 v7→v8 无损迁移与跨源契约**：保留 `CaptureChannel.ALIPAY_ACCESSIBILITY_V2` 只读历史枚举（永久拒绝新信号入账，不删旧记录以完整保留升级前两阶段恢复、撤销快照与防重凭据）；新增 `bill_sync_state` 与不受时间剪枝影响的永久墓碑表 `bill_sync_tombstones`、`capture_watermark.wechat_a11y_since`、`merged_channels` 感知的 45 天混合保留期；`CaptureDedupPolicy` 升级为双方通道对称窗口（双实时 ±60 秒，任一方为账单同步 ±120 秒），账单同步同分钟优先认领（含 5 秒时钟偏斜防跨日撤销误吞新笔）与同平台退款 `singleOrNull` 一对一配对；批量写入保证 `createdAt` 严格单调递增并在写锁内复核取消态与配置代次，批中抑制 `LedgerSessionManager` 逐笔 `changed` 旁路、结束统一同步一次副本；DataStore 新增 `accessibility_enabled` / `wechat_a11y_page_enabled` 父子开关原子边界并同步填充 `sourceRevision`。
+  - **自动记账页 UI 改造**：仅在「设置 → 自动记账」页升级「无障碍自动记账（微信/支付宝）」卡片（风险透明告知弹窗、授权/连接独立状态、`realtimeReady` 与 `billSyncReady` 分离展示、微信实时开关、一键/单平台同步按钮、首次起点选择弹窗与结果摘要条），不动账本首页；主库 Room 维持 v4、`.accountbook` 维持 v4。
+- **验证记录**：老法师四轮只读深度审查（累计定位 R1 10 项 + 架构师 3 项、R2 9 项、R3 6 项、R4 4 项共 32 项，全部闭环并补齐红绿回归测试；R4 终审 4 项修改经架构师逐行核对 5 个源码文件放行）；按约定跳过本机截图 `UI验收`；离线全量复检 `Verify-Offline.ps1 -Scope All` 通过（182/182，JVM **548/548**：`:domain` 134、`:data` 199、`:app` 215，失败/错误/跳过均为 0；ktlint、detekt、双模块 `lintDebug` 0 问题；Debug 与两份 androidTest APK 含新增真实 `LedgerSessionManager` 仪器测试编译通过）；离线 `:app:assembleRelease --rerun-tasks` 通过（93/93，版本 `1.6.0 (18)`，未签名 APK `4,836,665` 字节，合并清单零联网/零前台服务、唯一 `BillAccessibilityService` 权限保护正确，`mapping.txt` 10 项核心组件完整保留）；真机安装、仪器测试及微信/支付宝真机兼容性验收待执行（详见 [docs/TEST_PLAN.md](docs/TEST_PLAN.md)）。
+
 ## [1.5.0] - 2026-12-27
 
 - **通知监听可靠性升级、本地投递测试与可清空脱敏自检（Task A）**：

@@ -32,7 +32,8 @@ private val master = booleanPreferencesKey("master")
 private val listener = booleanPreferencesKey("listener")
 private val wechat = booleanPreferencesKey("wechat")
 private val alipay = booleanPreferencesKey("alipay")
-private val accessibility = booleanPreferencesKey("alipay_a11y_v2_enabled")
+private val accessibility = booleanPreferencesKey("accessibility_enabled")
+private val wechatPage = booleanPreferencesKey("wechat_a11y_page_enabled")
 private val bankApp = booleanPreferencesKey("bank_app")
 private val smsNotification = booleanPreferencesKey("bank_sms_notification")
 
@@ -41,7 +42,12 @@ private class Source(val channel: CaptureChannel, val key: Preferences.Key<Boole
     val generation = longPreferencesKey("${key.name}_toggle_gen")
 
     fun active(p: Preferences) = p[master] == true && p[key] == true &&
-        (channel.transport != CaptureSourceTransport.NOTIFICATION || p[listener] == true)
+        when (channel.transport) {
+            CaptureSourceTransport.NOTIFICATION -> p[listener] == true
+            CaptureSourceTransport.ACCESSIBILITY -> p[accessibility] == true
+            CaptureSourceTransport.DIRECT_SMS -> true
+            CaptureSourceTransport.BILL_SYNC -> false
+        }
 
     fun legacy(p: Preferences) = active(p) && (p[since] ?: 0) == 0L && (p[generation] ?: 0) == 0L
 }
@@ -51,7 +57,7 @@ private val sources = listOf(
     direct,
     Source(CaptureChannel.WECHAT_NOTIFICATION, wechat),
     Source(CaptureChannel.ALIPAY_NOTIFICATION, alipay),
-    Source(CaptureChannel.ALIPAY_ACCESSIBILITY_V2, accessibility),
+    Source(CaptureChannel.WECHAT_ACCESSIBILITY_PAGE, wechatPage),
     Source(CaptureChannel.BANK_APP_NOTIFICATION, bankApp),
     Source(CaptureChannel.BANK_SMS_NOTIFICATION, smsNotification)
 )
@@ -109,8 +115,11 @@ private class PaymentSources(private val store: DataStore<Preferences>) : Paymen
     override suspend fun setAlipayNotificationEnabled(enabled: Boolean) =
         store.setSource(alipay, enabled)
 
-    override suspend fun setAlipayAccessibilityEnabled(enabled: Boolean) =
+    override suspend fun setAccessibilityEnabled(enabled: Boolean) =
         store.setSource(accessibility, enabled)
+
+    override suspend fun setWechatAccessibilityEnabled(enabled: Boolean) =
+        store.setSource(wechatPage, enabled)
 }
 
 class DataStoreAutoCaptureSettingsRepository internal constructor(
@@ -142,19 +151,20 @@ class DataStoreAutoCaptureSettingsRepository internal constructor(
     override suspend fun strictConfig(): AutoCaptureConfig {
         val p = initialized.first()
         return config(p).copy(
-            sourceRevision = p[revision] ?: 0,
             sourceSince = p.enabled().associate { it.channel to requireNotNull(p[it.since]) },
             smsToggleGen = p[direct.generation] ?: 0
         )
     }
 
     private fun config(it: Preferences) = AutoCaptureConfig(
+        sourceRevision = it[revision] ?: 0L,
         masterEnabled = it[master] == true,
         notificationListenerEnabled = it[listener] == true,
         keepAliveEnabled = it[keepAlive] == true,
         wechatNotificationEnabled = it[wechat] == true,
         alipayNotificationEnabled = it[alipay] == true,
-        alipayAccessibilityEnabled = it[accessibility] == true,
+        accessibilityEnabled = it[accessibility] == true,
+        wechatAccessibilityEnabled = it[wechatPage] == true,
         bankAppNotificationEnabled = it[bankApp] == true,
         bankSmsEnabled = it[sms] == true,
         bankSmsNotificationEnabled = it[smsNotification] == true,

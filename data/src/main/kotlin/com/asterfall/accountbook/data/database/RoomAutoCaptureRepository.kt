@@ -3,6 +3,9 @@ package com.asterfall.accountbook.data.database
 import com.asterfall.accountbook.data.storage.LedgerFault
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.BillSyncProvider
+import com.asterfall.accountbook.domain.model.BillSyncSessionContext
+import com.asterfall.accountbook.domain.model.BillSyncState
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.CaptureSourceTransport
@@ -14,21 +17,26 @@ import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
-import com.asterfall.accountbook.domain.rule.AlipayResultExtractor
 import com.asterfall.accountbook.domain.rule.BankCatalog
+import com.asterfall.accountbook.domain.rule.BillSyncIncremental
 import com.asterfall.accountbook.domain.rule.CaptureDedupPolicy
 import com.asterfall.accountbook.domain.rule.CaptureMessageParser
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.allowedSms
+import java.time.ZoneOffset
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val MAX_EPOCH_ATTEMPTS = 3
 
+@Suppress("TooManyFunctions") // 两组仓储接口必须共用同一串行锁与待提交恢复路径。
 class RoomAutoCaptureRepository internal constructor(
     private val currentConfig: suspend () -> AutoCaptureConfig,
     private val calendar: LedgerCalendar,
@@ -45,6 +53,9 @@ class RoomAutoCaptureRepository internal constructor(
 
     private val mutex = Mutex()
     private val parser = CaptureMessageParser(calendar)
+
+    // 协调器单飞，两平台共享一次收尾。保存实际写入的会话，不能在收尾时重新开库。
+    private var pendingBillCopy: Pair<String, CaptureLedger>? = null
 
     override suspend fun catchUpCursor(): CaptureCatchUpCursor? = serialized({ null }) {
         val config = currentConfig()
@@ -66,6 +77,103 @@ class RoomAutoCaptureRepository internal constructor(
 
     override suspend fun preSettleExactClaims(cursor: CaptureCatchUpCursor, hashes: Set<String>) =
         checkCursor(cursor) { settle(cursor.epoch, hashes) }
+
+    override suspend fun beginBillSync(
+        provider: BillSyncProvider,
+        historyStartAt: Long?,
+        deepSync: Boolean
+    ): BillSyncSessionContext? = serialized({ null }) {
+        val ledger = open() ?: return@serialized null
+        val epoch = ledger.epoch()
+        ledger.local(epoch) {
+            val config = currentConfig()
+            if (!config.billSyncEnabled) return@local null
+            // 仅首次默认起点避开整本替换前的交易；显式补录或已有基线沿用用户选择。
+            val start = bills.load(epoch, provider)?.historyStartAt ?: historyStartAt
+                ?: maxOf(
+                    calendar.today().atStartOfDay().toInstant(ZoneOffset.of("+08:00"))
+                        .toEpochMilli(),
+                    progress.replacedAt(epoch)
+                )
+            BillSyncSessionContext(
+                UUID.randomUUID().toString(),
+                provider,
+                epoch,
+                config.sourceRevision,
+                start,
+                deepSync
+            )
+        }
+    }
+
+    override suspend fun loadBillSyncState(provider: BillSyncProvider): BillSyncState? =
+        serialized({ null }) {
+            val ledger = open() ?: return@serialized null
+            val epoch = ledger.epoch()
+            ledger.local(epoch) { bills.load(epoch, provider) }
+        }
+
+    override suspend fun commitBillSyncState(
+        state: BillSyncState,
+        session: BillSyncSessionContext
+    ): Boolean = serialized({ false }) {
+        if (state.provider != session.provider || state.ledgerEpoch != session.expectedEpoch ||
+            state.historyStartAt != session.historyStartAt
+        ) {
+            return@serialized false
+        }
+        val ledger = open() ?: return@serialized false
+        ledger.local(session.expectedEpoch) {
+            if (!currentConfig().accepts(session)) return@local false
+            currentCoroutineContext().ensureActive()
+            bills.write(state)
+            true
+        }
+    }
+
+    override suspend fun ingestBillSync(
+        signal: RawCaptureSignal,
+        session: BillSyncSessionContext
+    ): AutoCaptureOutcome = serialized(::billFailure) {
+        val now = calendar.nowMillis()
+        val boundary = BillSyncIncremental.effectiveFloor(session, now)
+        if (!currentConfig().accepts(session) || signal.timestampMillis < boundary) {
+            return@serialized AutoCaptureOutcome.Ignored
+        }
+        if (signal.channel != session.provider.channel || signal.catchUp != null ||
+            signal.stableEventKey?.let(::isSignalHash) != true
+        ) {
+            return@serialized AutoCaptureOutcome.Ignored
+        }
+        val entry = parser.parse(signal) ?: return@serialized AutoCaptureOutcome.Ignored
+        val ledger = open() ?: throw Rejected(AppError.LEDGER_UNAVAILABLE)
+        val epoch = session.expectedEpoch
+        // 不走 withEpoch 的重试路径：换库后旧任务不得在新账本重做。
+        ledger.reconcile(epoch, now, copyRecovered = false)
+        val consumed = signal.consumption(now)
+        ledger.withBillLock(epoch) {
+            val decision = local(epoch) { decide(epoch, consumed, entry, boundary) }
+            val latest = currentConfig()
+            currentCoroutineContext().ensureActive()
+            val floor = BillSyncIncremental.effectiveFloor(session, calendar.nowMillis())
+            if (decision == null || !latest.accepts(session) || signal.timestampMillis < floor) {
+                AutoCaptureOutcome.Ignored
+            } else {
+                withContext(NonCancellable) {
+                    applyDecision(epoch, decision, entry, consumed).also {
+                        if (it is AutoCaptureOutcome.Saved) pendingBillCopy = epoch to ledger
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun finishBillSync(expectedEpoch: String) = serialized({ Unit }) {
+        val (epoch, ledger) = pendingBillCopy ?: return@serialized
+        checkEpoch(epoch, expectedEpoch)
+        pendingBillCopy = null
+        ledger.syncCopy(epoch)
+    }
 
     override suspend fun ingest(signal: RawCaptureSignal) = process(signal, null)
 
@@ -157,6 +265,16 @@ class RoomAutoCaptureRepository internal constructor(
         }
 
     private companion object {
+        fun billFailure(error: AppError) = when (error) {
+            AppError.STALE_SESSION, AppError.LEDGER_MISMATCH ->
+                AutoCaptureOutcome.Failed(AppError.LEDGER_UNAVAILABLE)
+
+            else -> AutoCaptureOutcome.Failed(error)
+        }
+
+        fun AutoCaptureConfig.accepts(session: BillSyncSessionContext) =
+            authorized(session.expectedConfigRevision)
+
         fun AutoCaptureConfig.stillAllowed(signal: RawCaptureSignal, boundary: Long) =
             (sourceSince[signal.channel] ?: 0L) == boundary && allowed(signal) != null
 
@@ -185,7 +303,11 @@ class RoomAutoCaptureRepository internal constructor(
             throw Rejected(AppError.TRANSACTION_CONFLICT)
         }
 
-        private suspend fun CaptureLedger.reconcile(epoch: String, now: Long) {
+        suspend fun CaptureLedger.reconcile(
+            epoch: String,
+            now: Long,
+            copyRecovered: Boolean = true
+        ) {
             val pending = local(epoch) {
                 prune(epoch, now)
                 pending(epoch)
@@ -202,13 +324,13 @@ class RoomAutoCaptureRepository internal constructor(
                                 state = CaptureState.COMMITTED
                             )
                             local(epoch) { save(committed, consumed = record.recovered(now)) }
-                            syncCopy()
+                            syncCopyIf(copyRecovered)
                         } else {
                             local(epoch) { discard(record) }
                         }
                     }
 
-                    CaptureState.PENDING_UPGRADE -> recoverUpgrade(record, now)
+                    CaptureState.PENDING_UPGRADE -> recoverUpgrade(record, now, copyRecovered)
 
                     CaptureState.PENDING_UNDO -> {
                         if (findTransaction(record.transactionId) != null) {
@@ -231,6 +353,8 @@ class RoomAutoCaptureRepository internal constructor(
                     action()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (_: EpochChanged) {
+                    failed(AppError.LEDGER_UNAVAILABLE)
                 } catch (rejected: Rejected) {
                     failed(rejected.error)
                 } catch (fault: LedgerFault) {
@@ -248,8 +372,16 @@ private fun CaptureHistory.decide(
     entry: ParsedCapture,
     boundary: Long
 ): DedupDecision? {
+    // 历史账单使用会话起点，不套用实时来源的开启和换库时间。
+    if (entry.channel.transport == CaptureSourceTransport.BILL_SYNC) {
+        return if (bills.contains(epoch, requireNotNull(entry.stableEventKey))) {
+            DedupDecision.SkipDuplicate
+        } else {
+            matchCandidates(epoch, entry)
+        }
+    }
     // 页面键只标识实例，户名和流水号可能稍后才出现，必须继续匹配原记录（含撤销）。
-    val page = entry.channel == CaptureChannel.ALIPAY_ACCESSIBILITY_V2
+    val page = entry.channel == CaptureChannel.WECHAT_ACCESSIBILITY_PAGE
     return when {
         entry.receivedAtMillis < maxOf(boundary, progress.replacedAt(epoch)) -> null
         !page && consumption.duplicate(progress, epoch) -> DedupDecision.SkipDuplicate
@@ -260,22 +392,28 @@ private fun CaptureHistory.decide(
 
 private fun CaptureHistory.matchCandidates(epoch: String, entry: ParsedCapture): DedupDecision {
     fun resolve(current: ParsedCapture): DedupDecision {
+        val committed = candidates(epoch, current)
         val undone = candidates(epoch, current, CaptureState.UNDONE)
-        val records = undone + candidates(epoch, current)
-        val legacy = legacyNotification(epoch, current, records)
-        val decision = legacy?.let { DedupDecision.MergeSkip(it.candidate) }
-            ?: CaptureDedupPolicy.decide(current, false, records.map { it.candidate })
-        return if (decision is DedupDecision.Merge &&
-            undone.any { it.candidate == decision.candidate }
-        ) {
-            DedupDecision.ConsumeUndone(decision.candidate)
-        } else {
-            decision
+        if (current.legacyNotificationKey != null) {
+            val legacy = legacyNotification(epoch, current, committed + undone)
+            if (legacy != null) {
+                return if (legacy.state == CaptureState.UNDONE) {
+                    DedupDecision.ConsumeUndone(legacy.candidate)
+                } else {
+                    DedupDecision.MergeSkip(legacy.candidate)
+                }
+            }
         }
+        return CaptureDedupPolicy.decide(
+            current,
+            false,
+            committed.map { it.candidate },
+            undone.map { it.candidate }
+        )
     }
 
     val decision = resolve(entry)
-    if (entry.channel != CaptureChannel.ALIPAY_ACCESSIBILITY_V2 ||
+    if (entry.channel != CaptureChannel.WECHAT_ACCESSIBILITY_PAGE ||
         entry.tradeRefs.isEmpty() || decision !is DedupDecision.Merge
     ) {
         return decision
@@ -299,7 +437,9 @@ private fun CaptureHistory.legacyNotification(
 ): CaptureRecord? {
     val key = entry.legacyNotificationKey ?: return null
     val stored = records.find {
-        entry.channel in it.candidate.mergedChannels && key in it.candidate.eventKeys
+        val window = CaptureDedupPolicy.windowMillis(entry.channel, it.candidate.channel)
+        it.candidate.capturedAt in captureWindow(entry.timestampMillis, window) &&
+            entry.channel in it.candidate.mergedChannels && key in it.candidate.eventKeys
     }
     val fingerprint = entry.legacyExactFingerprint
     return if (stored != null || records.isEmpty() || fingerprint == null) {
@@ -310,15 +450,27 @@ private fun CaptureHistory.legacyNotification(
     }
 }
 
-private suspend fun CaptureLedger.recoverUpgrade(record: CaptureRecord, now: Long) {
+private suspend fun CaptureLedger.syncCopyIf(enabled: Boolean) {
+    if (enabled) syncCopy()
+}
+
+private suspend fun CaptureLedger.recoverUpgrade(
+    record: CaptureRecord,
+    now: Long,
+    copyRecovered: Boolean
+) {
     val target = record.upgraded()
     val row = findTransaction(record.transactionId)
     if (row != null && target.matches(row)) {
         val pending = requireNotNull(record.pendingUpgrade)
-        val consumed =
-            Consumption(pending.eventKey?.takeIf(::isSignalHash), record.pendingClaim, now)
+        val consumed = Consumption(
+            pending.eventKey?.takeIf(::isSignalHash),
+            record.pendingClaim,
+            now,
+            billProvider = pending.channel.billProvider
+        )
         local(record.epoch) { save(target, pending.fingerprint, consumed) }
-        syncCopy()
+        syncCopyIf(copyRecovered)
     } else {
         // 未提交或已被手动修改：保留原快照，不消费未完成升级的指纹。
         local(record.epoch) { save(record.committed()) }
@@ -336,7 +488,12 @@ private suspend fun CaptureLedger.applyDecision(
         AutoCaptureOutcome.DuplicateSkipped
     }
 
-    DedupDecision.InsertNew -> insertTwoPhase(epoch, entry, consumed)
+    DedupDecision.InsertNew -> {
+        val result = insert(epoch, entry, consumed)
+        local(epoch) { save(result, consumed = consumed) }
+        syncCopyIf(consumed.billProvider == null)
+        result.saved(false)
+    }
 
     is DedupDecision.Merge -> merge(epoch, decision, entry, consumed)
 
@@ -371,19 +528,10 @@ private suspend fun CaptureLedger.consolidate(
     if (result is UndoCaptureResult.Failed) return AutoCaptureOutcome.Failed(result.error)
     val absorbed = extra.takeUnless { result == UndoCaptureResult.AlreadyEdited }
     val updated = saveConsolidation(survivor, absorbed, entry, consumed)
-    if (result == UndoCaptureResult.Undone || updated != null) syncCopy()
+    if (consumed.billProvider == null && (result == UndoCaptureResult.Undone || updated != null)) {
+        syncCopy()
+    }
     return updated?.saved(true) ?: AutoCaptureOutcome.DuplicateSkipped
-}
-
-private suspend fun CaptureLedger.insertTwoPhase(
-    epoch: String,
-    entry: ParsedCapture,
-    consumed: Consumption
-): AutoCaptureOutcome {
-    val result = insert(epoch, entry, consumed)
-    local(epoch) { save(result, consumed = consumed) }
-    syncCopy()
-    return result.saved(false)
 }
 
 private suspend fun CaptureLedger.merge(
@@ -406,7 +554,7 @@ private suspend fun CaptureLedger.merge(
     }
     val merged = updated ?: original.merged(entry)
     local(epoch) { save(merged, entry.fingerprint(), consumed) }
-    if (updated != null) syncCopy()
+    syncCopyIf(updated != null && consumed.billProvider == null)
     return if (updated != null) merged.saved(true) else AutoCaptureOutcome.DuplicateSkipped
 }
 
@@ -421,13 +569,19 @@ private fun AutoCaptureConfig.allowedSmsNotification(signal: RawCaptureSignal): 
     }
 }
 
+private val RawCaptureSignal.isWechatPage: Boolean
+    get() = sourceKey == "com.tencent.mm" && structured != null && catchUp == null
+
 private fun AutoCaptureConfig.allowed(signal: RawCaptureSignal): RawCaptureSignal? {
     val notification = signal.channel.transport == CaptureSourceTransport.NOTIFICATION
     if (!masterEnabled || (notification && !notificationListenerEnabled)) return null
     return when (signal.channel) {
-        CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> signal.copy(bankCode = null).takeIf {
-            alipayAccessibilityEnabled && signal.sourceKey == AlipayResultExtractor.PACKAGE &&
-                signal.structured != null && signal.catchUp == null
+        CaptureChannel.ALIPAY_ACCESSIBILITY_V2,
+        CaptureChannel.WECHAT_BILL_SYNC,
+        CaptureChannel.ALIPAY_BILL_SYNC -> null
+
+        CaptureChannel.WECHAT_ACCESSIBILITY_PAGE -> signal.copy(bankCode = null).takeIf {
+            wechatPageEnabled && signal.isWechatPage
         }
 
         CaptureChannel.BANK_SMS -> allowedSms(signal)

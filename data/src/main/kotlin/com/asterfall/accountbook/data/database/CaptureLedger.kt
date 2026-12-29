@@ -4,6 +4,7 @@ import com.asterfall.accountbook.data.backup.versionInfo
 import com.asterfall.accountbook.data.database.entity.TransactionEntity
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.BillSyncProvider
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
 import com.asterfall.accountbook.domain.model.CaptureSourceTransport
@@ -82,8 +83,12 @@ internal data class CaptureRecord(
         return copy(candidate = absorbed?.let { combined.absorb(it.candidate) } ?: combined)
     }
 
-    fun recovered(now: Long) =
-        Consumption(candidate.eventKeys.firstOrNull(::isSignalHash), pendingClaim, now)
+    fun recovered(now: Long) = Consumption(
+        candidate.eventKeys.firstOrNull(::isSignalHash),
+        pendingClaim,
+        now,
+        billProvider = candidate.channel.billProvider
+    )
 
     fun saved(upgraded: Boolean) = AutoCaptureOutcome.Saved(
         eventId,
@@ -224,7 +229,8 @@ internal data class Consumption(
     val hash: String?,
     val claim: SmsClaim?,
     val at: Long,
-    val preciseInbox: Boolean = false
+    val preciseInbox: Boolean = false,
+    val billProvider: BillSyncProvider? = null
 ) {
     fun duplicate(progress: CaptureProgress, epoch: String): Boolean {
         val active = (at - CaptureCatchUpPolicy.SEEN_RETENTION_MILLIS)..Long.MAX_VALUE
@@ -244,7 +250,16 @@ internal fun RawCaptureSignal.consumption(now: Long): Consumption {
     } else {
         null
     }
-    return Consumption(event, claim, now, preciseInbox)
+    return Consumption(event, claim, now, preciseInbox, channel.billProvider)
+}
+
+// 由账本写锁串行分配。进程重开时从快照恢复上界，避免同毫秒同额交易误认前一行。
+internal class CaptureCreationClock(private val initial: () -> Long) {
+    private var lastCreatedAt: Long? = null
+
+    fun next(now: Long): Long = maxOf(now, (lastCreatedAt ?: initial()) + 1).also {
+        lastCreatedAt = it
+    }
 }
 
 internal class EpochChanged : RuntimeException()
@@ -255,7 +270,8 @@ internal fun checkEpoch(current: String, expected: String) {
 
 internal interface CaptureLedger {
     suspend fun epoch(): String
-    suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T): T
+    suspend fun <T> withBillLock(epoch: String, action: suspend CaptureLedger.() -> T): T
+    suspend fun <T> local(expectedEpoch: String, action: suspend CaptureHistory.() -> T): T
     suspend fun findExisting(record: CaptureRecord): TransactionEntity?
     suspend fun findTransaction(transactionId: Long): TransactionEntity?
     suspend fun insert(epoch: String, entry: ParsedCapture, consumed: Consumption): CaptureRecord
@@ -265,7 +281,7 @@ internal interface CaptureLedger {
         consumed: Consumption
     ): CaptureRecord?
     suspend fun remove(record: CaptureRecord): UndoCaptureResult
-    suspend fun syncCopy()
+    suspend fun syncCopy(billEpoch: String? = null)
 
     suspend fun saveConsolidation(
         survivor: CaptureRecord,
@@ -291,18 +307,32 @@ internal interface CaptureLedger {
 internal class RoomCaptureLedger(
     private val manager: LedgerSessionManager,
     private val session: LedgerSession,
-    private val sync: suspend (LedgerHandle, Long) -> Unit
+    private val sync: suspend (LedgerHandle, Long) -> Unit,
+    private val billOwner: Any? = null
 ) : CaptureLedger {
     private val transactions get() = session.database.transactions()
 
-    private fun currentEpoch() = session.connection.versionInfo().let { "${it.id}|${it.recovery}" }
+    private val currentEpoch get() = session.connection.versionInfo().let {
+        "${it.id}|${it.recovery}"
+    }
 
-    override suspend fun epoch() = manager.exclusive(session) { currentEpoch() }
+    override suspend fun epoch() = manager.exclusive(session, billOwner) { currentEpoch }
+
+    // 仅 withBillLock 内的批量写入延后通知；实时写入与撤销仍逐次通知。
+    private val notifyChanged get() = billOwner == null
+
+    override suspend fun <T> withBillLock(epoch: String, action: suspend CaptureLedger.() -> T): T {
+        val token = Any()
+        return manager.exclusive(session, token) {
+            checkEpoch(currentEpoch, epoch)
+            RoomCaptureLedger(manager, session, sync, token).action()
+        }
+    }
 
     // 追加导入也会推进同一会话的恢复键，必须在门锁内核对后才能清理或补写快照。
-    override suspend fun <T> local(expectedEpoch: String, action: CaptureHistory.() -> T) =
-        manager.exclusive(session) {
-            checkEpoch(currentEpoch(), expectedEpoch)
+    override suspend fun <T> local(expectedEpoch: String, action: suspend CaptureHistory.() -> T) =
+        manager.exclusive(session, billOwner) {
+            checkEpoch(currentEpoch, expectedEpoch)
             manager.captureStore.action()
         }
 
@@ -352,10 +382,11 @@ internal class RoomCaptureLedger(
 
     // 解析、固化本机快照和写主库共用写锁；主库回滚或提交后中断均留待核对。
     override suspend fun insert(epoch: String, entry: ParsedCapture, consumed: Consumption) =
-        manager.write(session) {
-            checkEpoch(currentEpoch(), epoch)
+        manager.write(session, notifyChanged, billOwner) {
+            checkEpoch(currentEpoch, epoch)
             val target = resolve(entry)
-            val pending = entry.pendingRecord(epoch, consumed.at, target.name, target.categoryId)
+            val createdAt = manager.captureStore.creationClock.next(consumed.at)
+            val pending = entry.pendingRecord(epoch, createdAt, target.name, target.categoryId)
                 .copy(pendingClaim = consumed.claim)
             manager.captureStore.save(pending, entry.fingerprint())
             val row = pending.transaction()
@@ -370,8 +401,8 @@ internal class RoomCaptureLedger(
         record: CaptureRecord,
         entry: ParsedCapture,
         consumed: Consumption
-    ) = manager.write(session) { db ->
-        checkEpoch(currentEpoch(), record.epoch)
+    ) = manager.write(session, notifyChanged, billOwner) { db ->
+        checkEpoch(currentEpoch, record.epoch)
         val row = transactions.find(record.transactionId)?.entry ?: return@write null
         if (!record.matches(row)) return@write null
         val target = resolve(entry)
@@ -393,23 +424,29 @@ internal class RoomCaptureLedger(
         updated
     }
 
-    override suspend fun remove(record: CaptureRecord) = manager.write(session) {
-        checkEpoch(currentEpoch(), record.epoch)
-        val row = transactions.find(record.transactionId)?.entry
-        when {
-            row == null -> UndoCaptureResult.AlreadyRemoved
+    override suspend fun remove(record: CaptureRecord) =
+        manager.write(session, notifyChanged, billOwner) {
+            checkEpoch(currentEpoch, record.epoch)
+            val row = transactions.find(record.transactionId)?.entry
+            when {
+                row == null -> UndoCaptureResult.AlreadyRemoved
 
-            !record.matches(row) -> UndoCaptureResult.AlreadyEdited
+                !record.matches(row) -> UndoCaptureResult.AlreadyEdited
 
-            else -> {
-                session.advance(transactions.delete(row.id))
-                UndoCaptureResult.Undone
+                else -> {
+                    session.advance(transactions.delete(row.id))
+                    UndoCaptureResult.Undone
+                }
             }
         }
-    }
 
-    override suspend fun syncCopy() {
-        val revision = manager.exclusive(session) { session.connection.versionInfo().revision }
-        sync(RoomHandle(session), revision)
+    override suspend fun syncCopy(billEpoch: String?) {
+        val revision = manager.exclusive(session) {
+            if (billEpoch != null) checkEpoch(currentEpoch, billEpoch)
+            val latest = session.connection.versionInfo().revision
+            if (billEpoch != null) manager.changed(session.id, latest)
+            latest
+        }
+        sync(session.handle, revision)
     }
 }

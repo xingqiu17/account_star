@@ -36,6 +36,7 @@ internal interface CaptureDependencies {
     fun diagnostics(): CaptureDiagnosticsRepository
     fun keepAlive(): CaptureKeepAlive
     fun selfTest(): CaptureSelfTestCoordinator
+    fun billSync(): BillSyncCoordinator
 }
 
 internal fun Context.captureDependencies() = EntryPointAccessors.fromApplication(
@@ -133,7 +134,7 @@ internal fun AutoCaptureConfig.validSource(channel: CaptureChannel, postedAt: Lo
         CaptureChannel.ALIPAY_NOTIFICATION -> alipayNotificationEnabled
         CaptureChannel.BANK_APP_NOTIFICATION -> bankAppNotificationEnabled
         CaptureChannel.BANK_SMS_NOTIFICATION -> bankSmsNotificationEnabled
-        CaptureChannel.BANK_SMS, CaptureChannel.ALIPAY_ACCESSIBILITY_V2 -> false
+        else -> false
     }
     return masterEnabled && notificationListenerEnabled && enabled && postedAt >= since
 }

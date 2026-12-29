@@ -2,6 +2,9 @@ package com.asterfall.accountbook.domain.repository
 
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 import com.asterfall.accountbook.domain.model.AutoCaptureOutcome
+import com.asterfall.accountbook.domain.model.BillSyncProvider
+import com.asterfall.accountbook.domain.model.BillSyncSessionContext
+import com.asterfall.accountbook.domain.model.BillSyncState
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.model.UndoCaptureResult
@@ -24,7 +27,8 @@ interface AutoCaptureSettingsRepository :
 interface PaymentAppSources {
     suspend fun setWechatNotificationEnabled(enabled: Boolean)
     suspend fun setAlipayNotificationEnabled(enabled: Boolean)
-    suspend fun setAlipayAccessibilityEnabled(enabled: Boolean)
+    suspend fun setAccessibilityEnabled(enabled: Boolean) = Unit
+    suspend fun setWechatAccessibilityEnabled(enabled: Boolean) = Unit
 }
 
 interface BankSmsSources {
@@ -34,7 +38,25 @@ interface BankSmsSources {
     suspend fun setCustomSmsSenders(senders: Set<String>)
 }
 
-interface AutoCaptureRepository {
+interface BillSyncRepository {
+    suspend fun beginBillSync(
+        provider: BillSyncProvider,
+        historyStartAt: Long? = null,
+        deepSync: Boolean = false
+    ): BillSyncSessionContext? = null
+    suspend fun loadBillSyncState(provider: BillSyncProvider): BillSyncState? = null
+    suspend fun ingestBillSync(
+        signal: RawCaptureSignal,
+        session: BillSyncSessionContext
+    ): AutoCaptureOutcome = AutoCaptureOutcome.Ignored
+    suspend fun finishBillSync(expectedEpoch: String) = Unit
+    suspend fun commitBillSyncState(
+        state: BillSyncState,
+        session: BillSyncSessionContext
+    ): Boolean = false
+}
+
+interface AutoCaptureRepository : BillSyncRepository {
     suspend fun ingestCatchUp(signal: RawCaptureSignal, expectedEpoch: String): AutoCaptureOutcome
     suspend fun catchUpCursor(): CaptureCatchUpCursor?
     suspend fun advanceSms(cursor: CaptureCatchUpCursor, id: Long): Boolean

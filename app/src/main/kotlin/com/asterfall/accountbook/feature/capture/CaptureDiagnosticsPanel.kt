@@ -84,13 +84,13 @@ internal fun ListenerDetails(status: CaptureStatus, model: AutoCaptureViewModel)
 }
 
 @Composable
-internal fun AlipayChecks(status: CaptureStatus?) {
-    val access = when (status?.alipayAccessibilityAccess) {
+internal fun AccessibilityChecks(status: CaptureStatus?) {
+    val access = when (status?.accessibilityAccess) {
         true -> R.string.capture_authorized
         false -> R.string.capture_unauthorized
         null -> R.string.capture_checking
     }
-    val connection = when (status?.alipayAccessibilityConnected) {
+    val connection = when (status?.accessibilityConnected) {
         true -> R.string.capture_connected
         false -> R.string.capture_a11y_offline
         null -> R.string.capture_checking
@@ -127,7 +127,7 @@ internal fun DiagnosticsPanel(
             }
             Line(label, stringResource(value))
         }
-        AlipayChecks(status)
+        AccessibilityChecks(status)
         Summary(records)
         TextButton(onClick = model::clearDiagnostics, modifier = Modifier.fillMaxWidth()) {
             Text(stringResource(R.string.capture_clear))

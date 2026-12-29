@@ -29,8 +29,8 @@ internal data class CaptureStatus(
     val ignoringBattery: Boolean = true,
     val phase: RebindPhase = RebindPhase.IDLE,
     val readSms: Boolean = false,
-    val alipayAccessibilityAccess: Boolean = false,
-    val alipayAccessibilityConnected: Boolean = false
+    val accessibilityAccess: Boolean = false,
+    val accessibilityConnected: Boolean = false
 ) {
     val alerts get() = post && notifications && channel
     val listener get() = access && connected
@@ -43,14 +43,16 @@ internal data class CaptureStatus(
             else -> ListenerConnectionState.ERROR_CHECK_SETTINGS
         }
 
-    fun ready(config: AutoCaptureConfig): Boolean = with(config) {
+    fun billSyncReady(config: AutoCaptureConfig) =
+        config.billSyncEnabled && accessibilityAccess && accessibilityConnected
+
+    fun realtimeReady(config: AutoCaptureConfig): Boolean = with(config) {
         val apps =
             wechatNotificationEnabled || alipayNotificationEnabled || bankAppNotificationEnabled ||
                 bankSmsNotificationEnabled
         val fromApps = notificationListenerEnabled && listener && apps
         val fromSms = bankSmsEnabled && sms && !missingBanks
-        val fromPage = alipayAccessibilityEnabled && alipayAccessibilityAccess &&
-            alipayAccessibilityConnected
+        val fromPage = wechatAccessibilityEnabled && billSyncReady(config)
         masterEnabled && (fromApps || fromSms || fromPage)
     }
 }
@@ -58,7 +60,7 @@ internal data class CaptureStatus(
 internal fun CaptureStatus.runtimePermission(request: CapturePermissionRequest) = when (request) {
     CapturePermissionRequest.NOTIFICATION_ACCESS -> null
 
-    CapturePermissionRequest.ALIPAY_ACCESSIBILITY -> null
+    CapturePermissionRequest.ACCESSIBILITY -> null
 
     CapturePermissionRequest.RECEIVE_SMS -> Manifest.permission.RECEIVE_SMS.takeUnless { sms }
 
@@ -77,7 +79,9 @@ internal fun CaptureStatus?.summary(config: AutoCaptureConfig) = when {
 
     this == null -> R.string.capture_checking_status
 
-    ready(config) -> R.string.capture_ready
+    realtimeReady(config) -> R.string.capture_ready
+
+    billSyncReady(config) -> R.string.capture_sync_ready
 
     config.notificationListenerEnabled && connectionState == ListenerConnectionState.CONNECTING ->
         R.string.capture_connecting
@@ -99,8 +103,8 @@ internal fun CaptureStatus?.listenerWarning(config: AutoCaptureConfig): Int? = w
 internal val AutoCaptureConfig.missingBanks
     get() = bankSmsEnabled && selectedBankCodes.isEmpty() && customSmsSenders.isEmpty()
 
-internal fun Context.alipayAccess(): Boolean = try {
-    val component = ComponentName(this, AlipayAccessibilityService::class.java)
+internal fun Context.accessibilityAccess(): Boolean = try {
+    val component = ComponentName(this, BillAccessibilityService::class.java)
     Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
         .orEmpty().split(':').any { ComponentName.unflattenFromString(it) == component }
 } catch (_: SecurityException) {
@@ -127,8 +131,8 @@ internal object CaptureStatusChecker {
                     ?.isIgnoringBatteryOptimizations(context.packageName) == true
             }.getOrDefault(false),
             readSms = granted(Manifest.permission.READ_SMS),
-            alipayAccessibilityAccess = context.alipayAccess(),
-            alipayAccessibilityConnected = AlipayAccessibilityService.connected.value
+            accessibilityAccess = context.accessibilityAccess(),
+            accessibilityConnected = BillAccessibilityService.connected.value
         )
     }
 }
