@@ -25,7 +25,16 @@ tasks.register<JavaExec>("ktlintCheck") {
     group = "verification"
     classpath = ktlintCli
     mainClass.set("com.pinterest.ktlint.Main")
-    args("*.gradle.kts", "*/build.gradle.kts", "*/src/**/*.kt")
+    args(
+        "build.gradle.kts",
+        "settings.gradle.kts",
+        "app/build.gradle.kts",
+        "data/build.gradle.kts",
+        "domain/build.gradle.kts",
+        "app/src",
+        "data/src",
+        "domain/src"
+    )
 }
 
 tasks.register<JavaExec>("detekt") {
