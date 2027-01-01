@@ -8,6 +8,15 @@ import org.junit.Test
 
 class ChartInteractionTest {
     @Test
+    fun thirdPageLoadsOnlyWhenSettledAndIgnoresOriginalCharts() {
+        assertFalse(chartPageEmpty(2, 0, 0))
+        assertFalse(analysisReady(0, false))
+        assertFalse(analysisReady(1, false))
+        assertFalse(analysisReady(2, true))
+        assertTrue(analysisReady(2, false))
+    }
+
+    @Test
     fun eachPageChecksOnlyItsOwnTotal() {
         assertTrue(chartPageEmpty(0, 0, 1))
         assertFalse(chartPageEmpty(1, 0, 1))

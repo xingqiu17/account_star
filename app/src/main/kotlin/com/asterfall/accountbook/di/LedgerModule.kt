@@ -6,6 +6,7 @@ import com.asterfall.accountbook.data.database.LedgerSessionManager
 import com.asterfall.accountbook.data.database.RoomAutoCaptureRepository
 import com.asterfall.accountbook.data.database.RoomCaptureMappingRepository
 import com.asterfall.accountbook.data.database.RoomCategoryRepository
+import com.asterfall.accountbook.data.database.RoomChangeRepository
 import com.asterfall.accountbook.data.database.RoomCustomIconRepository
 import com.asterfall.accountbook.data.database.RoomLedgerAccess
 import com.asterfall.accountbook.data.database.RoomStatisticsRepository
@@ -13,6 +14,7 @@ import com.asterfall.accountbook.data.database.RoomTransactionRepository
 import com.asterfall.accountbook.data.storage.DataStoreAutoCaptureSettingsRepository
 import com.asterfall.accountbook.data.storage.DataStoreCaptureDiagnosticsRepository
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
+import com.asterfall.accountbook.domain.change.AnalyzeExpenses
 import com.asterfall.accountbook.domain.repository.AutoCaptureRepository
 import com.asterfall.accountbook.domain.repository.AutoCaptureSettingsRepository
 import com.asterfall.accountbook.domain.repository.CaptureDiagnosticsRepository
@@ -107,6 +109,9 @@ object CaptureModule {
 @Module
 @InstallIn(SingletonComponent::class)
 object LedgerModule {
+    @Provides
+    fun analyzeExpenses() = AnalyzeExpenses(RoomChangeRepository())
+
     @Provides
     fun clock(): Clock = Clock.systemUTC()
 

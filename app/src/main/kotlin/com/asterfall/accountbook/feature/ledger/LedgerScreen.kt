@@ -19,7 +19,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +45,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
@@ -56,6 +56,8 @@ import com.asterfall.accountbook.domain.model.LedgerTotals
 import com.asterfall.accountbook.domain.model.Transaction
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.feature.backup.ProtectionViewModel
+import com.asterfall.accountbook.feature.chart.ChangeViewModel
+import com.asterfall.accountbook.feature.chart.ChartPeriod
 import com.asterfall.accountbook.feature.chart.ChartScreen
 import com.asterfall.accountbook.ui.component.IconList
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
@@ -91,6 +93,7 @@ internal fun LedgerScreen(
     var page by rememberSaveable { mutableIntStateOf(R.string.ledger) }
     val holder = rememberSaveableStateHolder()
     val current = YearMonth.from(today)
+    val changes: ChangeViewModel = hiltViewModel()
     val pager = if (page == R.string.ledger) {
         rememberLedgerPager(model, feed.month, current)
     } else {
@@ -99,28 +102,23 @@ internal fun LedgerScreen(
     val jump by rememberUpdatedState<(YearMonth) -> Unit> { month ->
         if (pager == null) model.select(month) else pager.jump(month)
     }
+    val requestMonth = rememberMonthRequest(changes, actions.handle, feed.month, today, jump)
     BackHandler(page != R.string.ledger) { page = R.string.ledger }
     val snackbar = remember { SnackbarHostState() }
     DeletionNotice(model)
-    val notice by model.notice.collectAsStateWithLifecycle()
-    notice?.let { month ->
-        val label = stringResource(R.string.month_label, month.year, month.monthValue)
-        val message = stringResource(R.string.saved_month, label)
-        val action = stringResource(R.string.view_month)
-        LaunchedEffect(month) {
-            if (snackbar.showSnackbar(message, action) ==
-                SnackbarResult.ActionPerformed
-            ) {
-                page = R.string.ledger
-                jump(month)
-            }
-            model.notice.value = null
-        }
+    SavedMonthNotice(model, snackbar) {
+        page = R.string.ledger
+        requestMonth(it)
     }
     Scaffold(
         topBar = {
             if (page != R.string.settings) {
-                MonthBar(pager?.target ?: feed.month, current, jump) {
+                MonthBar(
+                    pager?.target ?: feed.month,
+                    current,
+                    requestMonth,
+                    pager != null && changes.adjusted
+                ) {
                     pager?.interrupt()
                 }
             }
@@ -134,7 +132,8 @@ internal fun LedgerScreen(
                     pager != null -> LedgerMonths(pager, model, today, actions)
 
                     page == R.string.chart -> {
-                        ChartScreen(actions.handle, feed.month, today, actions.search)
+                        val period = ChartPeriod(actions.handle, feed.month, today)
+                        ChartScreen(period, actions.search, changes, actions.entry)
                     }
 
                     else -> settingsContent()
@@ -332,6 +331,7 @@ private fun MonthBar(
     month: YearMonth,
     current: YearMonth,
     select: (YearMonth) -> Unit,
+    warnOnSwipe: Boolean,
     onOpen: () -> Unit
 ) {
     var show by remember { mutableStateOf(false) }
@@ -353,6 +353,14 @@ private fun MonthBar(
                 fontWeight = FontWeight.SemiBold
             )
             Icon(painterResource(R.drawable.ic_action_dropdown), null, tint = headerInk)
+        }
+        if (warnOnSwipe) {
+            Text(
+                stringResource(R.string.change_swipe_warning),
+                Modifier.weight(1f),
+                color = headerInk,
+                style = MaterialTheme.typography.labelSmall
+            )
         }
         if (month != current) {
             TextButton(onClick = { select(current) }) {

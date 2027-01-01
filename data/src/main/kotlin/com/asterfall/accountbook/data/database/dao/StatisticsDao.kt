@@ -29,6 +29,18 @@ private const val TOTALS = """
 
 @Dao
 internal interface StatisticsDao {
+    @RawQuery
+    suspend fun periods(query: SupportSQLiteQuery): List<PeriodRow>
+
+    @RawQuery
+    suspend fun names(query: SupportSQLiteQuery): List<NameRow>
+
+    @RawQuery
+    suspend fun large(query: SupportSQLiteQuery): List<LedgerRow>
+
+    @RawQuery
+    suspend fun selected(query: SupportSQLiteQuery): List<SelectedRow>
+
     @RawQuery(observedEntities = [TransactionEntity::class, CategoryEntity::class])
     fun summary(query: SupportSQLiteQuery): Flow<ExpenseSummary>
 

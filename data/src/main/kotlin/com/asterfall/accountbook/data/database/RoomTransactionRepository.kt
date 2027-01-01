@@ -111,7 +111,7 @@ private fun LedgerDatabase.checkTarget(command: UpdateTransaction, original: Tra
     if (!CategoryRules.canSelect(target, command.type)) throw Rejected(AppError.INVALID_CATEGORY)
 }
 
-private fun LedgerRow.model() = Transaction(
+internal fun LedgerRow.model() = Transaction(
     entry.id,
     category.model(),
     entry.name,

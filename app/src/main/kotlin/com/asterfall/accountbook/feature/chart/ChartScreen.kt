@@ -33,7 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,92 +51,94 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.CategoryShare
 import com.asterfall.accountbook.domain.model.DailyExpense
 import com.asterfall.accountbook.domain.model.ExpenseFilter
-import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.rule.AmountRules
 import com.asterfall.accountbook.feature.ledger.Loading
 import com.asterfall.accountbook.feature.ledger.Retry
 import com.asterfall.accountbook.ui.component.CategoryIcon
 import com.asterfall.accountbook.ui.component.IconList
-import com.asterfall.accountbook.ui.component.PillSwitch
-import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import com.asterfall.accountbook.ui.theme.tabularNumbers
 import java.time.LocalDate
-import java.time.YearMonth
-import kotlinx.coroutines.launch
-
-internal fun chartPageEmpty(page: Int, ringTotal: Long, trendTotal: Long): Boolean =
-    if (page == 1) trendTotal == 0L else ringTotal == 0L
 
 @Composable
 internal fun ChartScreen(
-    handle: LedgerHandle,
-    month: YearMonth,
-    today: LocalDate,
-    search: (ExpenseFilter) -> Unit
+    period: ChartPeriod,
+    search: (ExpenseFilter) -> Unit,
+    changes: ChangeViewModel,
+    edit: (Long) -> Unit,
+    model: ChartViewModel = hiltViewModel()
 ) {
-    val model: ChartViewModel = hiltViewModel()
-    val state by model.state.collectAsStateWithLifecycle()
-    val failed by model.failed.collectAsStateWithLifecycle()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
-    val scope = rememberCoroutineScope()
-    val motionDisabled = rememberMotionDisabled()
+    val (handle, month, today) = period
+    val pager = rememberPagerState(initialPage = 0, pageCount = { 3 })
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(handle, month, today) { model.show(handle, month, today) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Box(
-            Modifier.fillMaxWidth().padding(vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            PillSwitch(
-                R.string.category_share,
-                R.string.daily_trend,
-                pagerState.targetPage == 1,
-                select = { trend ->
-                    val page = if (trend) 1 else 0
-                    scope.launch {
-                        if (motionDisabled) {
-                            pagerState.scrollToPage(page)
-                        } else {
-                            pagerState.animateScrollToPage(page)
-                        }
-                    }
-                }
-            )
+    LaunchedEffect(changes, pager, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            try {
+                snapshotFlow { analysisReady(pager.settledPage, pager.isScrollInProgress) }
+                    .collect(changes::visible)
+            } finally {
+                changes.visible(false)
+            }
         }
-        val data = state?.takeIf { it.month == month }
-        when {
-            failed -> Retry(R.string.read_error) { model.show(handle, month, today) }
-
-            data == null -> Loading()
-
-            else -> key(month.toString()) {
-                // Pager 按页保存各自的 LazyColumn 状态，切月只重建内容。
-                HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-                    val empty = chartPageEmpty(page, data.ring.totalFen, data.trend.totalFen)
-                    when {
-                        empty -> Box(Modifier.fillMaxSize()) {
-                            Text(
-                                stringResource(R.string.no_expenses),
-                                Modifier.fillMaxWidth().chartCard().padding(32.dp),
-                                textAlign = TextAlign.Center,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        page == 1 -> Trend(data, model, search)
-
-                        else -> Ranking(data, today, model, search) {
-                            pagerState.isScrollInProgress
-                        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        ChartTabs(pager)
+        key(month.toString()) {
+            HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                if (page == CHANGE_PAGE) {
+                    ChangePage(changes, period, edit) { pager.isScrollInProgress }
+                } else {
+                    OriginalChart(page, model, period, search) {
+                        pager.isScrollInProgress
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun OriginalChart(
+    page: Int,
+    model: ChartViewModel,
+    period: ChartPeriod,
+    search: (ExpenseFilter) -> Unit,
+    moving: () -> Boolean
+) {
+    val (handle, month, today) = period
+    val state by model.state.collectAsStateWithLifecycle()
+    val failed by model.failed.collectAsStateWithLifecycle()
+    val data = state?.takeIf { it.month == month }
+    when {
+        failed -> Retry(R.string.read_error) { model.show(handle, month, today) }
+
+        data == null -> Loading()
+
+        chartPageEmpty(
+            page,
+            data.ring.totalFen,
+            data.trend.totalFen
+        ) -> Box(Modifier.fillMaxSize()) {
+            Text(
+                stringResource(R.string.no_expenses),
+                Modifier.fillMaxWidth().chartCard().padding(32.dp),
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        page == 1 -> Trend(data, model, search)
+
+        else -> Ranking(data, today, model, search, moving)
     }
 }
 

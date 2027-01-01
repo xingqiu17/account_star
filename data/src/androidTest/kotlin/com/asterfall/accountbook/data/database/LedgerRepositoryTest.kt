@@ -2,9 +2,16 @@ package com.asterfall.accountbook.data.database
 
 import androidx.paging.PagingSource
 import androidx.test.platform.app.InstrumentationRegistry
+import com.asterfall.accountbook.data.database.dao.ChangeQuery
 import com.asterfall.accountbook.data.database.dao.ExpenseFilterQuery
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
+import com.asterfall.accountbook.domain.change.AnalysisRequest
+import com.asterfall.accountbook.domain.change.AnalyzeExpenses
+import com.asterfall.accountbook.domain.change.Baseline
+import com.asterfall.accountbook.domain.change.ChangeWindow
+import com.asterfall.accountbook.domain.change.Evidence
+import com.asterfall.accountbook.domain.change.EvidenceFilter
 import com.asterfall.accountbook.domain.model.CaptureMappingDraft
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.ExpenseSummary
@@ -86,6 +93,37 @@ class LedgerRepositoryTest {
         } finally {
             manager.close()
         }
+    }
+
+    @Test
+    fun changeAnalysisIsReadOnlyAndRespectsExactNameAndExclusions() = fixture {
+            repo,
+            manager,
+            handle
+        ->
+        val previous = entry.copy(date = date.minusMonths(1), name = "KFC")
+        repo.add(handle, previous)
+        val excluded = (repo.add(handle, entry.copy(name = "KFC")) as AppResult.Success).data
+        repo.add(handle, entry.copy(name = " kfc "))
+        repo.add(handle, entry.copy(name = "KFC 店"))
+        repo.add(handle, previous.copy(date = date.minusDays(1)))
+        val version = manager.revision()
+        val window = ChangeWindow.at(range.month, Baseline.PREVIOUS, date)
+        val analyze = AnalyzeExpenses(RoomChangeRepository())
+        val report = analyze(handle, AnalysisRequest(window, setOf(excluded)))
+        assertEquals(200L, report.total.current.totalFen)
+        assertEquals(100L, report.total.prior.totalFen)
+        val name = report.categories.single().names.single { it.normalized == "kfc" }
+        assertEquals(" kfc ", name.name)
+        val filter = EvidenceFilter(window.spans, version, Evidence(1, "kfc"), setOf(excluded))
+        val query = ChangeQuery(window.spans, filter.excluded).rows(filter)
+        val source = manager.open().database.transactions().search(query.query())
+        val rows = source.load(
+            PagingSource.LoadParams.Refresh(null, 10, false)
+        ) as PagingSource.LoadResult.Page
+        assertEquals(listOf(" kfc ", "KFC"), rows.data.map { it.entry.name })
+        assertEquals(300L, repo.observeCategoryShare(handle, range).first().single().amountFen)
+        assertEquals(version, manager.revision())
     }
 
     @Test
