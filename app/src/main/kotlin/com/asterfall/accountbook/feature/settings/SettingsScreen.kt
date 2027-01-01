@@ -50,13 +50,15 @@ private val ThemeMode.label get() = when (this) {
     ThemeMode.DARK -> R.string.theme_dark
 }
 
+internal data class CategoryLinks(val manage: () -> Unit, val transfer: () -> Unit)
+
 internal data class CaptureLink(val enabled: Boolean, val open: () -> Unit)
 
 @Composable
 internal fun SettingsScreen(
     mode: ThemeMode,
     apply: (ThemeMode) -> Unit,
-    categories: () -> Unit,
+    categories: CategoryLinks,
     capture: CaptureLink,
     protection: @Composable () -> Unit
 ) {
@@ -73,7 +75,9 @@ internal fun SettingsScreen(
                 Text(stringResource(mode.label), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }) { choosing = true }
             SettingDivider()
-            SettingRow(R.string.categories, action = categories)
+            SettingRow(R.string.categories, action = categories.manage)
+            SettingDivider()
+            SettingRow(R.string.category_transfer, action = categories.transfer)
             SettingDivider()
             SettingRow(R.string.auto_capture, trailing = {
                 Text(

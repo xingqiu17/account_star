@@ -8,6 +8,7 @@ import androidx.room.Query
 import androidx.room.Update
 import com.asterfall.accountbook.data.database.entity.CategoryEntity
 import com.asterfall.accountbook.domain.model.TransactionType
+import com.asterfall.accountbook.domain.repository.CategoryUsage
 import kotlinx.coroutines.flow.Flow
 
 internal const val ALL_CATEGORIES =
@@ -27,8 +28,11 @@ internal interface CategoryDao : CategoryOrderDao {
     @Query(ALL_CATEGORIES)
     fun observeAll(): Flow<List<CategoryEntity>>
 
-    @Query(CATEGORY_TRANSACTION_COUNT)
-    suspend fun transactionCount(categoryId: Long): Int
+    @Query(
+        "SELECT (" + CATEGORY_TRANSACTION_COUNT + ") AS count, " +
+            "EXISTS(SELECT 1 FROM capture_mappings WHERE target_category_id=:categoryId) AS mapped"
+    )
+    suspend fun usage(categoryId: Long): CategoryUsage
 
     @Query("SELECT * FROM categories WHERE id=:id")
     fun find(id: Long): CategoryEntity?

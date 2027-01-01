@@ -177,21 +177,51 @@ private fun EditorSheet(editor: CategoryEditor, model: CategoryViewModel) {
                 }
             }
             editor.error?.let { CategoryError(it, editor.type) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Action(R.string.cancel, model::dismiss)
-                if (category?.isEnabled == true) {
-                    Action(R.string.disable) { disabling = true }
-                } else if (category != null) {
-                    Action(R.string.enable_again) { model.setEnabled(true) }
-                }
-                Button(onClick = { model.submit(name) }, enabled = !editor.saving) {
-                    Text(stringResource(R.string.save))
-                }
-            }
+            CategoryActions(editor, model, name) { disabling = true }
         }
     }
     if (disabling || editor.duplicate != null) {
         ConfirmCategory(editor, model) { disabling = false }
+    }
+}
+
+@Composable
+private fun CategoryActions(
+    editor: CategoryEditor,
+    model: CategoryViewModel,
+    name: String,
+    disable: () -> Unit
+) {
+    val category = editor.item
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Action(R.string.cancel, model::dismiss)
+        if (category?.isPreset == false) {
+            TextButton(
+                onClick = { deleting = true },
+                enabled = !editor.saving && editor.transactionCount != null
+            ) {
+                Text(
+                    stringResource(R.string.delete_entry),
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+        if (category?.isEnabled == true) {
+            Action(R.string.disable, disable)
+        } else if (category != null) {
+            Action(R.string.enable_again) { model.setEnabled(true) }
+        }
+        Button(onClick = { model.submit(name) }, enabled = !editor.saving) {
+            Text(stringResource(R.string.save))
+        }
+    }
+    if (deleting) {
+        val categories by model.items.collectAsStateWithLifecycle()
+        RemoveCategoryDialog(editor, categories.orEmpty(), { deleting = false }) {
+            deleting = false
+            model.remove(it)
+        }
     }
 }
 
@@ -221,6 +251,11 @@ internal fun CategoryError(error: AppError, type: TransactionType) {
             R.string.last_category,
             stringResource(type.label)
         )
+
+        AppError.CATEGORY_MAPPED -> stringResource(R.string.category_mapped)
+
+        AppError.TRANSACTION_CONFLICT, AppError.INVALID_CATEGORY ->
+            stringResource(R.string.transfer_changed)
 
         AppError.CATEGORY_DUPLICATE -> stringResource(R.string.duplicate_category)
 

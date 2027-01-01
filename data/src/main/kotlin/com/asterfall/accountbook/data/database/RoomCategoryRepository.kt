@@ -9,23 +9,30 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CategoryTransfers
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.rule.CategoryRules
+import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.NameRules
 import com.asterfall.accountbook.domain.rule.SystemCategories
+import java.time.Clock
 import kotlinx.coroutines.flow.map
 
-class RoomCategoryRepository(private val manager: LedgerSessionManager) : CategoryRepository {
+class RoomCategoryRepository(
+    private val manager: LedgerSessionManager,
+    calendar: LedgerCalendar = LedgerCalendar(Clock.systemUTC())
+) : CategoryRepository,
+    CategoryTransfers by RoomCategoryTransfers(manager, calendar) {
     override fun enabled(handle: LedgerHandle) =
         handle.session.database.categories().enabled().map { rows -> rows.map { it.model() } }
 
     override fun observeAll(handle: LedgerHandle) =
         handle.session.database.categories().observeAll().map { rows -> rows.map { it.model() } }
 
-    override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long) =
-        handle.session.database.categories().transactionCount(categoryId)
+    override suspend fun usage(handle: LedgerHandle, categoryId: Long) =
+        handle.session.database.categories().usage(categoryId)
 
     override fun observeAllWithCount(handle: LedgerHandle) =
         handle.session.database.categories().allWithCount().map { rows ->

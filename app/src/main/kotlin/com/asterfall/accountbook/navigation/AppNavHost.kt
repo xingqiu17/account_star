@@ -77,7 +77,9 @@ import com.asterfall.accountbook.feature.ledger.Startup
 import com.asterfall.accountbook.feature.ledger.followDate
 import com.asterfall.accountbook.feature.search.SearchScreen
 import com.asterfall.accountbook.feature.settings.CaptureLink
+import com.asterfall.accountbook.feature.settings.CategoryLinks
 import com.asterfall.accountbook.feature.settings.CategoryScreen
+import com.asterfall.accountbook.feature.settings.CategoryTransferScreen
 import com.asterfall.accountbook.feature.settings.SettingsScreen
 import com.asterfall.accountbook.ui.component.rememberMotionDisabled
 import com.asterfall.accountbook.ui.icon.IconHost
@@ -190,19 +192,12 @@ private fun MainRoutes(
                 }
             }
         }
-        captureRoutes(nav, capture, handle, model, permission::launch)
+        managementRoutes(nav, capture, handle, model, permission::launch)
         composable("copies") { source -> CopyScreen(protection) { nav.popFrom(source) } }
         composable(SEARCH_ROUTE) { destination ->
             val initial = requireNotNull(destination.arguments).expenseFilter()
             SearchScreen(handle, initial, today, { nav.popFrom(destination) }) { id ->
                 if (nav.currentDestination?.route == SEARCH_ROUTE) nav.navigate("entry/$id")
-            }
-        }
-        composable("categories/{type}") { source ->
-            val type = TransactionType.valueOf(requireNotNull(source.arguments?.getString("type")))
-            val warm by model.enabledCategories.collectAsStateWithLifecycle()
-            CategoryScreen(handle, type, warm.orEmpty(), { model.fault(handle, it) }) {
-                nav.popFrom(source)
             }
         }
         val entry: @Composable (NavBackStackEntry, EntryMode) -> Unit = { source, action ->
@@ -222,13 +217,23 @@ private fun MainRoutes(
     PendingDialogs(nav, protection, actions)
 }
 
-private fun NavGraphBuilder.captureRoutes(
+private fun NavGraphBuilder.managementRoutes(
     nav: NavHostController,
     capture: AutoCaptureViewModel,
     handle: LedgerHandle,
     model: LedgerViewModel,
     requestPermission: (String) -> Unit
 ) {
+    composable("category_transfer") { source ->
+        CategoryTransferScreen(handle, { model.fault(handle, it) }) { nav.popFrom(source) }
+    }
+    composable("categories/{type}") { source ->
+        val type = TransactionType.valueOf(requireNotNull(source.arguments?.getString("type")))
+        val warm by model.enabledCategories.collectAsStateWithLifecycle()
+        CategoryScreen(handle, type, warm.orEmpty(), { model.fault(handle, it) }) {
+            nav.popFrom(source)
+        }
+    }
     composable("auto_capture") { source ->
         AutoCaptureScreen(capture, requestPermission, { nav.popFrom(source) }) {
             nav.navigate("capture_mappings") { launchSingleTop = true }
@@ -250,7 +255,8 @@ private fun NavHostController.Settings(
     val config by capture.config.collectAsStateWithLifecycle()
     val link =
         CaptureLink(config.masterEnabled) { navigate("auto_capture") { launchSingleTop = true } }
-    SettingsScreen(theme, applyTheme, categories, link) {
+    val transfer = { navigate("category_transfer") { launchSingleTop = true } }
+    SettingsScreen(theme, applyTheme, CategoryLinks(categories, transfer), link) {
         ProtectionSettings(protection) { navigate("copies") { launchSingleTop = true } }
     }
 }
@@ -270,7 +276,7 @@ private const val SLIDE_DIVISOR = 12
 
 private const val SETTINGS_TRANSITION_MS = 200
 private val settingsRoutes =
-    setOf("categories/{type}", "auto_capture", "capture_mappings", "copies")
+    setOf("categories/{type}", "category_transfer", "auto_capture", "capture_mappings", "copies")
 
 private fun enterPage(
     route: String?,

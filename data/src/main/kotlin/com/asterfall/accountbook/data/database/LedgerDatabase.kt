@@ -6,6 +6,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.asterfall.accountbook.data.database.dao.CaptureMappingDao
 import com.asterfall.accountbook.data.database.dao.CategoryDao
+import com.asterfall.accountbook.data.database.dao.CategoryTransferDao
 import com.asterfall.accountbook.data.database.dao.CustomIconDao
 import com.asterfall.accountbook.data.database.dao.LedgerMetadataDao
 import com.asterfall.accountbook.data.database.dao.StatisticsDao
@@ -84,6 +85,7 @@ internal val MIGRATION_3_4 = object : Migration(3, 4) {
 )
 internal abstract class LedgerDatabase : RoomDatabase() {
     abstract fun categories(): CategoryDao
+    abstract fun transfers(): CategoryTransferDao
     abstract fun customIcons(): CustomIconDao
     abstract fun mappingDao(): CaptureMappingDao
     abstract fun transactions(): TransactionDao

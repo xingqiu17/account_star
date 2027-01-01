@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.asterfall.accountbook.data.database.dao.ExpenseFilterQuery
 import com.asterfall.accountbook.data.storage.ActiveLedgerStore
 import com.asterfall.accountbook.data.storage.DataStoreSettingsRepository
+import com.asterfall.accountbook.domain.model.CaptureMappingDraft
 import com.asterfall.accountbook.domain.model.ExpenseFilter
 import com.asterfall.accountbook.domain.model.ExpenseSummary
 import com.asterfall.accountbook.domain.model.Money
@@ -13,6 +14,7 @@ import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
 import com.asterfall.accountbook.domain.repository.LedgerAccess
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NameTransfer
 import com.asterfall.accountbook.domain.repository.NewTransaction
 import com.asterfall.accountbook.domain.repository.StatisticsRepository
 import com.asterfall.accountbook.domain.repository.ThemeMode
@@ -20,6 +22,7 @@ import com.asterfall.accountbook.domain.repository.TransactionRepository
 import com.asterfall.accountbook.domain.repository.UpdateTransaction
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
+import com.asterfall.accountbook.domain.rule.CaptureMappingRules
 import com.asterfall.accountbook.domain.rule.LedgerCalendar
 import com.asterfall.accountbook.domain.rule.MonthRange
 import java.io.File
@@ -47,7 +50,7 @@ import org.junit.rules.TemporaryFolder
 
 private class TestRepositories(manager: LedgerSessionManager, calendar: LedgerCalendar) :
     LedgerAccess by RoomLedgerAccess(manager),
-    CategoryRepository by RoomCategoryRepository(manager),
+    CategoryRepository by RoomCategoryRepository(manager, calendar),
     TransactionRepository by RoomTransactionRepository(manager, calendar),
     StatisticsRepository by RoomStatisticsRepository()
 
@@ -119,6 +122,76 @@ class LedgerRepositoryTest {
         assertEquals(100L, totals.incomeFen)
         assertEquals(-1400L, totals.balanceFen)
         assertEquals(totals, repo.daily(reopened, range).first().getValue(date))
+    }
+
+    @Test
+    fun transferRechecksScopePreservesRowsAndSkipsTarget() = fixture { repo, manager, h ->
+        val type = TransactionType.EXPENSE
+        val source = repo.enabled(h).first().single { it.id == 1L }
+        repo.add(h, entry.copy(name = " AbC "))
+        repo.add(h, entry.copy(categoryId = 2, name = "abc", date = date.minusMonths(1)))
+        repo.add(h, entry.copy(categoryId = 3, name = "ABC"))
+        repo.add(h, entry.copy(name = "ABCD"))
+        repo.add(h, entry.copy(categoryId = 35, type = TransactionType.INCOME, name = "ABC"))
+        suspend fun rows() = repo.nameGroups(h, type).first().filter { it.normalizedName == "abc" }
+        val expected = rows()
+        val all = NameTransfer(source, 3, "abc", true, expected)
+        val one = all.copy(
+            allCategories = false,
+            expected = expected.filter {
+                it.categoryId == 1L
+            }
+        )
+        val revision = manager.revision()
+        assertEquals(
+            AppResult.Failure(AppError.INVALID_CATEGORY),
+            repo.transfer(h, all.copy(targetId = 35))
+        )
+        assertEquals(AppResult.Success(Unit), repo.transfer(h, one))
+        assertEquals(AppResult.Failure(AppError.TRANSACTION_CONFLICT), repo.transfer(h, all))
+        val next = repo.enabled(h).first().single { it.id == 2L }
+        assertEquals(
+            AppResult.Success(Unit),
+            repo.transfer(h, all.copy(source = next, expected = rows()))
+        )
+        assertEquals(revision + 2, manager.revision())
+        assertEquals(3, rows().single().count)
+        suspend fun read(id: Long) = (repo.getById(h, id) as AppResult.Success).data
+        assertEquals(" AbC ", read(1).name)
+        assertEquals(date.minusMonths(1), read(2).date)
+        assertTrue(read(1).updatedAt > read(3).updatedAt)
+        assertEquals(1L, read(4).category.id)
+        assertEquals(35L, read(5).category.id)
+    }
+
+    @Test
+    fun categoryRemovalRollsBackAndProtectsMappings() = fixture { repo, manager, h ->
+        val type = TransactionType.EXPENSE
+        val id = (repo.create(h, type, "甲", "meal") as CategorySaveResult.Saved).id
+        repo.add(h, entry.copy(categoryId = id))
+        val mappings = RoomCaptureMappingRepository(manager)
+        val draft = CaptureMappingDraft(type = type, sourceName = "测试", targetCategoryId = id)
+        val mapping = (CaptureMappingRules.validate(draft) as AppResult.Success).data
+        assertTrue(mappings.save(h, mapping, null) is AppResult.Success)
+        repo.setEnabled(h, id, false)
+        val source = repo.observeAll(h).first().single { it.id == id }
+        assertTrue(repo.usage(h, id).mapped)
+        val blocked = AppResult.Failure(AppError.CATEGORY_MAPPED)
+        assertEquals(blocked, repo.removeCategory(h, source, 1, 2))
+        mappings.delete(h, mappings.observe(h, type).first().single())
+        val revision = manager.revision()
+        val stale = AppResult.Failure(AppError.TRANSACTION_CONFLICT)
+        assertEquals(stale, repo.removeCategory(h, source, 2, 2))
+        assertEquals(stale, repo.removeCategory(h, source, 0, null))
+        assertEquals(1, repo.usage(h, id).count)
+        assertEquals(revision, manager.revision())
+        assertEquals(AppResult.Success(Unit), repo.removeCategory(h, source, 1, 2))
+        assertEquals(revision + 1, manager.revision())
+        assertEquals(2L, (repo.getById(h, 1) as AppResult.Success).data.category.id)
+        assertTrue(repo.observeAll(h).first().none { it.id == id })
+        assertTrue(repo.create(h, type, "甲", "meal") is CategorySaveResult.Saved)
+        val empty = repo.enabled(h).first().single { it.name == "甲" }
+        assertEquals(AppResult.Success(Unit), repo.removeCategory(h, empty, 0, null))
     }
 
     @Test

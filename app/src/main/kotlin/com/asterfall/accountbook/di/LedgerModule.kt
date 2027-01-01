@@ -126,8 +126,8 @@ object LedgerModule {
     fun access(manager: LedgerSessionManager): LedgerAccess = RoomLedgerAccess(manager)
 
     @Provides
-    fun categories(manager: LedgerSessionManager): CategoryRepository =
-        RoomCategoryRepository(manager)
+    fun categories(manager: LedgerSessionManager, calendar: LedgerCalendar): CategoryRepository =
+        RoomCategoryRepository(manager, calendar)
 
     @Provides
     fun customIcons(manager: LedgerSessionManager): CustomIconRepository =

@@ -1,9 +1,11 @@
 package com.asterfall.accountbook.domain
 
+import com.asterfall.accountbook.domain.model.Category
 import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NameTransfer
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.usecase.ledger.ReorderCategoriesUseCase
@@ -22,8 +24,16 @@ class ReorderCategoriesUseCaseTest {
         val repository = object : CategoryRepository {
             override fun enabled(handle: LedgerHandle) = error("unexpected")
             override fun observeAll(handle: LedgerHandle) = error("unexpected")
-            override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long) =
-                error("unexpected")
+            override fun nameGroups(handle: LedgerHandle, type: TransactionType) = error("unused")
+            override suspend fun transfer(handle: LedgerHandle, request: NameTransfer) =
+                error("unused")
+            override suspend fun removeCategory(
+                handle: LedgerHandle,
+                source: Category,
+                expectedCount: Int,
+                targetId: Long?
+            ) = error("unused")
+            override suspend fun usage(handle: LedgerHandle, categoryId: Long) = error("unexpected")
             override fun observeAllWithCount(handle: LedgerHandle) = error("unexpected")
             override suspend fun create(
                 handle: LedgerHandle,

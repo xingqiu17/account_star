@@ -9,6 +9,7 @@ import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CategoryUsage
 import com.asterfall.accountbook.domain.repository.CustomIconRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
 import com.asterfall.accountbook.domain.result.AppError
@@ -28,13 +29,14 @@ import kotlinx.coroutines.launch
 internal data class CategoryEditor(
     val type: TransactionType,
     val item: Category? = null,
-    val transactionCount: Int? = null,
+    val usage: CategoryUsage? = null,
     val saving: Boolean = false,
     val duplicate: Long? = null,
     val error: AppError? = null,
     val iconKey: String = item?.iconKey.orEmpty(),
     val mode: IconDisplayMode = item?.iconDisplayMode ?: IconDisplayMode.FOLLOW_THEME
 ) {
+    val transactionCount get() = usage?.count
     val canRestore get() = item != null &&
         (iconKey != item.originalIconKey || mode != item.originalIconDisplayMode)
 
@@ -192,12 +194,12 @@ internal class CategoryViewModel @Inject constructor(
         val handle = session
         if (item == null || handle == null) return
         countJob = viewModelScope.launch {
-            flow { emit(categories.transactionCount(handle, item.id)) }
+            flow { emit(categories.usage(handle, item.id)) }
                 .catch { fault.value = AppError.LEDGER_UNAVAILABLE }
-                .collect { count ->
+                .collect { usage ->
                     val current = editor.value
                     if (current?.item?.id == item.id) {
-                        editor.value = current.copy(transactionCount = count)
+                        editor.value = current.copy(usage = usage)
                     }
                 }
         }
@@ -287,9 +289,23 @@ internal class CategoryViewModel @Inject constructor(
                 }
             }
             if (draft != null) {
-                editor.value = next?.copy(transactionCount = editor.value?.transactionCount)
+                editor.value =
+                    next?.copy(usage = editor.value?.usage)
             }
             libraryBusy.value = false
+        }
+    }
+
+    fun remove(targetId: Long?) = write { handle, current ->
+        val source = requireNotNull(current.item)
+        val count = requireNotNull(current.transactionCount)
+        when (val result = categories.removeCategory(handle, source, count, targetId)) {
+            is AppResult.Success -> {
+                items.value?.let { rows -> publishItems(rows.filterNot { it.id == source.id }) }
+                CategorySaveResult.Saved(source.id)
+            }
+
+            is AppResult.Failure -> CategorySaveResult.Failed(result.error)
         }
     }
 
@@ -307,7 +323,7 @@ internal class CategoryViewModel @Inject constructor(
         editor.value = current.copy(saving = true, error = null, duplicate = null)
         viewModelScope.launch {
             val result = operation(requireNotNull(session), current)
-            val latest = current.copy(transactionCount = editor.value?.transactionCount)
+            val latest = current.copy(usage = editor.value?.usage)
             editor.value = when (result) {
                 is CategorySaveResult.Saved -> null
 
@@ -325,6 +341,7 @@ internal class CategoryViewModel @Inject constructor(
         AppError.NAME_TOO_LONG, AppError.EMPTY_NAME, AppError.INVALID_NAME_CHARACTER,
         AppError.INVALID_ICON, AppError.CATEGORY_DUPLICATE, AppError.LAST_ENABLED_CATEGORY,
         AppError.ICON_IN_USE, AppError.ICON_LIMIT_REACHED, AppError.INVALID_ICON_FILE,
+        AppError.CATEGORY_MAPPED, AppError.TRANSACTION_CONFLICT,
         AppError.INVALID_CATEGORY, AppError.WRITE_FAILED, AppError.NO_SPACE ->
             current.copy(duplicate = null, error = error)
 

@@ -1,0 +1,24 @@
+<resources>
+    <string name="category_transfer">类别迁移</string>
+    <string name="transfer_search">搜索账目名称</string>
+    <string name="transfer_clear">清空搜索</string>
+    <string name="transfer_all">全部类别</string>
+    <string name="transfer_empty">暂无账目</string>
+    <string name="transfer_no_match">没有符合条件的账目</string>
+    <string name="transfer_count">%1$d 笔</string>
+    <string name="transfer_source">当前类别为「%1$s」</string>
+    <string name="transfer_current_scope">当前类别 · %1$d 笔</string>
+    <string name="transfer_all_scope">全部类别 · %1$d 笔</string>
+    <string name="transfer_target">迁移至</string>
+    <string name="transfer_target_name">迁移至「%1$s」</string>
+    <string name="transfer_total">将迁移 %1$d 笔，合计 ¥%2$s</string>
+    <string name="transfer_no_target">请先在类别管理中启用其他同类型类别</string>
+    <string name="transfer_confirm">确认迁移</string>
+    <string name="transfer_success">已迁移 %1$d 笔账目</string>
+    <string name="transfer_changed">账目或类别已变动，请关闭后重新选择。</string>
+    <string name="category_mapped">请先在「自动记账映射」中解除该类别的关联，再删除类别。</string>
+    <string name="category_delete_title">删除类别「%1$s」？</string>
+    <string name="category_delete_empty">没有关联账目。删除后无法撤销。</string>
+    <string name="category_delete_move">请为全部 %1$d 笔账目选择新类别。迁移后将删除原类别，无法撤销。</string>
+    <string name="category_delete_confirm">迁移并删除</string>
+</resources>

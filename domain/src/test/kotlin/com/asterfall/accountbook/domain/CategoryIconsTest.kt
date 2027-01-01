@@ -7,6 +7,7 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NameTransfer
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.usecase.ledger.SaveCategoryUseCase
 import kotlinx.coroutines.flow.emptyFlow
@@ -102,8 +103,15 @@ private class RecordingCategories : CategoryRepository {
     override fun enabled(handle: LedgerHandle) = error("unexpected")
     override fun observeAll(handle: LedgerHandle) = error("unexpected")
     override fun observeAllWithCount(handle: LedgerHandle) = error("unexpected")
-    override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long) =
-        error("unexpected")
+    override fun nameGroups(handle: LedgerHandle, type: TransactionType) = error("unused")
+    override suspend fun transfer(handle: LedgerHandle, request: NameTransfer) = error("unused")
+    override suspend fun removeCategory(
+        handle: LedgerHandle,
+        source: Category,
+        expectedCount: Int,
+        targetId: Long?
+    ) = error("unused")
+    override suspend fun usage(handle: LedgerHandle, categoryId: Long) = error("unexpected")
     override suspend fun rename(handle: LedgerHandle, id: Long, name: String) = error("unexpected")
     override suspend fun setEnabled(handle: LedgerHandle, id: Long, enabled: Boolean) =
         error("unexpected")

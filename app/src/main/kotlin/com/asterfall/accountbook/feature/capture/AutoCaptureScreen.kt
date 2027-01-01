@@ -81,7 +81,7 @@ internal fun AutoCaptureScreen(
     val pending by model.pending.collectAsStateWithLifecycle()
     pending?.let { CaptureDetails(it, { model.pending.value = null }, model::accept) }
     SourceConsent(model, requestPermission)
-    model.billSync?.let { BillStartDialog(it) }
+    if (SHOW_BILL_SYNC) model.billSync?.let { BillStartDialog(it) }
     Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -266,8 +266,12 @@ private fun AccessibilityCard(
         CaptureSwitch(show, alipay, config.alipayAccessibilityEnabled, config.billSyncEnabled) {
             model.toggle(alipay, it)
         }
-        SettingDivider()
-        model.billSync?.let { BillSyncActions(it, status?.billSyncReady(config) == true) }
+        if (SHOW_BILL_SYNC) {
+            model.billSync?.let {
+                SettingDivider()
+                BillSyncActions(it, status?.billSyncReady(config) == true)
+            }
+        }
     }
 }
 

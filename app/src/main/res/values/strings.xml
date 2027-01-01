@@ -103,12 +103,12 @@
     <string name="capture_manual">请手动打开系统设置检查权限。</string>
     <string name="capture_wechat">微信支付通知</string>
     <string name="capture_alipay">支付宝通知</string>
-    <string name="capture_a11y_group">页面与账单</string>
+    <string name="capture_a11y_group">实时页面监听</string>
     <string name="capture_a11y">无障碍自动记账（微信/支付宝）</string>
-    <string name="capture_a11y_hint">手动同步账单，也可分别开启微信、支付宝实时记账。</string>
-    <string name="capture_a11y_use">记账星可读取微信、支付宝界面的金额、时间和交易对方等信息。微信和支付宝实时监听只识别明确成功的交易；主动同步会打开所选应用、进入账单并翻页。\n\n银行卡付款也记入同一本账。通知、短信和页面识别的同笔交易会尽量合并，仍可能漏记或重复，请核对。</string>
-    <string name="capture_a11y_risk">① 仅处理微信和支付宝，读取和操作前检查授权、前台窗口与锁屏状态。\n② 只有你发起同步时才会点击或滑动，期间暂停实时监听。\n③ 遇到密码、身份验证、安全提示、未知窗口、锁屏、切出或断连，整批停止，不强制切回。\n④ 跳过输入框，限制读取范围，仅在本机解析，不保存页面原文或截图。\n\n可随时停止同步。撤销权限请前往系统无障碍设置。</string>
-    <string name="capture_a11y_description">记账星在本机识别微信和支付宝交易成功页面。仅当你发起同步时，才会进入微信或支付宝账单并自动翻页。可能读取交易对方、金额和时间，不上传页面内容。</string>
+    <string name="capture_a11y_hint">可分别开启微信、支付宝实时记账。</string>
+    <string name="capture_a11y_use">记账星可读取微信、支付宝界面的金额、时间和交易对方等信息。微信和支付宝实时监听只识别明确成功的交易。\n\n银行卡付款也记入同一本账。通知、短信和页面识别的同笔交易会尽量合并，仍可能漏记或重复，请核对。</string>
+    <string name="capture_a11y_risk">① 仅处理微信和支付宝，读取和操作前检查授权、前台窗口与锁屏状态。\n② 实时监听不会自动点击或滑动。\n③ 遇到密码、身份验证、安全提示、未知窗口、锁屏、切出或断连，停止识别。\n④ 跳过输入框，限制读取范围，仅在本机解析，不保存页面原文或截图。\n\n可随时关闭实时监听。撤销权限请前往系统无障碍设置。</string>
+    <string name="capture_a11y_description">记账星在本机识别微信和支付宝交易成功页面。可能读取交易对方、金额和时间，不上传页面内容。</string>
     <string name="capture_a11y_access">无障碍授权</string>
     <string name="capture_a11y_connection">无障碍服务连接</string>
     <string name="capture_a11y_settings">前往系统无障碍设置</string>

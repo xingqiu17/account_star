@@ -11,6 +11,9 @@ import android.provider.Settings
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.AutoCaptureConfig
 
+// 仅隐藏主动同步界面，实时页面监听仍共用授权与连接状态。
+internal const val SHOW_BILL_SYNC = false
+
 internal enum class ListenerConnectionState(val label: Int) {
     NO_ACCESS(R.string.capture_unauthorized),
     CONNECTING(R.string.capture_connecting),
@@ -82,7 +85,7 @@ internal fun CaptureStatus?.summary(config: AutoCaptureConfig) = when {
 
     realtimeReady(config) -> R.string.capture_ready
 
-    billSyncReady(config) -> R.string.capture_sync_ready
+    SHOW_BILL_SYNC && billSyncReady(config) -> R.string.capture_sync_ready
 
     config.notificationListenerEnabled && connectionState == ListenerConnectionState.CONNECTING ->
         R.string.capture_connecting

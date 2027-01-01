@@ -8,8 +8,11 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.repository.CategoryItem
 import com.asterfall.accountbook.domain.repository.CategoryRepository
 import com.asterfall.accountbook.domain.repository.CategorySaveResult
+import com.asterfall.accountbook.domain.repository.CategoryUsage
 import com.asterfall.accountbook.domain.repository.CustomIconRepository
 import com.asterfall.accountbook.domain.repository.LedgerHandle
+import com.asterfall.accountbook.domain.repository.NameGroup
+import com.asterfall.accountbook.domain.repository.NameTransfer
 import com.asterfall.accountbook.domain.result.AppError
 import com.asterfall.accountbook.domain.result.AppResult
 import com.asterfall.accountbook.domain.usecase.ledger.ReorderCategoriesUseCase
@@ -45,10 +48,32 @@ internal class FakeCategories : CategoryRepository {
     var rows = emptyList<CategoryItem>()
     val queries = mutableListOf<Long>()
     override fun observeAll(handle: LedgerHandle) = flowOf(rows.map { it.category })
-    override suspend fun transactionCount(handle: LedgerHandle, categoryId: Long): Int {
+    var groups = emptyList<NameGroup>()
+    val moves = mutableListOf<NameTransfer>()
+    var changeResult: AppResult<Unit> = AppResult.Success(Unit)
+    val removals = mutableListOf<Triple<Long, Int, Long?>>()
+
+    override fun nameGroups(handle: LedgerHandle, type: TransactionType) = flowOf(groups)
+    override suspend fun transfer(handle: LedgerHandle, request: NameTransfer): AppResult<Unit> {
+        moves += request
+        return changeResult
+    }
+
+    override suspend fun removeCategory(
+        handle: LedgerHandle,
+        source: Category,
+        expectedCount: Int,
+        targetId: Long?
+    ): AppResult<Unit> {
+        removals += Triple(source.id, expectedCount, targetId)
+        return changeResult
+    }
+
+    override suspend fun usage(handle: LedgerHandle, categoryId: Long): CategoryUsage {
         queries += categoryId
         delay(if (categoryId == 1L) 100L else 10L)
-        return rows.single { it.category.id == categoryId }.transactionCount.toInt()
+        val count = rows.single { it.category.id == categoryId }.transactionCount.toInt()
+        return CategoryUsage(count, false)
     }
 
     override fun observeAllWithCount(handle: LedgerHandle) = flowOf(rows)

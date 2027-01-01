@@ -74,7 +74,7 @@ sealed interface CategorySaveResult {
     data class Failed(val error: AppError) : CategorySaveResult
 }
 
-interface CategoryRepository {
+interface CategoryRepository : CategoryTransfers {
     suspend fun reorder(
         handle: LedgerHandle,
         type: TransactionType,
@@ -82,7 +82,7 @@ interface CategoryRepository {
     ): AppResult<Unit>
     fun enabled(handle: LedgerHandle): Flow<List<Category>>
     fun observeAll(handle: LedgerHandle): Flow<List<Category>>
-    suspend fun transactionCount(handle: LedgerHandle, categoryId: Long): Int
+    suspend fun usage(handle: LedgerHandle, categoryId: Long): CategoryUsage
     fun observeAllWithCount(handle: LedgerHandle): Flow<List<CategoryItem>>
     suspend fun create(
         handle: LedgerHandle,
