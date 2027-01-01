@@ -43,12 +43,14 @@ class ForcedThemeIconTest {
                 }
             }
         }
-        val ink = if (dark) Color(0xFFF8F3EB) else Color(0xFF292620)
+        val brown = if (dark) Color(0xFFF5CF7E) else Color(0xFF80591D)
+        val green = if (dark) Color(0xFF8CD8B9) else Color(0xFF126B52)
         val expense = if (dark) Color(0xFF40331F) else Color(0xFFFFF0CC)
         val income = if (dark) Color(0xFF1E392E) else Color(0xFFE1F1E9)
         for (item in PresetCategories.initial) {
             compose.runOnIdle { selected.value = item }
             val pixels = compose.onNodeWithTag("icon").captureToImage().toPixelMap()
+            val ink = if (item.type == TransactionType.INCOME) green else brown
             val background = if (item.type == TransactionType.INCOME) income else expense
             val colors = buildSet {
                 for (x in 0 until pixels.width) {

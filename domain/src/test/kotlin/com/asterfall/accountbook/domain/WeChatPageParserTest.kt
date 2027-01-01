@@ -21,6 +21,32 @@ class WeChatPageParserTest {
     private val success = listOf("付款成功", "¥ 1.03")
 
     @Test
+    fun compactSocialCheckoutRequiresMatchingSuccessEvidence() {
+        val compact = listOf("向合成甲轉賬", "￥0.01", "Weixin Pay")
+        assertNull(parser.onPage(compact, now))
+        assertNull(parser.onPage(listOf("聊天訊息", "微信轉賬", "你建立了一筆轉賬"), now + 1))
+        val paid = requireNotNull(parser.onToast("轉賬成功", now + 2))
+        assertEquals("合成甲", paid.structured?.merchantName)
+        assertEquals(1L, paid.structured?.amountFen)
+        assertNull(parser.onToast("轉賬成功", now + 3))
+        parser.onPage(listOf("微信紅包", "￥1.20", "Weixin Pay"), now + 4)
+        assertEquals(120L, parser.onToast("已傳送", now + 5)?.structured?.amountFen)
+        parser.onPage(listOf("向合成乙转账", "¥ 3.00", "付款方式", "零钱", "付款"), now + 6)
+        assertEquals(300L, parser.onToast("付款成功", now + 7)?.structured?.amountFen)
+    }
+
+    @Test
+    fun splitMoneyAndDiscountsDoNotHideTheActualPayment() {
+        val page = listOf("扣款成功", "合成店", "原价", "￥20.00", "优惠", "￥2", "实付金额", "￥", "18.00")
+        assertEquals(1800L, parser.onPage(page, now)?.structured?.amountFen)
+        assertNull(parser.onPage(page + "实付金额：￥19", now))
+        val split = listOf("已支付", "￥", "1.20", "完成")
+        assertEquals(120L, parser.onPage(split, now)?.structured?.amountFen)
+        assertNull(parser.onPage(listOf("已支付", "￥1.20", "记账日报"), now))
+        assertNull(parser.onPage(listOf("可按住 轉為文字", "支付成功", "¥1.20"), now))
+    }
+
+    @Test
     fun traditionalCharactersAndCardCheckoutAreSupported() {
         assertEquals("转账给张三 账单详情 零钱通", WeChatTextNormalizer.normalize("轉賬給張三 帳單詳情 零錢通"))
         val card = listOf("向測試甲轉賬", "¥1.03", "付款方式", "銀行儲蓄卡(1234)", "確認付款")
@@ -209,6 +235,8 @@ class WeChatPageParserTest {
 
     @Test
     fun weakNoisyAndOutOfOrderNavTargetsNeverTriggerClicks() {
+        val chat = listOf("聊天信息", "账单", "全部交易,按钮。点按两次即可激活")
+        assertEquals(Step.REJECT, WeChatNavNavigator().next(chat))
         for (weak in listOf(listOf("服务", "收藏"), listOf("钱包", "收付款"), listOf("账单", "银行卡"))) {
             assertTrue(WeChatNavNavigator().next(weak) in setOf(Step.WAIT, Step.REJECT))
         }

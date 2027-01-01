@@ -18,10 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.ui.icon.LocalCustomIconLoader
-import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 import kotlinx.coroutines.flow.first
 
 internal val LocalIconMotion = staticCompositionLocalOf<() -> Boolean> { { false } }
@@ -50,7 +50,7 @@ internal fun IconList(
 }
 
 @Composable
-internal fun CustomIcon(key: String, mode: IconDisplayMode, modifier: Modifier) {
+internal fun CustomIcon(key: String, mode: IconDisplayMode, modifier: Modifier, ink: Color) {
     val loader = LocalCustomIconLoader.current ?: return
     var image by remember(loader, key) { mutableStateOf(loader.peek(key)) }
     val current = image
@@ -62,7 +62,7 @@ internal fun CustomIcon(key: String, mode: IconDisplayMode, modifier: Modifier) 
         }
     } else {
         val tint = if (mode == IconDisplayMode.FOLLOW_THEME) {
-            ColorFilter.tint(LocalAccountBookColors.current.categoryInk)
+            ColorFilter.tint(ink)
         } else {
             null
         }

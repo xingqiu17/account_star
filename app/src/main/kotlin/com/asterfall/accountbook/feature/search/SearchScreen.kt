@@ -1,6 +1,5 @@
 package com.asterfall.accountbook.feature.search
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -141,12 +140,11 @@ private fun SearchBar(keyword: String, back: () -> Unit, change: (String) -> Uni
     val focus = LocalFocusManager.current
     val warm = LocalAccountBookColors.current
     val color = MaterialTheme.colorScheme
-    val gradient = Brush.linearGradient(listOf(warm.headerStart, warm.headerEnd))
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
     var focused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth()
-            .background(gradient, RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp))
+            .background(color.background)
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(top = 4.dp, bottom = 8.dp, end = 12.dp),
@@ -156,7 +154,7 @@ private fun SearchBar(keyword: String, back: () -> Unit, change: (String) -> Uni
             Icon(
                 painterResource(R.drawable.ic_action_back),
                 stringResource(R.string.back),
-                tint = warm.headerInk
+                tint = color.onSurface
             )
         }
         BasicTextField(
@@ -164,8 +162,8 @@ private fun SearchBar(keyword: String, back: () -> Unit, change: (String) -> Uni
             change,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 .onFocusChanged { focused = it.isFocused }
-                .background(color.surfaceContainerLowest, shape)
-                .border(1.5.dp, if (focused) color.secondary else warm.divider, shape),
+                .background(warm.card, shape)
+                .border(1.dp, if (focused) color.secondary else Color.Transparent, shape),
             singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = color.onSurface),
             cursorBrush = SolidColor(color.secondary),
@@ -291,9 +289,8 @@ private fun SummaryBar(summary: Load<ExpenseSummary>, retry: () -> Unit) {
     val color = MaterialTheme.colorScheme
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(12.dp),
-        color = warm.card,
-        border = BorderStroke(1.dp, warm.divider)
+        shape = RoundedCornerShape(14.dp),
+        color = warm.highlight
     ) {
         when (summary) {
             Load.Failed -> Retry(R.string.summary_error, retry)
@@ -308,7 +305,7 @@ private fun SummaryBar(summary: Load<ExpenseSummary>, retry: () -> Unit) {
                     stringResource(R.string.expense_count, summary.value.count),
                     Modifier.align(Alignment.CenterVertically).padding(end = 8.dp),
                     fontSize = 13.sp,
-                    color = color.onSurfaceVariant
+                    color = color.onSecondaryContainer
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
@@ -316,7 +313,7 @@ private fun SummaryBar(summary: Load<ExpenseSummary>, retry: () -> Unit) {
                         Modifier.align(Alignment.CenterVertically),
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Normal,
-                        color = color.onSurfaceVariant
+                        color = color.onSecondaryContainer
                     )
                     Text(
                         stringResource(
@@ -342,21 +339,22 @@ private fun MatchHeader(
     retry: () -> Unit
 ) {
     val warm = LocalAccountBookColors.current
-    Column(Modifier.fillMaxWidth().background(warm.card)) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)) {
         val amount = (days as? Load.Data)?.value?.get(date)?.let(AmountRules::display)
         val label = amount?.let { stringResource(R.string.expense_day, date.toString(), it) }
         FlowRow(
-            Modifier.fillMaxWidth().padding(12.dp, 8.dp).clearAndSetSemantics {
+            Modifier.fillMaxWidth().padding(20.dp, 8.dp).clearAndSetSemantics {
                 text = AnnotatedString(label ?: date.toString())
             },
             horizontalArrangement = Arrangement.SpaceBetween,
             maxItemsInEachRow = if (compact) 1 else 2
         ) {
-            Text(date.toString(), fontWeight = FontWeight.SemiBold)
+            Text(date.toString(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             if (amount != null) {
                 Text(
                     stringResource(R.string.expense_amount, amount),
-                    style = MaterialTheme.typography.bodyMedium.tabularNumbers()
+                    style = MaterialTheme.typography.bodySmall.tabularNumbers(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

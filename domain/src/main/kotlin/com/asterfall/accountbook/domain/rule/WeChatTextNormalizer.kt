@@ -12,10 +12,16 @@ object WeChatTextNormalizer {
         "狀準備沖達選篩驗頻內確償詢測試" to "状准备冲达选筛验频内确偿询测试",
         "記細歷經資產讓獎勵優險簽掃過許" to "记细历经资产让奖励优险签扫过许",
         "換語鍵盤鈕總結載騰財獲僅紋" to "换语键盘钮总结载腾财获仅纹",
+        "搜尋為統計報" to "搜寻为统计报",
         "－−＋：" to "--+:"
     ).flatMap { (from, to) -> from.zip(to) }.toMap()
 
-    private val chat = Regex("聊天(?:消息|信息|详情|讯息)|按住\\s*说话|切换(?:语音|键盘)|更多功能按钮")
+    private val chat = Regex(
+        "聊天(?:消息|信息|详情|讯息)|按住\\s*(?:说话|转为文字)|切换(?:语音|键盘)|更多功能按钮|已被接收|已被领取|通话时长"
+    )
+    private val button = Regex("[,，]\\s*按钮(?:[。.,，].*)?$")
+
+    fun control(text: String) = normalize(text.trim()).replace(button, "").trimEnd()
 
     fun chatControl(label: String) = chat.containsMatchIn(label)
 

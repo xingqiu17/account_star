@@ -56,16 +56,18 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         }
     }
 
-    private fun parseMessage(signal: RawCaptureSignal, text: String): ParsedCapture? {
+    private fun parseMessage(signal: RawCaptureSignal, raw: String): ParsedCapture? {
+        val wallet = signal.channel.role == CaptureSourceRole.PAYMENT_APP
+        val text = if (wallet) WeChatTextNormalizer.normalize(raw) else raw
         val filtered = text.replace(tailDisclaimer, "")
         val movement = if (signal.isTransaction(filtered) && !isIgnored(filtered)) {
-            CaptureAmountParser.parse(filtered)
+            CaptureAmountParser.parse(filtered, wallet)
         } else {
             null
         }
         val date = transactionDate(text, signal.timestampMillis)
         if (movement == null || date == null) return null
-        val merchant = merchant(text)
+        val merchant = merchant(if (wallet) text.replace(walletMethod, "\n") else text)
         val target = if (merchant == null && signal.channel.role == CaptureSourceRole.BANK) {
             proxyTarget(text)
         } else {
@@ -117,11 +119,7 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
     }
 
     private fun RawCaptureSignal.isTransaction(text: String) = when (channel) {
-        CaptureChannel.WECHAT_NOTIFICATION -> wechatTitle.containsMatchIn(title.trim()) ||
-            (
-                title.trim() == "服务通知" && wechatResult.containsMatchIn(body) &&
-                    !chat.containsMatchIn(body)
-                )
+        CaptureChannel.WECHAT_NOTIFICATION -> wechatTransaction(text, independentSender)
 
         CaptureChannel.ALIPAY_NOTIFICATION ->
             alipayMovement.containsMatchIn(text) && !chat.containsMatchIn(text) &&
@@ -214,6 +212,22 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
         CaptureInternalTransferRules.shouldIgnore(text)
 
     private companion object {
+        fun wechatTransaction(text: String, independentSender: Boolean): Boolean {
+            if (chat.containsMatchIn(text)) return false
+            val heading = text.substringBefore('\n').trim()
+            val message = text.substringAfter('\n', "").trimStart()
+            return when (heading) {
+                "服务通知" -> wechatResult.containsMatchIn(message)
+
+                "微信" -> !independentSender && officialPrefix.containsMatchIn(message) &&
+                    wechatResult.containsMatchIn(message)
+
+                else -> wechatTitle.containsMatchIn(heading)
+            }
+        }
+
+        val officialPrefix = Regex("^微信(?:支付|收款助手|收款商业版)[:：]")
+        val walletMethod = Regex("[ \\t]*(?:支付|付款|扣款)(?:方式|渠道)[:： ]*")
         val wechatTitle = Regex("^微信(?:支付(?:凭证|助手)?|收款助手|收款商业版|收款|红包|转账)(?:$|[:：\\s])")
         val wechatResult = Regex(
             "微信(?:支付|收款|退款|转账)[\\s\\S]{0,24}(?:成功|完成|到账|已付款|已支付|收到|已向)|收到微信转账"
@@ -223,8 +237,10 @@ class CaptureMessageParser(private val calendar: LedgerCalendar) {
                 "额度(?:提醒|调整|到期|查询|变更|提升|恢复)|查询(?:可用)?额度|^(?:花呗|可用|剩余)?额度\\s"
         )
         val alipayMovement = Regex(
-            "^交易提醒\\s+你有一笔[0-9,.]+元的(?:支出|收入)(?:，点此查看详情。?)?\\s*$|" +
-                "(?:支付(?!宝)|付款|扣款|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
+            "^交易提醒\\s+[你您]有一笔\\s*[0-9,.]+\\s*元的(?:支出|收入)" +
+                "(?:[，,。]\\s*(?:(?:点此|点击)查看详情|点击领取\\d+个支付宝积分))?[。.]?\\s*$|" +
+                "(?:支付(?!宝)|付款|扣款|消费|转账|交易|退款)(?:成功|完成)|已(?:支付|付款|扣款|转账)|" +
+                "已向[^，。；\\n]{1,60}(?:付款|支付|转账)|" +
                 "实际付款|付款给|收款成功|收款到账|退款到账|已到账|入账|(?:收到|发出).{0,20}(?:红包|转账|付款)|转[入出]|充值成功"
         )
         val chat = Regex("聊天|好友消息|群消息|推广|领券|红包活动|立减活动|满减活动")

@@ -20,6 +20,7 @@ internal data class AccountBookColors(
     val categoryInk: Color,
     val divider: Color,
     val card: Color,
+    val sheet: Color,
     val highlight: Color,
     val mutedSurface: Color
 )
@@ -31,11 +32,12 @@ private val light = AccountBookColors(
     Color(0xFF126B52),
     Color(0xFFFFF0CC),
     Color(0xFFE1F1E9),
-    LightColors.onSurface,
+    Color(0xFF80591D),
     LightColors.outlineVariant,
-    card = LightColors.surfaceContainerLow,
+    card = LightColors.surfaceContainerLowest,
+    sheet = LightColors.surface,
     highlight = LightColors.secondaryContainer,
-    mutedSurface = LightColors.surfaceContainer
+    mutedSurface = Color(0xFFF5F1E9)
 )
 private val dark = AccountBookColors(
     Color(0xFF554020),
@@ -44,11 +46,12 @@ private val dark = AccountBookColors(
     Color(0xFF8CD8B9),
     Color(0xFF40331F),
     Color(0xFF1E392E),
-    DarkColors.onSurface,
+    Color(0xFFF5CF7E),
     DarkColors.outlineVariant,
-    card = DarkColors.surfaceContainerLow,
+    card = Color(0xFF25231F),
+    sheet = Color(0xFF23211C),
     highlight = DarkColors.secondaryContainer,
-    mutedSurface = DarkColors.surfaceContainer
+    mutedSurface = DarkColors.surfaceVariant
 )
 internal val LocalAccountBookColors = staticCompositionLocalOf { light }
 

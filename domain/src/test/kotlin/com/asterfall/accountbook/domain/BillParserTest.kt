@@ -16,6 +16,14 @@ class BillParserTest {
     private val now = Instant.parse("2026-01-02T07:00:00Z").toEpochMilli()
 
     @Test
+    fun packedTextRowsAreReadEvenWhenOnlyControlsHaveDescriptions() {
+        val rows = listOf("账单", "转账-转给合成乙,今天 10:00,支出3.00元,按钮。")
+        val bill = WeChatBillParser.parse(rows, now, listOf("返回"))
+        assertEquals(300L, bill.rows.single().capture?.amountFen)
+        assertTrue(AlipayBillPageParser.looksLikeBillPage(listOf("搜尋交易記錄", "2026年1月")))
+    }
+
+    @Test
     fun compressedWechatHasPriorityAndDoesNotInventRefunds() {
         val descriptions = listOf(
             "合成商户,1月2日13點5分,支出2.25元,已全額退款,按钮。",

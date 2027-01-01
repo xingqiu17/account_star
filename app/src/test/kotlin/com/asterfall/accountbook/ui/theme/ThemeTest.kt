@@ -1,7 +1,9 @@
 package com.asterfall.accountbook.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
@@ -19,6 +21,20 @@ class ThemeTest {
         assertEquals(Color(0xFF2E2B26), DarkColors.surfaceContainerHigh)
         assertEquals(Color(0xFF38342E), DarkColors.surfaceContainerHighest)
         assertEquals(Color(0xFF40331F), DarkColors.secondaryContainer)
+    }
+
+    @Test
+    fun landscapeThemeUsesWarmDividersAndSecondaryText() {
+        assertEquals(Color(0xFFEAE4D9), LightColors.outlineVariant)
+        assertEquals(Color(0xFF393632), DarkColors.outlineVariant)
+        assertEquals(Color(0xFF756C5E), LightColors.onSurfaceVariant)
+        assertEquals(Color(0xFFC8BFB2), DarkColors.onSurfaceVariant)
+        for (scheme in listOf(LightColors, DarkColors)) {
+            val ink = scheme.onSurfaceVariant.luminance()
+            val fill = scheme.secondaryContainer.luminance()
+            val contrast = (maxOf(ink, fill) + 0.05f) / (minOf(ink, fill) + 0.05f)
+            assertTrue(contrast >= 4.5f)
+        }
     }
 
     @Test

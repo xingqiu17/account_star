@@ -41,11 +41,17 @@ internal object CaptureAmountParser {
     private val adjacent = Regex("($INCOME|$EXPENSE)$SUFFIX$")
     private val refund = Regex("(?:部分)?退款|退回")
 
-    fun parse(text: String): Movement? {
+    private val paymentMethod = Regex("(?:付款|支付|扣款)(?:方式|渠道)|微信支付(?=[:：])")
+    private val actualPaid = Regex("(?:实付金额|实付款|实付|实际支付|实际付款)[:：\\s]*$")
+
+    fun parse(text: String, wallet: Boolean = false): Movement? {
         if (foreign.containsMatchIn(text)) return null
-        val cleaned = text.removePrefix("微信支付\n").replace(counterpartyField, "")
+        // 付款方式不是交易方向。先切开商户和渠道字段，避免吞掉相邻的金额。
+        val fields = if (wallet) text.replace(paymentMethod, "\n") else text
+        val cleaned = fields.removePrefix("微信支付\n").replace(counterpartyField, "")
         val context = cleaned.replace(receipt, "入账")
-        return choose(options(context))?.let { chosen ->
+        val preferPaid = wallet && !refund.containsMatchIn(cleaned)
+        return choose(options(context, preferPaid))?.let { chosen ->
             val money = AmountRules.parse(chosen.number) as? AppResult.Success
             val type = type(context, chosen)
             if (money != null && type != null) {
@@ -56,7 +62,7 @@ internal object CaptureAmountParser {
         }
     }
 
-    private fun options(text: String): List<Option> {
+    private fun options(text: String, preferPaid: Boolean): List<Option> {
         var start = 0
         return amount.findAll(text).mapNotNull { match ->
             val context = text.substring(start, match.range.first).trimEnd()
@@ -69,13 +75,21 @@ internal object CaptureAmountParser {
                 '-' -> TransactionType.EXPENSE
                 else -> null
             }
-            Option(number.trimStart('+', '-'), verb, sign)
+            val paid = preferPaid && actualPaid.containsMatchIn(context)
+            Option(number.trimStart('+', '-'), verb, sign, paid)
         }.toList()
     }
 
-    private data class Option(val number: String, val verb: String?, val sign: TransactionType?)
+    private data class Option(
+        val number: String,
+        val verb: String?,
+        val sign: TransactionType?,
+        val paid: Boolean
+    )
 
     private fun choose(options: List<Option>): Option? {
+        val paid = options.filter { it.paid }
+        if (paid.isNotEmpty()) return paid.singleOrNull()
         val direct = options.filter { it.verb != null }
         val refunds = direct.filter { refund.matches(it.verb.orEmpty()) }
         return refunds.ifEmpty { direct.ifEmpty { options } }.singleOrNull()

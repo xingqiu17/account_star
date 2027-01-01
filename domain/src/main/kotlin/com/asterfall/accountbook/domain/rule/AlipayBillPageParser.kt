@@ -5,13 +5,13 @@ import com.asterfall.accountbook.domain.model.BillSyncProvider.ALIPAY
 object AlipayBillPageParser {
     private val time = Regex("\\d{1,2}:\\d{2}")
 
-    private val headers = setOf("收支分析", "筛选", "全部", "全部交易", "搜索交易记录", "账单", "我的账单")
+    private val headers = setOf("收支分析", "筛选", "全部", "全部交易", "搜索交易记录", "搜寻交易记录", "账单", "我的账单")
     private val month = Regex("(?:本月|(?:\\d{4}年)?\\d{1,2}月)(?:[ ，,].*)?")
     private val summary = Regex("(?:本月)?(?:支出|收入)[: ¥￥0-9].*")
     private val empty = setOf("暂无账单", "暂无交易记录")
 
     fun looksLikeBillPage(nodes: List<String>): Boolean {
-        val lines = nodes.map { WeChatTextNormalizer.normalize(it.trim()) }
+        val lines = nodes.map(WeChatTextNormalizer::control)
         return lines.any { it in headers } && lines.any {
             month.matches(it) || summary.matches(it) || it in empty ||
                 (BillFields.isAmount(it) && !it.all(Char::isDigit)) ||

@@ -1,6 +1,5 @@
 package com.asterfall.accountbook.ui.component
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -53,9 +52,8 @@ internal fun AccountBookDialog(
     Dialog(onDismissRequest = dismiss) {
         Surface(
             shape = RoundedCornerShape(24.dp),
-            color = warm.card,
-            contentColor = colors.onSurfaceVariant,
-            border = BorderStroke(1.dp, warm.divider)
+            color = warm.sheet,
+            contentColor = colors.onSurfaceVariant
         ) {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -128,9 +126,8 @@ internal fun AccountBookLoadingDialog(message: String) {
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = warm.card,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, warm.divider)
+            color = warm.sheet,
+            contentColor = MaterialTheme.colorScheme.onSurface
         ) {
             Row(
                 Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
@@ -157,7 +154,7 @@ internal fun AccountBookBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = LocalAccountBookColors.current.card,
+        containerColor = LocalAccountBookColors.current.sheet,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
     ) {

@@ -1,5 +1,6 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/capture_a11y_description"
+    android:accessibilityFeedbackType="feedbackGeneric"
     android:packageNames="com.tencent.mm,com.eg.android.AlipayGphone"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled|typeNotificationStateChanged"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"

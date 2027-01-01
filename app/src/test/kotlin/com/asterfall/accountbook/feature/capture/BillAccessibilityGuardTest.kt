@@ -77,6 +77,18 @@ class BillAccessibilityGuardTest {
     }
 
     @Test
+    fun decoratedWalletButtonRequiresTheWalletAndAnActionableTopTarget() {
+        val frame = BillFrame(1)
+        val bill = ScreenLabel(150, 120, "賬單，按鈕。點按兩次即可激活")
+        frame.add(bill, true, clickable = true)
+        frame.add(ScreenLabel(100, 300, "零錢 ¥1.00"), false)
+        frame.add(ScreenLabel(100, 400, "銀行卡"), false)
+        assertEquals(Step.BILL, frame.navigationStep(WeChatNavNavigator(), 1000))
+        assertEquals(bill, frame.navigationTarget(Step.BILL, 1000))
+        assertNull(frame.navigationTarget(Step.BILL, 300))
+    }
+
+    @Test
     fun tabBarAndBillButtonRequireUniqueActionableTargetsInCorrectRegions() {
         val frame = BillFrame(1)
         frame.add(ScreenLabel(30, 900, "微信"), false)
@@ -198,6 +210,19 @@ class WeChatRealtimeTest {
         } finally {
             realtime.clear()
         }
+    }
+
+    @Test
+    fun frequentRefreshStillPairsCompactCheckoutWithSuccessToast() = listen {
+        lines = listOf("向合成甲转账", "￥1.00", "Weixin Pay")
+        repeat(6) {
+            realtime.refresh(1, emptyList())
+            advanceTimeBy(50)
+        }
+        lines = listOf("聊天信息")
+        realtime.successToast("转账成功")
+        runCurrent()
+        assertEquals(100L, saved.single().structured?.amountFen)
     }
 
     @Test

@@ -7,7 +7,7 @@ class WeChatNavNavigator {
 
     // 可从微信复用的任一已知页面开始；首次点击后只能等待原页退出或进入紧邻的下一页。
     fun next(nodes: List<String>, serviceTargetVerified: () -> Boolean = { false }): Step {
-        val labels = nodes.map { WeChatTextNormalizer.normalize(it.trim()) }.toSet()
+        val labels = nodes.map(WeChatTextNormalizer::control).toSet()
         if (labels.isBillPage()) return Step.ARRIVED
         val step = labels.identify(serviceTargetVerified)
         val last = lastClick
@@ -38,10 +38,11 @@ class WeChatNavNavigator {
     }
 
     private fun Set<String>.isBillPage() = "全部交易" in this &&
+        none(WeChatTextNormalizer::chatControl) &&
         any { it == "账单" || it == "筛选" || summary.matches(it) }
 
     private fun Set<String>.isWallet(anchors: Set<String>) =
-        "收付款" !in anchors && "账单" in this && anchors.matches(wallet)
+        "收付款" !in anchors && any { it == "账单" || it == "查看账单" } && anchors.matches(wallet)
 
     private fun String.substringBeforeAnySeparator() = takeWhile { it !in "¥￥ ，," }
     private fun Set<String>.matches(anchors: Set<String>) = count { it in anchors } >= MIN_ANCHORS

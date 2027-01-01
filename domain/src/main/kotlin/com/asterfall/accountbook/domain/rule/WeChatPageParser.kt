@@ -63,8 +63,9 @@ class WeChatPageParser {
 
             else -> {
                 // 品牌、金额和付款方式也会出现在成功页缺标题的过渡帧，不能据此重置事件键。
-                if (lines.any(checkoutAction::matches)) {
-                    rememberCheckout(lines, checkout, now)
+                val explicit = lines.any(checkoutAction::matches)
+                if (explicit || WeChatPageFields.compactCheckout(lines)) {
+                    rememberCheckout(lines, checkout, now, explicit)
                 } else if (lines.any { it in navigation }) {
                     result = null
                 }
@@ -90,8 +91,14 @@ class WeChatPageParser {
         return pending
     }
 
-    private fun rememberCheckout(lines: List<String>, old: PendingWeChatCheckout?, now: Long) {
+    private fun rememberCheckout(
+        lines: List<String>,
+        old: PendingWeChatCheckout?,
+        now: Long,
+        explicit: Boolean
+    ) {
         val capture = WeChatPageFields.parse(lines, WeChatScene.PAYMENT, now) ?: return
+        if (!explicit && result?.structured?.samePayment(capture) == true) return
         result = null
         pending =
             if (old?.capture == capture) old else PendingWeChatCheckout(capture, now, newKey())
@@ -137,7 +144,7 @@ class WeChatPageParser {
 
     private companion object {
         const val CHECKOUT_MILLIS = 15_000L
-        val cancel = Regex("[塞放]钱进红包|添加转账说明|失败|取消|未成功|已关闭")
+        val cancel = Regex("[塞放]钱进红包|(?:新增|添加)转账说明|失败|取消|未成功|已关闭")
         val checkoutAction = Regex("确认支付|立即支付|使用密码|确认付款|指纹支付|面容支付|确认转账")
         val toast = setOf("付款成功", "支付成功", "转账成功", "已发送", "已传送")
         val navigation = setOf("通讯录", "发现", "收付款", "扫一扫", "付款码", "收款码")

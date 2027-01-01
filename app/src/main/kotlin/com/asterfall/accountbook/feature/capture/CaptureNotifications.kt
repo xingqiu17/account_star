@@ -6,6 +6,7 @@ import android.provider.Telephony.Sms
 import android.service.notification.StatusBarNotification
 import com.asterfall.accountbook.domain.model.CaptureCatchUpCursor
 import com.asterfall.accountbook.domain.model.CaptureChannel
+import com.asterfall.accountbook.domain.model.CaptureSourceRole
 import com.asterfall.accountbook.domain.model.RawCaptureSignal
 import com.asterfall.accountbook.domain.rule.BankCatalog
 import com.asterfall.accountbook.domain.rule.CaptureCatchUpPolicy
@@ -68,6 +69,27 @@ internal fun messagesSince(
 internal fun List<RawCaptureSignal>.recentMessages(now: Long = System.currentTimeMillis()) =
     filter { it.timestampMillis >= now - CaptureCatchUpPolicy.CATCH_UP_WINDOW_MILLIS }
 
+// InboxStyle 的正文常只有「[2条]」。只拆独立交易行，避免把同一笔的金额、状态和商户拆开。
+private val movement = Regex(
+    "(?:支付|付款|消费|收款|扣款|退款|转账)(?:成功|到账)|已(?:付款|支付|收款|转账)|" +
+        "已向.+(?:支付|付款|转账)|[你您]有一笔.+元的(?:收入|支出)"
+)
+private val currency = Regex("[￥¥]\\s*\\d|\\d\\s*元")
+
+internal fun walletLines(
+    lines: Array<CharSequence>?,
+    time: Long,
+    cutoff: Long
+): List<PostedMessage> {
+    if (time < cutoff) return emptyList()
+    val rows = lines.orEmpty().map { it.toString().trim() }.filter(String::isNotEmpty)
+    return if (rows.all { movement.containsMatchIn(it) && currency.containsMatchIn(it) }) {
+        rows.distinct().map { PostedMessage(it, time) }
+    } else {
+        emptyList()
+    }
+}
+
 @Suppress("DEPRECATION")
 internal fun extractNotificationMessages(
     sbn: StatusBarNotification,
@@ -91,17 +113,25 @@ internal fun extractNotificationMessages(
                 )
             }.individualSenders()
     }
-    return messagesSince(messages, cutoff) {
+    val time = notification.`when`.takeIf { it > 0 } ?: sbn.postTime
+    val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+    val expanded = if (messages == null && channel.role == CaptureSourceRole.PAYMENT_APP) {
+        walletLines(lines, time, cutoff)
+    } else {
+        emptyList()
+    }
+    val selected = messagesSince(messages ?: expanded.takeIf { it.isNotEmpty() }, cutoff) {
         postedMessage(
-            notification.`when`.takeIf { it > 0 } ?: sbn.postTime,
+            time,
             listOf(
                 extras.getCharSequence(Notification.EXTRA_BIG_TEXT),
                 extras.getCharSequence(Notification.EXTRA_TEXT)
             ),
-            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES),
+            lines,
             title.takeUnless { channel == CaptureChannel.BANK_SMS_NOTIFICATION }
         )
-    }.map { message ->
+    }
+    return selected.map { message ->
         val signal = RawCaptureSignal(
             channel,
             sbn.packageName,
@@ -111,6 +141,13 @@ internal fun extractNotificationMessages(
             catchUp = cursor,
             independentSender = message.sender != null
         )
-        CaptureCatchUpPolicy.identifyNotification(signal, sbn.key, messages != null)
+        val identified =
+            CaptureCatchUpPolicy.identifyNotification(signal, sbn.key, messages != null)
+        // 无独立时间的折叠行可能随同一通知反复推送，不能用新的整组时间重复入账。
+        if (expanded.size > 1) {
+            identified.copy(stableEventKey = identified.notificationRepostKey)
+        } else {
+            identified
+        }
     }
 }

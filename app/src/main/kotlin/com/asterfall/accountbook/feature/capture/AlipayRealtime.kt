@@ -14,7 +14,6 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -64,7 +63,7 @@ internal class AlipayRealtime(
         // 局部事件只做安全检查，不能据此判定用户已经离开结果页。
         if (window < 0 || !text.all(BillGuard::safe)) return clear()
         val current = page ?: Page(window).also { page = it }
-        current.schedule()
+        current.schedule(text)
     }
 
     private class Evidence {
@@ -80,7 +79,7 @@ internal class AlipayRealtime(
     private inner class Page(val window: Int) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val events = mutableMapOf<String, Evidence>()
-        private var pending: Job? = null
+        private val scan = RealtimeScan(scope, DEBOUNCE)
         private val writes = Mutex()
 
         private suspend fun checkActive() {
@@ -98,23 +97,28 @@ internal class AlipayRealtime(
             }
         }
 
-        fun schedule() {
-            pending?.cancel()
-            pending = scope.launch {
-                delay(DEBOUNCE)
+        fun schedule(text: List<CharSequence>) {
+            scan.request(text) { early ->
                 runCatching {
-                    check(active(window))
-                    val lines = snapshot(window).lines
-                    check(lines.all(BillGuard::safe))
-                    val result = withContext(io) {
-                        AlipayResultExtractor.extract(lines, calendar.today())
-                    }
-                    if (result != null) {
-                        writes.withLock { deliver(result) }
-                    } else if (events.isEmpty() || AlipayResultExtractor.isNonResultPage(lines)) {
-                        clear()
-                    }
-                }.onFailure { if (isActive && page === this@Page) clear() }
+                    writes.withLock { readResult(early) }
+                }.onFailure { if (page === this@Page) clear() }
+            }
+        }
+
+        private suspend fun readResult(early: Boolean) {
+            checkActive()
+            val lines = snapshot(window).lines
+            check(lines.all(BillGuard::safe))
+            val result = withContext(io) {
+                AlipayResultExtractor.extract(lines, calendar.today())
+            }
+            if (result != null) {
+                deliver(result)
+            } else {
+                // 成功事件可能先于金额节点，仍给最终帧一次常规读取机会。
+                if (AlipayResultExtractor.isNonResultPage(lines)) events.clear()
+                if (early && !scan.pending) schedule(emptyList())
+                if (!scan.pending && events.isEmpty()) clear()
             }
         }
 
@@ -134,7 +138,6 @@ internal class AlipayRealtime(
             )
             // 同页刷新只替换待解析帧，不中断已提交的写入；离页仍取消整个作用域。
             checkActive()
-            pending = null
             val outcome = withContext(io) { save(signal) }
             checkActive()
             if (outcome is AutoCaptureOutcome.Saved ||

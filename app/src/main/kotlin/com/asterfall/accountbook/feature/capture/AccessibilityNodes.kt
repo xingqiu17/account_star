@@ -94,7 +94,7 @@ internal class BillFrame(val window: Int) {
     }
 
     fun navigationTarget(step: Step, height: Int): ScreenLabel? {
-        val target = unique { step.matches(WeChatTextNormalizer.normalize(it)) }
+        val target = unique { step.matches(WeChatTextNormalizer.control(it)) }
             ?.takeIf { it in actionable && height > 0 } ?: return null
         return target.takeIf {
             when (step) {
@@ -110,7 +110,7 @@ internal class BillFrame(val window: Int) {
         val tabs = WeChatNavNavigator.tabs.mapNotNull { tab ->
             labels.singleOrNull {
                 it.y >= height * BOTTOM_REGION && it.y < height &&
-                    WeChatTextNormalizer.normalize(it.text) == tab
+                    WeChatTextNormalizer.control(it.text) == tab
             }
         }
         return tabs.size >= WeChatNavNavigator.MIN_TABS &&

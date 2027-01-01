@@ -23,7 +23,10 @@ object WeChatBillRowParser {
 object WeChatBillParser {
     fun parse(nodes: List<String>, now: Long, descriptions: List<String> = nodes): BillPage {
         val packed = WeChatBillRowParser.parse(descriptions, now)
-        return if (packed.entries.isNotEmpty()) packed else flatPage(flatLines(nodes), now)
+        if (packed.entries.isNotEmpty()) return packed
+        // 部分版本把整行放在 text，只有导航按钮带 contentDescription。
+        val textRows = if (descriptions === nodes) packed else WeChatBillRowParser.parse(nodes, now)
+        return if (textRows.entries.isNotEmpty()) textRows else flatPage(flatLines(nodes), now)
     }
 
     private fun flatPage(lines: List<String>, now: Long): BillPage {

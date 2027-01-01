@@ -5,13 +5,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +35,7 @@ import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.model.IconDisplayMode
 import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.ui.component.AccountBookDialog
+import com.asterfall.accountbook.ui.component.CategoryBadge
 import com.asterfall.accountbook.ui.component.DialogAction
 import com.asterfall.accountbook.ui.component.PillSwitch
 import com.asterfall.accountbook.ui.icon.IconCrop
@@ -111,17 +110,9 @@ private fun CropPreview(
     mode: IconDisplayMode,
     type: TransactionType
 ) {
-    val colors = LocalAccountBookColors.current
-    val background = if (type == TransactionType.EXPENSE) {
-        colors.expenseBackground
-    } else {
-        colors.incomeBackground
-    }
-    Box(
-        Modifier.size(40.dp).background(background, RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center
-    ) {
-        CropImage(source, crop, mode, Modifier.size(26.dp))
+    CategoryBadge(type) { tint ->
+        val filter = if (mode == IconDisplayMode.FOLLOW_THEME) ColorFilter.tint(tint) else null
+        CropImage(source, crop, Modifier.size(22.dp), filter)
     }
 }
 
@@ -143,22 +134,17 @@ private fun CropFrame(source: Bitmap, crop: MutableState<IconCrop>, enabled: Boo
                 }
             }
         }
-    CropImage(source, crop, IconDisplayMode.ORIGINAL_COLOR, modifier)
+    CropImage(source, crop, modifier)
 }
 
 @Composable
 private fun CropImage(
     source: Bitmap,
     crop: MutableState<IconCrop>,
-    mode: IconDisplayMode,
-    modifier: Modifier
+    modifier: Modifier,
+    filter: ColorFilter? = null
 ) {
     val image = remember(source) { source.asImageBitmap() }
-    val filter = if (mode == IconDisplayMode.FOLLOW_THEME) {
-        ColorFilter.tint(LocalAccountBookColors.current.categoryInk)
-    } else {
-        null
-    }
     Canvas(modifier) {
         val frame = crop.value
         val side = size.width

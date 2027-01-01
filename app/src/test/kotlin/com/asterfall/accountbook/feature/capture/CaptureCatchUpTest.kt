@@ -43,6 +43,17 @@ class CaptureCatchUpTest {
     }
 
     @Test
+    fun expandedWalletNoticesKeepSeparateMovementsAndDiscardMirrors() {
+        val first = "支付成功 ¥12.00 商户名称：合成店"
+        val second = "支付成功 ¥7.50 商户名称：合成乙"
+        val lines = arrayOf<CharSequence>(first, second, second, " ")
+        assertEquals(listOf(first, second), walletLines(lines, 100, 100).map { it.body })
+        assertTrue(walletLines(lines, 100, 101).isEmpty())
+        assertTrue(walletLines(arrayOf(first, "交易失败"), 100, 1).isEmpty())
+        assertTrue(walletLines(arrayOf("支付成功", "￥12.00"), 100, 1).isEmpty())
+    }
+
+    @Test
     fun activeNotificationReusesItsTimeButANewPostingGetsANewSeenKey() {
         fun extract(at: Long): RawCaptureSignal {
             val message = requireNotNull(postedMessage(at, listOf("支付成功7.50元"), null))

@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -201,7 +202,7 @@ private fun AmountField(
     var focused by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val warm = LocalAccountBookColors.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(14.dp)
     val active = focused && !state.locked
     val stroke =
         if (active) BorderStroke(1.5.dp, colors.primary) else BorderStroke(1.dp, warm.divider)
@@ -212,7 +213,7 @@ private fun AmountField(
     val label = stringResource(R.string.amount)
     Row(
         Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(min = 42.dp)
-            .background(warm.card, shape).semantics { contentDescription = label }
+            .background(warm.mutedSurface, shape).semantics { contentDescription = label }
             .border(stroke, shape)
             .focusRequester(requester).onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
@@ -397,7 +398,7 @@ private fun DateChip(state: EntryUiState, today: LocalDate, pick: () -> Unit, mo
         modifier = modifier,
         enabled = !state.locked,
         color = LocalAccountBookColors.current.mutedSurface,
-        shape = RoundedCornerShape(16.dp)
+        shape = RoundedCornerShape(14.dp)
     ) {
         Row(
             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -441,7 +442,7 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
     }
     val shape = RoundedCornerShape(14.dp)
     Row(
-        Modifier.fillMaxWidth().background(LocalAccountBookColors.current.card)
+        Modifier.fillMaxWidth().background(LocalAccountBookColors.current.sheet)
             .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -452,10 +453,14 @@ private fun SaveBar(state: EntryUiState, submit: (SaveIntent) -> Unit) {
                 enabled = !state.locked && state.retry == null,
                 modifier = button,
                 shape = shape,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                border = null,
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = LocalAccountBookColors.current.mutedSurface,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
                 contentPadding = PaddingValues(6.dp)
             ) {
-                Text(stringResource(R.string.another), color = MaterialTheme.colorScheme.onSurface)
+                Text(stringResource(R.string.another))
             }
         }
         Button(

@@ -1,6 +1,5 @@
 package com.asterfall.accountbook.feature.search
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -170,10 +169,9 @@ private fun FilterChip(text: String, active: Boolean, spoken: String? = null, cl
         onClick = click,
         modifier = Modifier.heightIn(min = 48.dp).semantics { selected = active },
         colors = ButtonDefaults.textButtonColors(
-            containerColor = if (active) warm.highlight else warm.card,
-            contentColor = if (active) color.onSecondaryContainer else color.onSurface
+            containerColor = if (active) color.primary else warm.mutedSurface,
+            contentColor = if (active) color.onPrimary else color.onSurface
         ),
-        border = BorderStroke(1.dp, if (active) color.primary else warm.divider),
         contentPadding = PaddingValues(10.dp, 6.dp)
     ) {
         if (active) {
@@ -181,7 +179,7 @@ private fun FilterChip(text: String, active: Boolean, spoken: String? = null, cl
                 painterResource(R.drawable.ic_action_check),
                 null,
                 Modifier.size(16.dp),
-                color.secondary
+                color.onPrimary
             )
         }
         Text(

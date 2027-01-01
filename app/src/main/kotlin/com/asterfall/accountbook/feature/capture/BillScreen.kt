@@ -73,7 +73,7 @@ private class BillListScan(private val patrol: BillSyncPatrol) {
         empty: Boolean,
         stationary: Boolean
     ): Action = when {
-        lines.none { it in allLabels } -> Action.PARTIAL
+        lines.none { WeChatTextNormalizer.control(it) in allLabels } -> Action.PARTIAL
 
         !empty && !stationary -> {
             if (++topScrolls <= MAX_TOP_SCROLLS) Action.SCROLL else Action.PARTIAL

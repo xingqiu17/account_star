@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.platform.LocalDensity
@@ -124,7 +126,7 @@ private fun MonthCard(
         onClick = select,
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp).semantics { selected = active },
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = if (active) colors.primary else LocalAccountBookColors.current.mutedSurface
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -157,11 +159,18 @@ internal fun Retry(message: Int, retry: () -> Unit) {
 }
 
 @Composable
-internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
+internal fun Summary(load: Load<LedgerTotals>, landscape: Painter, retry: () -> Unit) {
+    val total = (load as? Load.Data)?.value
+    val expense = total?.let { AmountRules.display(it.expenseFen) }.orEmpty()
+    val income = total?.let { AmountRules.display(it.incomeFen) }.orEmpty()
+    val balance = total?.let { AmountRules.display(it.balanceFen) }.orEmpty()
+    // 长数字或放大字体会延伸到山景上方，减淡背景以保持对比度。
+    val quiet = total == null || LocalDensity.current.fontScale > 1.2f ||
+        maxOf(expense.length, income.length, balance.length) > 9
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp))
-            .headerLight(topBar = false)
-            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 22.dp)
+            .ledgerLandscape(landscape, quiet)
+            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)
     ) {
         when (load) {
             Load.Loading -> Loading()
@@ -169,26 +178,24 @@ internal fun Summary(load: Load<LedgerTotals>, retry: () -> Unit) {
             Load.Failed -> Retry(R.string.summary_error, retry)
 
             is Load.Data -> {
-                val total = load.value
-                Text(stringResource(R.string.month_expense), color = headerInk, fontSize = 14.sp)
+                Text(stringResource(R.string.month_expense), color = headerInk, fontSize = 13.sp)
                 Text(
-                    AmountRules.display(total.expenseFen),
+                    expense,
                     style = MaterialTheme.typography.headlineLarge.tabularNumbers(),
                     color = headerInk,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 36.sp,
-                    lineHeight = 44.sp
+                    fontSize = 42.sp,
+                    letterSpacing = (-1).sp,
+                    lineHeight = 50.sp
                 )
-                SummaryMetrics(total)
+                SummaryMetrics(income, balance)
             }
         }
     }
 }
 
 @Composable
-private fun SummaryMetrics(total: LedgerTotals) {
-    val income = AmountRules.display(total.incomeFen)
-    val balance = AmountRules.display(total.balanceFen)
+private fun SummaryMetrics(income: String, balance: String) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         if (maxWidth < 300.dp || LocalDensity.current.fontScale > 1.2f ||
             maxOf(income.length, balance.length) > 12
@@ -199,7 +206,7 @@ private fun SummaryMetrics(total: LedgerTotals) {
             }
         } else {
             Row {
-                Box(Modifier.weight(1f)) { Metric(R.string.income, income) }
+                Box(Modifier.weight(0.82f).padding(end = 8.dp)) { Metric(R.string.income, income) }
                 Box(Modifier.weight(1f)) { Metric(R.string.balance, balance) }
             }
         }
@@ -214,7 +221,7 @@ private fun Metric(label: Int, amount: String) {
             amount,
             style = MaterialTheme.typography.bodyLarge.tabularNumbers(),
             color = headerInk,
-            fontSize = 16.sp,
+            fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold
         )
     }
@@ -235,17 +242,23 @@ internal fun DayHeader(
     val day = stringResource(R.string.day_label, date.monthValue, date.dayOfMonth)
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().background(
-            colors.background
-        ).padding(horizontal = 20.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        Modifier.fillMaxWidth().background(colors.background).heightIn(min = 48.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(Modifier.weight(1f)) {
+        FlowRow(
+            Modifier.weight(0.9f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
             Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(day, fontSize = 13.sp, color = colors.onSurfaceVariant)
+            Text(day, fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
-        Column(Modifier.weight(1.7f), horizontalAlignment = Alignment.End) {
+        FlowRow(
+            Modifier.weight(1.1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        ) {
             when (dayTotals) {
                 Load.Failed -> Retry(R.string.summary_error, retry)
 
@@ -266,7 +279,7 @@ private fun DailyAmount(label: Int, fen: Long) {
         stringResource(R.string.day_amount, stringResource(label), AmountRules.display(fen)),
         style = MaterialTheme.typography.bodySmall.tabularNumbers(),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        fontSize = 13.sp
+        fontSize = 12.sp
     )
 }
 
@@ -341,7 +354,7 @@ internal fun LedgerDetail(
             AmountRules.detail(row.amount, row.category.type)
         }
         val amountStyle = MaterialTheme.typography.bodyLarge.tabularNumbers().copy(
-            fontSize = 18.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Medium
         )
         val green = LocalAccountBookColors.current.income
@@ -353,14 +366,16 @@ internal fun LedgerDetail(
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(
                         row.name,
-                        fontSize = 16.sp,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         row.category.name,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -372,7 +387,7 @@ internal fun LedgerDetail(
         }
     }
     HorizontalDivider(
-        Modifier.padding(horizontal = 20.dp),
+        Modifier.padding(start = 72.dp, end = 20.dp),
         color = LocalAccountBookColors.current.divider
     )
 }

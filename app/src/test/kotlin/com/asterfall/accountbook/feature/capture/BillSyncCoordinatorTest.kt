@@ -180,6 +180,18 @@ class BillSyncCoordinatorTest {
     }
 
     @Test
+    fun decoratedBillControlsStillAllowUnfilteredSync() = runTest {
+        ledger.save = true
+        screen.header = listOf("賬單，按鈕", "全部交易,按钮。点按两次即可激活", "3月", "支出￥2.00")
+        sync.start(WECHAT, false)
+        runCurrent()
+        sync.choose(false)
+        advanceUntilIdle()
+        assertEquals(SyncStage.COMPLETE, sync.progress.value.stage)
+        assertEquals(1, sync.progress.value.saved)
+    }
+
+    @Test
     fun miniProgramMerchantStillCompletesWechatAndContinuesToAlipay() = runTest {
         ledger.save = true
         screen.rows = listOf("合成店小程序,今天 10:00,支出1元")

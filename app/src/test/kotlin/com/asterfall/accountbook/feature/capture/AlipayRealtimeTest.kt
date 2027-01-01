@@ -56,6 +56,41 @@ class AlipayRealtimeTest {
     }
 
     @Test
+    fun continuousRefreshCannotStarveResultOrDuplicateIt() = listen {
+        repeat(12) {
+            realtime.refresh(1)
+            advanceTimeBy(80)
+        }
+        assertEquals(1, saved.size)
+        advanceTimeBy(250)
+        assertEquals(1, saved.size)
+    }
+
+    @Test
+    fun earlyHintBeforeTheAmountStillReadsTheSettledFrame() = listen {
+        lines = listOf("转账成功")
+        realtime.refresh(1, lines)
+        advanceTimeBy(80)
+        assertTrue(saved.isEmpty())
+        lines = result
+        advanceTimeBy(250)
+        assertEquals(1, saved.size)
+    }
+
+    @Test
+    fun quickReturnUsesTheCompleteWindowAndNeverTheEventAlone() = listen {
+        lines = listOf("支付成功", "￥1.00", "返回应用")
+        realtime.refresh(1, listOf("支付成功"))
+        advanceTimeBy(80)
+        realtime.clear()
+        assertEquals(1, saved.size)
+        lines = listOf("订单详情", "￥1.00")
+        realtime.refresh(2, listOf("支付成功￥1.00"))
+        advanceTimeBy(300)
+        assertEquals(1, saved.size)
+    }
+
+    @Test
     fun backgroundNotificationsDoNotEndEitherForegroundSession() = listen {
         val config = AutoCaptureConfig(
             masterEnabled = true,

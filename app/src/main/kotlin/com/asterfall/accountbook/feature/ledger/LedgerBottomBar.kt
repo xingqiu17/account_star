@@ -35,9 +35,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.painterResource
@@ -59,7 +64,7 @@ import com.asterfall.accountbook.ui.theme.LocalAccountBookColors
 internal fun LedgerBottomBar(page: Int, switch: (Int) -> Unit, actions: MainActions) {
     val warm = LocalAccountBookColors.current
     val motionDisabled = rememberMotionDisabled()
-    Column(Modifier.background(warm.card).navigationBarsPadding()) {
+    Column(Modifier.background(warm.sheet).navigationBarsPadding()) {
         HorizontalDivider(thickness = 1.dp, color = warm.divider)
         Row(
             Modifier.fillMaxWidth()
@@ -103,7 +108,7 @@ private fun AddButton(onClick: () -> Unit) {
             Icon(
                 painterResource(R.drawable.ic_action_plus),
                 null,
-                Modifier.size(32.dp),
+                Modifier.size(30.dp),
                 tint = color.onPrimary
             )
         }
@@ -132,14 +137,28 @@ private fun RowScope.LedgerTab(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
-    val target = capsuleColor(active, pressed || focused, LocalAccountBookColors.current.highlight)
-    val background = if (motionDisabled) {
-        target
+    val interacting = pressed || focused
+    // 动画值只在绘制时读取，按压和焦点反馈沿用原有胶囊的过渡。
+    val marker by tabColor(if (active) color.primary else Color.Transparent, motionDisabled)
+    val target = if (interacting) {
+        capsuleColor(active, interacting, color.secondaryContainer)
     } else {
-        animateColorAsState(target, tween(120), label = "ledgerTab").value
+        Color.Transparent
     }
+    val feedback by tabColor(target, motionDisabled)
     Column(
         Modifier.weight(1f).heightIn(min = 48.dp)
+            .drawBehind {
+                if (marker.alpha > 0f) {
+                    val width = 21.dp.toPx()
+                    drawRoundRect(
+                        marker,
+                        topLeft = Offset((size.width - width) / 2, -6.dp.toPx()),
+                        size = Size(width, 3.dp.toPx()),
+                        cornerRadius = CornerRadius(2.dp.toPx())
+                    )
+                }
+            }
             .clickable(source, indication = null) { switch(id) }
             .semantics(mergeDescendants = true) { selected = active },
         verticalArrangement = Arrangement.Center,
@@ -147,13 +166,15 @@ private fun RowScope.LedgerTab(
     ) {
         Box(
             Modifier.fillMaxWidth(0.78f).wrapContentWidth().widthIn(max = 56.dp)
-                .fillMaxWidth().height(32.dp).clip(CircleShape).background(background),
+                .fillMaxWidth().height(32.dp).clip(CircleShape)
+                .drawBehind { if (feedback.alpha > 0f) drawRect(feedback) },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painterResource(icon),
                 null,
-                tint = if (active) color.onSecondaryContainer else color.onSurfaceVariant
+                modifier = Modifier.size(23.dp),
+                tint = if (active) color.onSurface else color.onSurfaceVariant
             )
         }
         Text(
@@ -163,4 +184,11 @@ private fun RowScope.LedgerTab(
             color = if (active) color.onSurface else color.onSurfaceVariant
         )
     }
+}
+
+@Composable
+private fun tabColor(target: Color, motionDisabled: Boolean) = if (motionDisabled) {
+    rememberUpdatedState(target)
+} else {
+    animateColorAsState(target, tween(120), label = "ledgerTab")
 }

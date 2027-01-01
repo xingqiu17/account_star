@@ -3,14 +3,20 @@ package com.asterfall.accountbook
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.paging.LoadState
 import androidx.paging.LoadStates
 import androidx.paging.Pager
@@ -40,6 +46,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +64,7 @@ class GroupedRowsTest(private val search: Boolean) {
     private val states = LoadStates(idle, idle, idle)
     private val pages = MutableStateFlow(PagingData.empty<Transaction>(states))
     private var clicked = 0L
+    private var removed = 0L
 
     @Test
     fun firstHistoryThenShrinkReplaceAndClear() {
@@ -83,6 +91,50 @@ class GroupedRowsTest(private val search: Boolean) {
         pages.value = PagingData.empty(states)
         await(empty)
         compose.onNode(detail(2)).assertDoesNotExist()
+    }
+
+    @Test
+    fun draggingDetailScrollsWithoutEditingThenTapOpensCorrectRow() {
+        show(pages)
+        pages.value = PagingData.from((1L..40L).map(::row), states)
+        await(detail(1))
+        val list = compose.onNode(hasScrollAction())
+        list.performScrollToKey(40L)
+        val last = compose.onNode(detail(40))
+        val before = last.fetchSemanticsNode().boundsInRoot.top
+        last.performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        val end = compose.onAllNodes(detail(40)).fetchSemanticsNodes().singleOrNull()
+        assertTrue(end == null || end.boundsInRoot.isEmpty || end.boundsInRoot.top > before)
+        compose.runOnIdle {
+            assertEquals(0L, clicked)
+            assertEquals(0L, removed)
+        }
+        compose.onNode(hasText(context.getString(R.string.delete_entry))).assertDoesNotExist()
+        list.performScrollToKey(40L)
+        last.performTouchInput { click() }
+        compose.runOnIdle { assertEquals(40L, clicked) }
+    }
+
+    @Test
+    fun onlyLedgerDetailsOfferLongPressDeletion() {
+        show(pages)
+        pages.value = PagingData.from(listOf(row(1)), states)
+        await(detail(1))
+        val action = hasText(context.getString(R.string.delete_entry))
+        val item = compose.onNode(detail(1))
+        if (search) {
+            item.assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+        } else {
+            item.performTouchInput { longClick() }
+            await(action)
+            compose.runOnIdle {
+                assertEquals(0L, clicked)
+                assertEquals(0L, removed)
+            }
+            compose.onNode(action).performTouchInput { click() }
+            compose.runOnIdle { assertEquals(1L, removed) }
+        }
     }
 
     @Test
@@ -134,7 +186,7 @@ class GroupedRowsTest(private val search: Boolean) {
                     Column { Matches(feed, {}, {}) { clicked = it } }
                 } else {
                     val feed = remember { MonthFeed(YearMonth.from(date), month, scope) }
-                    val actions = LedgerRowActions({ clicked = it }, {})
+                    val actions = LedgerRowActions({ clicked = it }, { removed = it })
                     LedgerList(feed, date.plusDays(1), actions, {}, {})
                 }
             }

@@ -73,19 +73,19 @@ private const val SPAN = 1f - 2 * LINE_INSET
 private const val MAX_TICKS = 4
 private const val CENTER_FRACTION = 0.5f
 private val palette = listOf(
-    Color(0xFFE8A225),
-    Color(0xFF359683),
-    Color(0xFF4F7CC7),
-    Color(0xFFD66B7A),
-    Color(0xFF8D6EC2),
-    Color(0xFFDF7641)
+    Color(0xFFFFBF32),
+    Color(0xFFCF7A4C),
+    Color(0xFF80A68A),
+    Color(0xFF9A7651),
+    Color(0xFFE7A79B),
+    Color(0xFF7C9BA5)
 )
 
 @Composable
 internal fun sectorColor(ring: ExpenseRing, item: Sector): Color = when {
     item.category != null -> palette[ring.sectors.indexOf(item)]
     MaterialTheme.colorScheme.surface.luminance() < 0.5f -> Color(0xFF787268)
-    else -> Color(0xFFABA497)
+    else -> Color(0xFFAAA497)
 }
 
 @Composable

@@ -1,0 +1,34 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="195dp"
+    android:height="92dp"
+    android:viewportWidth="390"
+    android:viewportHeight="184">
+    <path android:fillColor="#FFF9DC" android:pathData="M275,50a29,29 0,1 0,58 0a29,29 0,1 0,-58 0" />
+    <path android:fillColor="#FFF7D9" android:fillAlpha="0.7"
+        android:pathData="M182 86Q212 72 225 74T257 67L278 62L315 74Q338 61 357 62L390 42V184H0V103Z" />
+    <path android:fillColor="#FACE75"
+        android:pathData="M130 107C205 98 237 93 276 81S339 75 390 48V184H0V118Z" />
+    <path android:fillColor="#EEB04B"
+        android:pathData="M176 118C224 104 250 111 276 101S310 83 331 83S364 78 390 66V184H0V152Z" />
+    <path android:fillColor="#FFF3C7"
+        android:pathData="M0 110C84 80 180 112 257 109Q310 108 390 99V184H0Z" />
+    <path android:fillColor="#D49135"
+        android:pathData="M220 129C306 117 321 105 354 91Q368 87 390 80V132Z" />
+    <path android:fillColor="#FFDC86"
+        android:pathData="M0 124C90 108 231 146 390 111V184H0Z" />
+    <path android:fillColor="#F6BD50"
+        android:pathData="M0 170Q40 158 122 170C195 181 294 147 334 142Q356 138 390 126V184H0Z" />
+    <path android:fillColor="#A26B2E"
+        android:pathData="M227 184Q320 176 390 136V184Z" />
+    <!-- 合并远近松林的外轮廓，省去树冠之间被遮住的枝干。 -->
+    <path android:fillColor="#A26B2E"
+        android:pathData="M316,171L319,165H317L320,161H318L321,154 324,161H323L325,165
+            328,158 329,162 331,155 333,160 335,152 337,156 338,151 339,154
+            340,149H338L341,138 345,149H343L346,154 348,150 350,154 352,150
+            353,153 355,149 357,152 358,147 360,149 359,146H361L359,142H360
+            L362,132 365,142H364L367,146 369,137 370,140 372,132 373,136
+            375,128 377,134 379,125 380,129 382,125H377L382,110 388,125H385
+            L388,128 390,119V143L316,176Z" />
+    <path android:strokeColor="#805424" android:strokeWidth="1.5" android:strokeLineCap="round"
+        android:pathData="M238 43q5-1 9 3q3-6 9-7M261 29q3 0 6 2q2-4 5-5M227 55q3 0 5 2q1-3 5-4" />
+</vector>

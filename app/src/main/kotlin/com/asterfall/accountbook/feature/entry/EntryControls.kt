@@ -4,7 +4,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -192,9 +191,8 @@ private fun PanelDrag.EntryPanelSurface(
     Box(Modifier.trackPanelTouch(active, compact)) {
         Surface(
             modifier = Modifier.panelOffset(this@EntryPanelSurface, motionDisabled),
-            color = warm.card,
+            color = warm.sheet,
             shadowElevation = if (compact) 0.dp else 8.dp,
-            border = if (compact) null else BorderStroke(1.dp, warm.divider),
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             val content = if (compact) Modifier else Modifier.verticalScroll(scroll)
@@ -271,7 +269,7 @@ internal fun Suggestions(state: EntryUiState, apply: (String) -> Unit) {
                 onClick = { apply(suggestion) },
                 enabled = !state.locked,
                 color = LocalAccountBookColors.current.mutedSurface,
-                shape = RoundedCornerShape(10.dp)
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Text(suggestion, Modifier.padding(10.dp, 4.dp), maxLines = 1)
             }
@@ -289,8 +287,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
     val keys = remember(point, columns) {
         ((1..9).map { it.toString() } + listOf(point, "0", "")).chunked(columns)
     }
-    val shape = RoundedCornerShape(12.dp)
-    val border = BorderStroke(1.dp, LocalAccountBookColors.current.divider)
+    val shape = RoundedCornerShape(14.dp)
     Column(verticalArrangement = Arrangement.spacedBy(metrics.rowGapDp.dp)) {
         keys.forEach { line ->
             Row(horizontalArrangement = Arrangement.spacedBy(metrics.colGapDp.dp)) {
@@ -300,8 +297,7 @@ internal fun AmountKeyboard(locked: Boolean, press: (String) -> Unit) {
                         enabled = !locked,
                         shape = shape,
                         modifier = Modifier.weight(1f).height(metrics.keyHeightDp.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                        border = border
+                        color = LocalAccountBookColors.current.mutedSurface
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (digit.isEmpty()) {

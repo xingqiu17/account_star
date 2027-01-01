@@ -11,14 +11,15 @@ object AlipayResultExtractor {
     const val PACKAGE = "com.eg.android.AlipayGphone"
 
     private enum class Scene(val type: TransactionType, val fallback: String, val title: Regex) {
-        PAYMENT(EXPENSE, "支付宝支出", Regex("(?:扫码|付款码|网购|订单|商家)?(?:支付|付款|消费)成功")),
+        PAYMENT(EXPENSE, "支付宝支出", Regex("(?:扫码|付款码|网购|订单|商家)?(?:支付|付款|消费|扣款)成功")),
         RECEIPT(INCOME, "支付宝收款", Regex("(?:收款码|转账)?收款成功|收款已?到账|转账已?到账|已?收到转账")),
         TRANSFER(EXPENSE, "支付宝转账", Regex("转账成功|已转账|转出成功")),
         REFUND(INCOME, "支付宝退款", Regex("退款成功|退款已?到账|退款成功[，, ]*已到账"))
     }
 
     private val live = Regex(
-        "完成|回首页|知道了|我知道了|返回(?:商家|商户|首页|支付宝)|继续(?:收款|付款|转账)|(?:支付|付款|收款|转账|退款)结果"
+        "完成|回首页|知道了|我知道了|返回(?:商家|商户|首页|支付宝|应用|原应用|购物平台|淘宝)|" +
+            "继续(?:收款|付款|转账)|(?:支付|付款|收款|转账|退款)结果"
     )
     private val excluded = Regex(
         "账单详情|全部账单|账单列表|交易记录|收支明细|我的账单|账单分类|对此订单有疑问|查看往来记录|" +

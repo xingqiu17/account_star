@@ -37,6 +37,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -142,8 +143,8 @@ internal fun ChartScreen(
 @Composable
 internal fun Modifier.chartCard(active: Boolean = false): Modifier {
     val warm = LocalAccountBookColors.current
-    val shape = RoundedCornerShape(20.dp)
-    val edge = if (active) MaterialTheme.colorScheme.primary else warm.divider
+    val shape = RoundedCornerShape(14.dp)
+    val edge = if (active) MaterialTheme.colorScheme.primary else Color.Transparent
     val fill = if (active) warm.highlight else warm.card
     return clip(shape).background(fill).border(1.dp, edge, shape)
 }

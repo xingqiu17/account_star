@@ -66,6 +66,35 @@ class CaptureMessageParserTest {
     }
 
     @Test
+    fun walletNotificationsWithPointsOrPaymentMethodKeepActualPayment() {
+        val reminder = alipay.copy(title = "交易提醒")
+        val text = "你有一笔 18.50 元的支出，点击领取35个支付宝积分。"
+        assertEquals(1850L, parse(text, reminder).amountFen)
+        assertEquals(INCOME, parse("您有一笔 7.50 元的收入，点击查看详情。", reminder).type)
+        assertNull(parser.parse(reminder.copy(body = text + "待支付")))
+        for (source in listOf(wechat, alipay)) {
+            val result = parse("支付成功 原价20元 已优惠¥1.50 实付¥18.50 商户名称：合成店 支付方式：零钱", source)
+            assertEquals(1850L, result.amountFen)
+            assertEquals("合成店", result.name)
+            assertEquals(INCOME, parse("收款到账￥9.00，付款方式：银行卡", source).type)
+            assertEquals(200L, parse("退款到账￥2，原实付金额￥20", source).amountFen)
+            assertNull(parser.parse(source.copy(body = "支付成功 ¥20，实付¥18，实付¥19")))
+        }
+    }
+
+    @Test
+    fun walletPaymentVariantsNeedSettledEvidence() {
+        assertEquals(EXPENSE, parse("消费成功 15元", alipay).type)
+        assertEquals(INCOME, parse("微信支付收款到账 ¥66.00", wechat).type)
+        assertEquals(INCOME, parse("微信支付：收款到账 ¥66.00", wechat.copy(title = "微信")).type)
+        assertEquals(EXPENSE, parse("已向合成店付款 9.90元", alipay).type)
+        assertEquals(INCOME, parse("微信紅包 已存入零錢 ¥8.88", wechat).type)
+        for (body in listOf("支付成功1元", "合成甲：微信支付：支付成功1元", "微信支付：请付款1元")) {
+            assertNull(body, parser.parse(wechat.copy(title = "微信", body = body)))
+        }
+    }
+
+    @Test
     fun settledReceiptsOnBothPaymentChannels() {
         val service = wechat.copy(title = "服务通知")
         assertNull(parser.parse(service.copy(body = "付款成功12元")))

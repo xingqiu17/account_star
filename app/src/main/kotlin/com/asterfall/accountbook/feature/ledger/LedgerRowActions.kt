@@ -132,7 +132,7 @@ internal fun InteractiveRow(
     Box(
         Modifier.fillMaxWidth().then(highlight).then(action)
             .clearAndSetSemantics { contentDescription = spoken }
-            .heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 8.dp)
+            .heightIn(min = 64.dp).padding(horizontal = 20.dp, vertical = 12.dp)
     ) {
         content()
         val position = popup

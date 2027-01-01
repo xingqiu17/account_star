@@ -4,7 +4,7 @@ import com.asterfall.accountbook.domain.model.TransactionType
 import com.asterfall.accountbook.domain.result.AppResult
 
 internal object AlipayAmounts {
-    private const val PAID = "实付金额|实际付款|实际支付|实付"
+    private const val PAID = "实付金额|实付款|实际付款|实际支付|实付"
     private const val CREDIT = "退款到账金额|实际到账金额|实际到账|到账金额"
     private const val PRICE = "原价|应付金额|应付|订单金额|原支付金额"
     private const val DISCOUNT = "优惠金额|优惠|红包抵扣|红包|立减|抵扣"

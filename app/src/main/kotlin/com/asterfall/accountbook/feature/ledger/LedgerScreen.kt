@@ -10,10 +10,10 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -120,7 +120,7 @@ internal fun LedgerScreen(
     Scaffold(
         topBar = {
             if (page != R.string.settings) {
-                MonthBar(pager?.target ?: feed.month, current, pager != null, jump) {
+                MonthBar(pager?.target ?: feed.month, current, jump) {
                     pager?.interrupt()
                 }
             }
@@ -158,6 +158,8 @@ internal fun LedgerList(
     val pages = key(feed) { feed.pages.collectAsLazyPagingItems() }
     val gesture = rememberMonthGesture(feed.month, current, listState, pages, actions.pager)
     val anchor = rememberPageAnchor(feed, actions, listState, gesture)
+    // 山景跟随月份页存活，滚回列表顶部时复用矢量绘制缓存。
+    val landscape = painterResource(R.drawable.ledger_landscape)
     val summary by feed.monthly.collectAsStateWithLifecycle()
     val days by feed.daily.collectAsStateWithLifecycle()
     val grouped = rememberGroupedRows(pages)
@@ -176,7 +178,7 @@ internal fun LedgerList(
     ) {
         val (rows, groups) = grouped.value
         item(key = "summary", contentType = "summary") {
-            Summary(summary, retry)
+            Summary(summary, landscape, retry)
             warning()
         }
         if (refresh is LoadState.Error) {
@@ -305,9 +307,16 @@ private fun EmptyMonth(refresh: LoadState, historical: Boolean) {
         Loading()
     } else {
         Column(
-            Modifier.fillMaxWidth().padding(32.dp),
+            // 图标和间距占用原有的 64 dp 垂直留白，避免短屏额外滚动。
+            Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Icon(
+                painterResource(R.drawable.ic_action_ledger),
+                null,
+                Modifier.padding(bottom = 16.dp).size(36.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(stringResource(R.string.empty_month), fontWeight = FontWeight.SemiBold)
             Text(
                 stringResource(if (historical) R.string.history_tip else R.string.add_tip),
@@ -322,15 +331,13 @@ private fun EmptyMonth(refresh: LoadState, historical: Boolean) {
 private fun MonthBar(
     month: YearMonth,
     current: YearMonth,
-    ledger: Boolean,
     select: (YearMonth) -> Unit,
     onOpen: () -> Unit
 ) {
     var show by remember { mutableStateOf(false) }
-    val base = Modifier.fillMaxWidth().background(headerColor)
-    val background = if (ledger) base.headerLight(topBar = true) else base
     Row(
-        background.statusBarsPadding().padding(horizontal = 8.dp),
+        Modifier.fillMaxWidth().background(headerColor).statusBarsPadding()
+            .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -348,12 +355,7 @@ private fun MonthBar(
             Icon(painterResource(R.drawable.ic_action_dropdown), null, tint = headerInk)
         }
         if (month != current) {
-            TextButton(
-                onClick = { select(current) },
-                colors = ButtonDefaults.textButtonColors(
-                    containerColor = headerInk.copy(alpha = 0.08f)
-                )
-            ) {
+            TextButton(onClick = { select(current) }) {
                 Text(stringResource(R.string.back_month), color = headerInk)
             }
         }

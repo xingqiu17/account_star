@@ -37,6 +37,16 @@ class AlipayResultExtractorTest {
     )
 
     @Test
+    fun onlineCheckoutAcceptsReturnToAppAndPaidAmount() {
+        val lines = listOf("支付成功", "实付款：¥18.50", "收款方", "合成店", "返回应用")
+        val paid = requireNotNull(AlipayResultExtractor.extract(lines, today))
+        assertEquals(1850L, paid.amountFen)
+        assertEquals("合成店", paid.merchantName)
+        assertNull(AlipayResultExtractor.extract(lines + "订单详情", today))
+        assertNull(AlipayResultExtractor.extract(lines + "待确认", today))
+    }
+
+    @Test
     fun transferContainerAndChildShowTheSamePrincipal() {
         val lines = listOf(
             "转账成功￥1.00", "转账成功", "1.00", "收款方", "测试收款方", "付款方式", "账户余额", "完成", "回首页"

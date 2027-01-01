@@ -1,6 +1,5 @@
 package com.asterfall.accountbook.feature.settings
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +37,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.asterfall.accountbook.BuildConfig
 import com.asterfall.accountbook.R
 import com.asterfall.accountbook.domain.repository.ThemeMode
@@ -66,7 +66,8 @@ internal fun SettingsScreen(
     Column(Modifier.statusBarsPadding().verticalScroll(rememberScrollState()).padding(20.dp)) {
         Text(
             stringResource(R.string.settings),
-            style = MaterialTheme.typography.headlineMedium,
+            style = MaterialTheme.typography.headlineSmall,
+            fontSize = 25.sp,
             fontWeight = FontWeight.Bold
         )
         SectionTitle(R.string.appearance_group)
@@ -83,7 +84,8 @@ internal fun SettingsScreen(
                 Text(
                     stringResource(
                         if (capture.enabled) R.string.capture_on else R.string.capture_off
-                    )
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }, action = capture.open)
         }
@@ -134,8 +136,9 @@ internal fun SectionTitle(title: Int) {
     Text(
         stringResource(title),
         Modifier.padding(top = 24.dp, bottom = 8.dp),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface
     )
 }
 
@@ -144,9 +147,8 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
     val warm = LocalAccountBookColors.current
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = warm.card,
-        border = BorderStroke(1.dp, warm.divider)
+        shape = RoundedCornerShape(14.dp),
+        color = warm.card
     ) {
         Column { content() }
     }
@@ -155,7 +157,7 @@ internal fun SettingsCard(content: @Composable () -> Unit) {
 @Composable
 internal fun SettingDivider() {
     val divider = LocalAccountBookColors.current.divider
-    HorizontalDivider(Modifier.padding(start = 16.dp), color = divider)
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divider)
 }
 
 @Composable
@@ -202,6 +204,7 @@ internal fun SettingRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        SettingIcon(label)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(stringResource(label), fontWeight = FontWeight.Medium)
             subtitle?.let { Text(it, color = muted, style = MaterialTheme.typography.bodySmall) }
@@ -209,4 +212,21 @@ internal fun SettingRow(
         trailing()
         Icon(painterResource(R.drawable.ic_action_chevron_right), null, Modifier.size(18.dp), muted)
     }
+}
+
+@Composable
+private fun SettingIcon(label: Int) {
+    val icon = when (label) {
+        R.string.appearance -> R.drawable.ic_setting_appearance
+        R.string.categories -> R.drawable.ic_setting_categories
+        R.string.category_transfer -> R.drawable.ic_setting_transfer
+        R.string.auto_capture -> R.drawable.ic_setting_capture
+        R.string.backup_auto -> R.drawable.ic_setting_protection
+        R.string.data_export -> R.drawable.ic_setting_export
+        R.string.data_import -> R.drawable.ic_setting_import
+        R.string.backup_restore -> R.drawable.ic_setting_restore
+        R.string.diagnostic_logs -> R.drawable.ic_action_info
+        else -> return
+    }
+    Icon(painterResource(icon), null, Modifier.size(21.dp), MaterialTheme.colorScheme.onSurface)
 }

@@ -18,7 +18,9 @@ import kotlinx.coroutines.withContext
 
 private const val DEBOUNCE = 120L
 private const val CHECKOUT_LIFETIME = 15_000L
-private val clearAnchor = Regex("[塞放][钱錢][进進][红紅]包|添加[转轉][账賬帳][说說]明|失[败敗]|取消|未成功|已[关關][闭閉]")
+private val clearAnchor = Regex(
+    "[塞放][钱錢][进進][红紅]包|(?:新增|添加)[转轉][账賬帳][说說]明|失[败敗]|取消|未成功|已[关關][闭閉]"
+)
 
 // 切窗立即丢弃整代解析器和队列；旧 IO 即便迟到也不能向下一窗口交付结果。
 internal class WeChatRealtime(
@@ -65,7 +67,7 @@ internal class WeChatRealtime(
         if (session?.window != window) clear()
         if (window < 0 || text.any(::cancelled)) return clear()
         val page = session ?: PageSession(window).also { session = it }
-        page.schedule()
+        page.schedule(text)
     }
 
     fun successToast(text: String) {
@@ -86,7 +88,7 @@ internal class WeChatRealtime(
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val queue = Mutex()
         private val parser = WeChatPageParser()
-        private var debounce: Job? = null
+        private val scan = RealtimeScan(scope, DEBOUNCE)
         private var expiry: Job? = null
 
         init {
@@ -98,18 +100,14 @@ internal class WeChatRealtime(
             }
         }
 
-        fun schedule() {
+        fun schedule(text: List<CharSequence>) {
             // 已有收银台时先做撤销检查，防止瞬时编辑/取消帧被后继刷新覆盖。
             if ((expiry != null || queue.isLocked) &&
                 read().lines.any(clearAnchor::containsMatchIn)
             ) {
                 return clear()
             }
-            debounce?.cancel()
-            debounce = scope.launch {
-                delay(DEBOUNCE)
-                enqueue(null)
-            }
+            scan.request(text) { enqueue(null) }
         }
 
         fun enqueue(toast: String?) {

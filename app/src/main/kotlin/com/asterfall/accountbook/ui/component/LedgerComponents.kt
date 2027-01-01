@@ -3,7 +3,7 @@ package com.asterfall.accountbook.ui.component
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -25,23 +25,12 @@ import java.time.LocalDate
 internal fun CategoryIcon(
     category: Category,
     containerSize: Dp = 40.dp,
-    cornerRadius: Dp = 12.dp,
-    iconSize: Dp = 26.dp,
+    iconSize: Dp = 22.dp,
     disabled: Boolean = false
 ) {
-    val background = if (disabled) {
-        LocalAccountBookColors.current.mutedSurface
-    } else {
-        categoryBackground(category.type)
+    CategoryBadge(category.type, containerSize, disabled) { tint ->
+        CategoryGlyph(category.iconKey, category.iconDisplayMode, iconSize, tint)
     }
-    CategoryGlyph(
-        category.iconKey,
-        background,
-        containerSize,
-        cornerRadius,
-        iconSize,
-        category.iconDisplayMode
-    )
 }
 
 @Composable
@@ -51,43 +40,44 @@ internal fun CategoryIcon(
     mode: IconDisplayMode = IconDisplayMode.FOLLOW_THEME,
     large: Boolean = false
 ) {
-    if (large) {
-        CategoryGlyph(key, categoryBackground(type), 64.dp, 18.dp, 44.dp, mode)
-    } else {
-        CategoryGlyph(key, categoryBackground(type), 40.dp, 12.dp, 26.dp, mode)
+    CategoryBadge(type, if (large) 64.dp else 40.dp) { tint ->
+        CategoryGlyph(key, mode, if (large) 40.dp else 22.dp, tint)
     }
 }
 
 @Composable
-private fun categoryBackground(type: TransactionType): Color {
-    val colors = LocalAccountBookColors.current
-    return if (type == TransactionType.INCOME) colors.incomeBackground else colors.expenseBackground
-}
-
-@Suppress("LongParameterList")
-@Composable
-private fun CategoryGlyph(
-    key: String,
-    background: Color,
-    containerSize: Dp,
-    cornerRadius: Dp,
-    iconSize: Dp,
-    mode: IconDisplayMode
+internal fun CategoryBadge(
+    type: TransactionType,
+    containerSize: Dp = 40.dp,
+    disabled: Boolean = false,
+    content: @Composable (Color) -> Unit
 ) {
+    val warm = LocalAccountBookColors.current
+    val income = type == TransactionType.INCOME
+    val background = when {
+        disabled -> warm.mutedSurface
+        income -> warm.incomeBackground
+        else -> warm.expenseBackground
+    }
     Box(
-        Modifier.size(containerSize).background(background, RoundedCornerShape(cornerRadius)),
+        Modifier.size(containerSize).background(background, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (key.startsWith(CategoryIconKeys.CUSTOM_PREFIX)) {
-            CustomIcon(key, mode, Modifier.size(iconSize))
-        } else {
-            Icon(
-                painterResource(CategoryIconCatalog.drawable(key) ?: R.drawable.ic_book_star),
-                tint = LocalAccountBookColors.current.categoryInk,
-                contentDescription = null,
-                modifier = Modifier.size(iconSize)
-            )
-        }
+        content(if (income) warm.income else warm.categoryInk)
+    }
+}
+
+@Composable
+private fun CategoryGlyph(key: String, mode: IconDisplayMode, iconSize: Dp, tint: Color) {
+    if (key.startsWith(CategoryIconKeys.CUSTOM_PREFIX)) {
+        CustomIcon(key, mode, Modifier.size(iconSize), tint)
+    } else {
+        Icon(
+            painterResource(CategoryIconCatalog.drawable(key) ?: R.drawable.ic_book_star),
+            tint = tint,
+            contentDescription = null,
+            modifier = Modifier.size(iconSize)
+        )
     }
 }
 

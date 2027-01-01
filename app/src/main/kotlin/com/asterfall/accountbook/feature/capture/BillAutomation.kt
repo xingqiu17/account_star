@@ -208,6 +208,6 @@ internal fun Step.matches(label: String) = when (this) {
     Step.ME -> label == "我"
     Step.SERVICES -> label == "服务" || label == "支付"
     Step.WALLET -> wallet.matches(label)
-    Step.BILL -> label == "账单"
+    Step.BILL -> label == "账单" || label == "查看账单"
     else -> false
 }

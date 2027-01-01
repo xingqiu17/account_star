@@ -90,7 +90,7 @@ internal fun CategoryGridTile(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            CategoryIcon(category, 48.dp, 14.dp, 30.dp, disabled = !category.isEnabled)
+            CategoryIcon(category, 48.dp, 26.dp, disabled = !category.isEnabled)
             Text(
                 name,
                 fontSize = 14.sp,
